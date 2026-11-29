@@ -338,7 +338,10 @@ $(FSS_BIN): $(B)/user/fss.elf
 # ---------- 1. 内核（Rust + C） ----------
 kernel: $(KBIN)
 
-$(KBIN): $(XCE_BIN) $(B)/tools/libast.so $(B)/tools/dlmain.elf $(USER_BIN) $(FAULT_BIN) $(BUSY_BIN) $(ISO_BIN) $(FP_BIN) $(WX_BIN) $(YL_BIN) $(FSS_BIN) $(SLP_BIN) $(FORK_BIN) $(COW_BIN) $(EXECD_BIN) $(WAITZ_BIN) $(THRD_BIN) $(LIBCDEMO_ELF) $(TOOL_ELFS) $(LIBDEMO_SO) $(SOTEST_ELF) $(LDASTER_SO) $(LDSO_ELF) $(LIBM_SO) $(SOTEST2_ELF)
+# 内核源码也算依赖，否则改了 .rs 而 make 认为 .ast 还新，会跑旧内核
+KSRC := $(shell find kernel/src kernel/C -type f 2>/dev/null) kernel/Cargo.toml kernel/build.rs
+
+$(KBIN): $(KSRC) $(XCE_BIN) $(B)/tools/libast.so $(B)/tools/dlmain.elf $(USER_BIN) $(FAULT_BIN) $(BUSY_BIN) $(ISO_BIN) $(FP_BIN) $(WX_BIN) $(YL_BIN) $(FSS_BIN) $(SLP_BIN) $(FORK_BIN) $(COW_BIN) $(EXECD_BIN) $(WAITZ_BIN) $(THRD_BIN) $(LIBCDEMO_ELF) $(TOOL_ELFS) $(LIBDEMO_SO) $(SOTEST_ELF) $(LDASTER_SO) $(LDSO_ELF) $(LIBM_SO) $(SOTEST2_ELF)
 	@mkdir -p $(B)
 	@test -f boot/keys/boot.key || python3 tools/aster-sign.py keygen
 	@python3 tools/aster-sign.py --build-id "aster-$(BOARD)" gen-ex3

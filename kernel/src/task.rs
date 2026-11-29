@@ -294,6 +294,8 @@ fn embed_lookup(name: &str) -> Option<&'static [u8]> {
         "libdemo.so" => (USER_LIBDEMO, USER_LIBDEMO_SIZE),
         "ld-aster.so" => (USER_LDASTER, USER_LDASTER_SIZE),
         "ldso" => (USER_LDSO, USER_LDSO_SIZE),
+        "libm.so" => (USER_LIBM, USER_LIBM_SIZE),
+        "sotest2" => (USER_SOTEST2, USER_SOTEST2_SIZE),
         _ => return None,
     };
     if pair.1 == 0 {
