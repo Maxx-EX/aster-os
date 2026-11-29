@@ -33,13 +33,16 @@ static SO_USED: [core::sync::atomic::AtomicBool; 2] = [
     core::sync::atomic::AtomicBool::new(false),
 ];
 /// 上一次 dlopen 看到的一级页表物理地址；变了说明换了任务/exec，库表要重来
-static LAST_SPHYS: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
 
 fn so_buf(slot: usize) -> &'static mut [u8] {
     unsafe {
         let p = if slot == 0 { SO_BUF0.0.get() } else { SO_BUF1.0.get() };
         &mut *p
     }
+}
+
+pub fn libs_reset() {
+    reset_libs();
 }
 
 fn reset_libs() {
@@ -380,17 +383,7 @@ pub fn run_named(name: &str, args: &str) -> Result<u64, &'static str> {
             p.add(args.len()).write(0);
         }
     }
-    crate::println!(
-        "[EXEC] {}{}{}（entry {:#x}）mapped_data={} mapped_code={} nvma={} l3={:#x}",
-        name,
-        if args.is_empty() { "" } else { " " },
-        args,
-        entry,
-        mmu::mapped(&sp, mmu::user_va::DATA),
-        mmu::mapped(&sp, mmu::user_va::CODE),
-        sp.nvma,
-        sp.l3
-    );
+    crate::println!("[EXEC] {}{}{}（entry {:#x}）", name, if args.is_empty() { "" } else { " " }, args, entry);
     if sched::spawn(sp).is_none() {
         return Err("任务表已满");
     }
@@ -403,17 +396,19 @@ pub fn run_named(name: &str, args: &str) -> Result<u64, &'static str> {
 /// 返回 handle（1 = 槽 0，2 = 槽 1）；同一任务最多同时驻留两个库。
 pub fn dlopen(path: &str) -> Result<i32, &'static str> {
     let sp = sched::current_space().ok_or("当前任务没有地址空间")?;
-    let l1 = sp.l1;
-    if LAST_SPHYS.swap(l1, Ordering::SeqCst) != l1 {
-        reset_libs();
-    }
     let slot = (0..2)
         .find(|&i| !SO_USED[i].load(Ordering::SeqCst))
         .ok_or("两个库槽都满了（同一任务最多同时装 2 个 .so）")?;
     let buf = so_buf(slot);
-    let n = match crate::afs::read_file(path, buf) {
+    let r = crate::afs::read_file(path, buf);
+    let n = match r {
         Ok(n) if n > 0 && n <= buf.len() => n,
-        _ => {
+        other => {
+            match other {
+                Ok(n) => crate::println!("[SO] 读 {} 得 {} 字节（超缓冲），回退内嵌", path, n),
+                Err(ref e) => crate::println!("[SO] 读 {} 失败（{}），回退内嵌", path, e),
+                _ => crate::println!("[SO] 读 {} 返回空，回退内嵌", path),
+            }
             let emb = embed_lookup(path).ok_or("盘上和内嵌表里都没有这个 .so")?;
             let m = emb.len().min(buf.len());
             buf[..m].copy_from_slice(&emb[..m]);

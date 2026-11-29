@@ -135,6 +135,9 @@ static mut JOINS: u32 = 0;
 
 /// 登记一个任务（无父）：给它一个地址空间，返回任务号
 pub fn spawn(space: crate::mmu::Space) -> Option<u32> {
+    // 新进程空间里一个库都没有 —— 库表必须清空。
+    // （不能靠"页表地址变了"判断：新空间常复用刚释放的同一批页帧。）
+    crate::task::libs_reset();
     spawn_child(space, 0)
 }
 
@@ -170,6 +173,13 @@ pub fn spawn_child(space: crate::mmu::Space, parent: u32) -> Option<u32> {
         t.ctx[IX_SPSR] = 0; // EL0t、DAIF 全开
         TASKS[i] = t;
         NTASKS += 1;
+        // 从 shell 直接起的任务：上一个任务槽已经 EMPTY/Dead（exit 后空间被
+        // drop），此时 CURRENT 还指着那张空空间 —— 用户态第一个 SVC（比如
+        // printf 的 write）会用 user_ptr_ok 查它，必 EFAULT。这里把 CURRENT
+        // 指到新任务；fork 时父空间仍有效，不受影响。
+        if CURRENT >= i || !TASKS[CURRENT].space.valid() {
+            CURRENT = i;
+        }
         Some(id)
     }
 }
