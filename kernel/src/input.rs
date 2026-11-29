@@ -52,6 +52,9 @@ static mut MS_Q: Queue = Queue::empty();
 static mut MS_OK: bool = false;
 
 const EV_REL: u16 = 2;
+const EV_ABS: u16 = 3;
+const ABS_X: u16 = 0;
+const ABS_Y: u16 = 1;
 const BTN_LEFT: u16 = 0x110;
 const BTN_RIGHT: u16 = 0x111;
 const BTN_MIDDLE: u16 = 0x112;
@@ -77,9 +80,31 @@ fn device_name(dev: &Device) -> [u8; 16] {
     buf
 }
 
+/// 读 virtio-input 的能力位图（VIRTIO_INPUT_CFG_EV_BITS）
+/// select=1(EV_BITS)、subsel=事件类型，返回该类型支持的事件码位图。
+fn ev_bits(dev: &Device, ev: u8) -> u32 {
+    dev.write_config_u8(0, 1);
+    dev.write_config_u8(1, ev);
+    let size = dev.read_config_u8(2) as usize;
+    let mut m = 0u32;
+    for i in 0..size.min(4) {
+        let b = dev.read_config_u8(8 + i as u64);
+        m |= (b as u32) << (8 * i);
+    }
+    m
+}
+
+/// 判断是不是指针设备：有 EV_ABS（平板/绝对坐标）或 EV_REL（真实鼠标）就是。
+/// 光看名字会错 —— QEMU 的 "QEMU Virtio Tablet" 名字被截成 16 字节且不含 "Mouse"，
+/// 以前就被当成键盘了，正好导致 VNC 里鼠标不动、键盘也收不到。
 fn is_mouse(dev: &Device) -> bool {
+    if ev_bits(dev, EV_ABS as u8) != 0 || ev_bits(dev, EV_REL as u8) != 0 {
+        return true;
+    }
     let n = device_name(dev);
-    n.windows(4).any(|w| w.eq_ignore_ascii_case(b"Mous"))
+    n.windows(4).any(|w| {
+        w.eq_ignore_ascii_case(b"Mous") || w.eq_ignore_ascii_case(b"Tabl")
+    })
 }
 
 /// 先把设备拉到 DRIVER_OK 之前的状态（两条队列共用这段）
@@ -111,7 +136,15 @@ pub fn init() -> bool {
                 let len = n.iter().position(|&b| b == 0).unwrap_or(n.len());
                 let shown = core::str::from_utf8(&n[..len]).unwrap_or("?");
                 let mouse = is_mouse(&d);
-                crate::println!("[IN] virtio-input slot {} name={:?} mouse={}", d.slot, shown, mouse);
+                crate::println!(
+                    "[IN] virtio-input slot {} name={:?} mouse={} abs={:#x} rel={:#x} key={:#x}",
+                    d.slot,
+                    shown,
+                    mouse,
+                    ev_bits(&d, EV_ABS as u8),
+                    ev_bits(&d, EV_REL as u8),
+                    ev_bits(&d, 1)
+                );
                 if mouse {
                     if ms.is_none() {
                         ms = Some(d);
@@ -295,6 +328,15 @@ fn mouse_event(typ: u16, code: u16, val: u32) {
             match code {
                 0 => unsafe { MX = (MX + d).clamp(0, 1023) },
                 1 => unsafe { MY = (MY + d).clamp(0, 767) },
+                _ => {}
+            }
+        }
+        EV_ABS => {
+            // 绝对坐标设备（QEMU virtio-tablet / VNC 指针）：0..32767 映射到屏幕
+            let v = (val as u64).min(32767) as i64;
+            match code {
+                ABS_X => unsafe { MX = ((v * 1023) / 32767) as i32 },
+                ABS_Y => unsafe { MY = ((v * 767) / 32767) as i32 },
                 _ => {}
             }
         }
