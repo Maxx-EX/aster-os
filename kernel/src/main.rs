@@ -10,6 +10,7 @@ mod exceptions;
 mod ex3;
 mod elf;
 mod power;
+mod settings;
 mod fb;
 mod frame;
 mod font;

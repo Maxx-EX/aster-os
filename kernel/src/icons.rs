@@ -1,5 +1,4 @@
 // 由 tools/genfont.py 生成，勿手改。
-// 侧栏线性图标：32x32 灰度，每行 16 字节（2 个像素/字节，4-bit alpha）。
 pub const ICON_N: usize = 32;
 pub const ICON_COUNT: usize = 4;
 pub static ICONS: [[u8; 512]; 4] = [

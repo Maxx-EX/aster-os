@@ -214,6 +214,37 @@ fn handle_mouse() -> bool {
                     want = true;
                     continue;
                 }
+                // 设置面板：导航、壁纸色卡、用户行、电源按钮
+                if i == 1 {
+                    if let Some(a) = crate::settings::hit(w0, x, y) {
+                        match a {
+                            crate::settings::Act::Page(p) => {
+                                crate::settings::set_page(p);
+                                fb::layer_invalidate(1);
+                            }
+                            crate::settings::Act::Wall(k) => {
+                                crate::settings::set_wall(k);
+                                fb::recache_wall();
+                                fb::ask_wall();
+                                fb::layer_invalidate_all();
+                            }
+                            crate::settings::Act::Check => crate::settings::run_check(),
+                            crate::settings::Act::Su(n) => {
+                                let name = crate::auth::user(n).0;
+                                if let Err(e) = crate::auth::su(name) {
+                                    crate::println!("[SET] 切换用户失败：{}", e);
+                                }
+                            }
+                            crate::settings::Act::Poweroff => crate::power::poweroff(),
+                            crate::settings::Act::Reboot => crate::power::reboot(),
+                        }
+                        fb::layer_invalidate(1);
+                        crate::ui::redraw();
+                        crate::cursor::invalidate();
+                        want = true;
+                        continue;
+                    }
+                }
                 fb::raise(i);
                 want = true;
                 if fb::title_hit(i, y) {

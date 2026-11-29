@@ -278,6 +278,13 @@ fn read_screen(f: &Fb, x: u32, y: u32) -> u32 {
     unsafe { core::ptr::read_volatile((f.base + (y * f.stride + x * 4) as u64) as *const u32) }
 }
 
+/// 磨砂采样改读壁纸层：屏幕在窗口底下那块是上一次的旧窗口像素（终端文字之类），
+/// 混进去就是一片擦不掉的糊影。壁纸层整屏都在，取到的才是真背景。
+#[inline]
+fn read_wall(f: &Fb, x: u32, y: u32) -> u32 {
+    unsafe { core::ptr::read_volatile((wall_addr() + (y * f.stride + x * 4) as u64) as *const u32) }
+}
+
 pub fn frosted_rect(x: i32, y: i32, w: u32, h: u32, tint: u32, alpha: u32, cell: u32) {
     if !available() || w == 0 || h == 0 {
         return;
@@ -302,7 +309,7 @@ pub fn frosted_rect(x: i32, y: i32, w: u32, h: u32, tint: u32, alpha: u32, cell:
             for (dx, dy) in pts {
                 let sx = (cx as i32 + dx).clamp(0, f.w as i32 - 1) as u32;
                 let sy = (cy as i32 + dy).clamp(0, f.h as i32 - 1) as u32;
-                let c = read_screen(f, sx, sy);
+                let c = read_wall(f, sx, sy);
                 r += (c >> 16) & 0xff;
                 g += (c >> 8) & 0xff;
                 b += c & 0xff;
@@ -1300,7 +1307,7 @@ const TILE: u32 = 46;
 
 const SIDE_LABELS: [&str; 4] = ["终端", "系统", "网络", "浏览"];
 
-fn lerp(a: u32, b: u32, t: u32, span: u32) -> u32 {
+pub fn lerp(a: u32, b: u32, t: u32, span: u32) -> u32 {
     let inv = span.saturating_sub(t);
     let ch = |sh: u32| -> u32 {
         let ca = (a >> sh) & 0xff;
@@ -1504,6 +1511,12 @@ fn clock_str(ms: u64) -> ([u8; 8], usize) {
 const DOCK_Y: u32 = H - 58;
 const DOCK_H: u32 = 46;
 
+/// 换壁纸后重画静态层（顶栏 EX3、dock 底板、壁纸一起刷新）
+pub fn recache_wall() {
+    let tag = crate::ex3::EX3_TAG;
+    cache_wall(&tag[tag.len().saturating_sub(8)..]);
+}
+
 /// 静态层：壁纸、顶栏、底栏底板。开机画一次存进 .bss 的 WALL
 pub fn cache_wall(ex3_short: &str) {
     if !available() {
@@ -1511,16 +1524,17 @@ pub fn cache_wall(ex3_short: &str) {
     }
     let saved = set_base(wall_addr());
 
-    // 壁纸：中性灰竖向渐变，两团很淡的冷光
+    // 壁纸：竖向渐变 + 两团光晕，具体颜色跟着设置里的壁纸方案走
+    let (bg_top, bg_bot, glow1, glow2) = crate::settings::wall_theme(crate::settings::wall());
     let bands = 128u32;
     let band_h = H / bands + 1;
     let span = (bands - 1) * (bands - 1);
     for i in 0..bands {
-        let c = lerp(BG_TOP, BG_BOT, i * i, span);
+        let c = lerp(bg_top, bg_bot, i * i, span);
         fill_rect(0, i * band_h, W, band_h, c);
     }
-    glow_rect(620, 30, 420, 300, 0x2a3a55, 14);
-    glow_rect(60, 430, 380, 280, 0x1c2433, 12);
+    glow_rect(620, 30, 420, 300, glow1, 14);
+    glow_rect(60, 430, 380, 280, glow2, 12);
 
     // 顶栏
     fill_rect(0, 0, W, 36, TOPBAR);
@@ -1607,7 +1621,7 @@ pub struct Win {
 
 static mut WINS: [Win; NWIN] = [
     Win { x: 138, y: 86, w: 748, h: 546, open: true },
-    Win { x: 636, y: 108, w: 380, h: 330, open: false },
+    Win { x: 176, y: 78, w: 704, h: 548, open: false },
     Win { x: 604, y: 424, w: 372, h: 266, open: false },
     // 浏览器：内置，但先收在 dock，点一下"网页"格子就出来
     Win { x: 286, y: 74, w: 676, h: 468, open: false },
@@ -1629,7 +1643,7 @@ pub fn focus() -> usize {
 pub fn win_title(i: usize) -> &'static str {
     match i {
         0 => "终端",
-        1 => "系统",
+        1 => "设置",
         2 => "网络",
         _ => "浏览器",
     }
@@ -1728,7 +1742,7 @@ fn draw_dock_items() {
             rounded_rect(x0 as i32, y0 as i32, DOCK_CHIP_W, h, 8, 0x2a2f37);
             frame_rect(x0, y0, DOCK_CHIP_W, h, 0x3a3f47);
         }
-        let t = ["终端", "系统", "网络", "网页"][i];
+        let t = ["终端", "设置", "网络", "网页"][i];
         let tw = text_len_ui(t);
         let fg = if st == 2 { DIM } else if focused { TEXT } else { TEXT2 };
         draw_text_ui(x0 + (DOCK_CHIP_W - tw) / 2, y0 + (h - 16) / 2, t, fg);
@@ -2203,6 +2217,11 @@ fn kv(x: u32, y: u32, k: &str, v: &str, c: u32) {
 }
 
 fn draw_sys_body(w: Win) {
+    crate::settings::draw(w);
+}
+
+#[allow(dead_code)]
+fn draw_sys_body_old(w: Win) {
     let x = (w.x + 18) as u32;
     let mut y = (w.y + TITLE_H as i32 + 16) as u32;
     let (tasks, kernel_kb) = unsafe { (LAST_TASKS, LAST_KB) };

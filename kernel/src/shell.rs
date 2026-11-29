@@ -18,7 +18,7 @@ pub fn set_info(info: SysInfo) {
     unsafe { SYS = Some(info) };
 }
 
-fn info<'a>() -> &'a SysInfo {
+pub fn info<'a>() -> &'a SysInfo {
     unsafe { SYS.as_ref().expect("SYS 未初始化") }
 }
 

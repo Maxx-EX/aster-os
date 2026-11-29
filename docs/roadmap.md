@@ -47,7 +47,7 @@
 | 1 | EL0 用户态 | ✅ | 用户程序链接 `0x4440_0000` / `0x4460_0000`，由 `build.rs` 内嵌 |
 | 2 | SVC 系统调用 | ✅ | 64 write / 93 exit / 172 getpid，`ESR.EC=0x15` 分流 |
 | 3 | 页表权限隔离 | ✅ | 内核页 `AP=00`，用户代码 `AP=01 UXN=0`、栈 `AP=01 UXN=1`，guard 页不映射 |
-| 4 | 每任务独立 TTBR0 | ✅ | 一任务 5 页（L1/L2/L3 + code + stack），同 VA 不同 PA，`iso` 证明不串 |
+| 4 | 每任务独立 TTBR0 | ✅ | 一任务 6 页（L1/L2/L3 + code + guard + data/stack），同 VA 不同 PA，`iso` 证明不串 |
 | 5 | 页帧分配器 | ✅ | 位图管 128 MiB / 32768 页，池 0x4800_0000..0x5000_0000，分配即清零 |
 | 6 | 抢占调度 | ✅ | GICv2 PPI 30 + CNTP，2 ms 片，34 字陷阱帧，round-robin |
 | 7 | 系统调用扩展 | 🔶 | 缺 `read / brk / mmap / open / close / clock / yield` |
@@ -77,7 +77,7 @@
 
 | # | 任务 | 状态 | 做法与验收 |
 |---|---|---|---|
-| UI-1 | 灰度字模 | ✅ | 4-bit alpha 字模（ASCII 8×16=64 B/字，汉字 16×16=128 B/字），绘制时按 alpha 混合。663 汉字共 ~90 KiB |
+| UI-1 | 灰度字模 | ✅ | 4-bit alpha 字模（ASCII 8×16=64 B/字，汉字 16×16=128 B/字），绘制时按 alpha 混合。字表按源码自动提取，当前 1011 汉字、约 126 KiB |
 | UI-2 | 圆角与抗锯齿 | ✅ | 角落按覆盖率混合，`isqrt` 整数开方（`f32::sqrt` 在 no_std 拿不到） |
 | UI-3 | 柔和投影 | ✅ | 三层递减 alpha，只在窗口边缘外露出 |
 | UI-4 | 壁纸与质感 | ✅ | 非线性竖直渐变 + 两团柔光；图标卡内高光/内暗边；标题栏高光带 |
@@ -195,7 +195,7 @@ A 只碰内核，出错最多是"读不出来"，回退一行代码就能恢复�
 | P5-3 | 合成器 | 双缓冲 + 脏矩形，替代整屏重画 |
 | P5-4 | 控件库 | 按钮、输入框、列表、滚动条、对话框，统一主题 token |
 | P5-5 | 应用框架 | `aster-app`：事件循环、窗口创建、绘制上下文；一个 app 一个 ELF |
-| P5-6 | 内置应用 | 终端（真 shell）、文件管理器、文本编辑器、系统监视、设置 |
+| P5-6 | 内置应用 | 终端（真 shell）、文件管理器、文本编辑器、系统监视、设置（**设置面板 v0.9 已先行落地，见下**） |
 | P5-7 | 字体与图标 | 灰度抗锯齿、图标集、中文字库按需加载（不塞进内核） |
 | P5-8 | 桌面服务 | 壁纸、任务栏配置、托盘、通知 |
 
@@ -403,6 +403,7 @@ Windows PE + x86-64 指令，在 ARM64 上必须过两关：
 
 - **CRASH-1 ✅ 崩溃屏**：`kernel/src/crash.rs` 收口两条致命路径——Rust `panic_handler` 与 `exceptions::exception_report`（EL1 同步异常）。串口按 `{:#018x}` 打全寄存器再停机；有 framebuffer 时画一张 1024x768 的 `KERNEL PANIC` 屏：定宽寄存器区（SP/LR/ESR/FAR/SPSR/TTBR0）、`文件:行  原因` 的 NOTE 行、底部"串口已留下完整现场 · 复位后可再次开机"。用户态任务崩了仍走原来的"杀任务、内核继续"。`panic` 自检命令可在现场复现；`make test` 新增 4 条断言（统一上报 / 位置带出 / 寄存器完整 / ramfb 上真的画出 1024x768）
 
+- **UI-13 ✅ 设置面板（七页 + 五套壁纸 + 真玻璃）**：`kernel/src/settings.rs` 把"系统"窗升级成 704×548 的设置面板，左导航七页（关于 / 显示 / 权限 / 用户 / 空间 / 更新 / 电源），状态只有 `PAGE`/`WALL` 两个全局，命中返回 `Act` 后 `layer_invalidate(1)` + 整桌重画；壁纸给出五套主题（深空 / 暮紫 / 松林 / 石墨 / 星芒金），点色卡 `recache_wall` + `ask_wall` + 整层失效，顶栏与 dock 一起换色；权限页补会话能力清单（读任意 / 写自己 / 改属主 / 挂载 / 关机），用户页点卡走 `auth::su`；空间页有盘读 AsterFS、无盘展示内嵌镜像内核大小与页帧占用；更新页离线"检查更新"；电源页两按钮直连 PSCI。修掉磨砂的老底子：`frosted_rect` 采样从屏幕改成**壁纸层**（`read_wall`），窗口底下上次的终端文字不再糊进玻璃；字表按源码自动补到 1011 字。窗口三键在设置面板上同样生效，最大化后七页按新宽高重排、收起进 dock 可点回。`make test` 59 PASS、`make test-fs` 11、`make test-gfx` 3、`make test-elf` 6、`make test-diskboot` 全过
 - **UI-12 ✅ 桌面秩序与手感**：浏览窗改成默认收起（`WINS[3].open=false`），开局桌面只剩终端，点 dock「网页」或侧栏「浏览」才开；`dock_hit` 跳过 `win_state(i)==0` 的格子，关掉的窗口不再留隐形热区；侧栏第 4 个图标从 info 圆点换成地球（`tools/genfont.py` 加 globe 分支，前三个图标字节不变）；浏览器首开时 `url_str()` 为空就自动 `open_home()`，地址栏不再空白；系统窗 380×330、网络窗 372×216，body 首行提到 `TITLE_H+16`、行距 24，底部行不再被裁；滚动条换成 4px 淡轨 + 6px 半透明滑块（`rounded_rect_alpha`，ACCENT alpha=120）；删掉 dock 那条与焦点无关的固定强调线；`cursor::invalidate()` 先 `restore()` 再标不可见，拖动时一串光标残影消失；浏览器链接改成"按下记目标、松手位移 <12px 才跳"，压着链接也能拖滚动；地址栏左侧加「首页」按钮，点一下回内置起始页。`make test` 50 PASS、`make test-gfx` 3 PASS
 
 - **FS-1 ✅ 从盘加载用户程序闭环**：`tools/mkafs.py` 在主机上按 `kernel/src/disk.rs` / `afs.rs` 的布局写镜像（磁盘头 ADSK + 分区表 64 B 项 + 4 KiB 块 AFS1 超级块 + inode 位图/块位图/inode 表/根目录项），`build/user/*.bin` 一次打进去；`make img` 自动调用。内核侧 `load <名字>` 读文件 → `task::run_from()` 装新地址空间 → 切 EL0 → 任务 exit 自动回 shell；`task::pick()` 让原有 `run/runp/runf/iso/fp/wx/yield` 也优先吃盘，盘不在才用内嵌副本（树莓派无盘路径不断）。新增 `make test-fs`：virtio-blk 上线、根目录有 hello、`load` 真读盘、EL0 跑起来、跑完回 shell、错名字有提示、`run` 也走磁盘 —— 7 项全 PASS
