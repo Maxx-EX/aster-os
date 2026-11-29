@@ -259,6 +259,18 @@ $(SOTEST3_ELF): $(B)/uobj/sotest3.o $(LIBC_START) $(LIBC_A) $(LIBC_DIR)/aster_us
 	    $(B)/uobj/sotest3.o $(LIBC_START) $(LIBC_A)
 	@echo "[BUILD] dlclose 验收 ELF: $$(stat -c%s $@) bytes"
 
+SOTEST4_ELF := $(B)/user/sotest4.elf
+
+$(B)/uobj/sotest4.o: user/sotest4.c
+	@mkdir -p $(B)/uobj
+	$(CROSS)-gcc -c -Os -mgeneral-regs-only -ffreestanding -nostdlib \
+	    -Wall -Wextra -I$(LIBC_INC) $< -o $@
+
+$(SOTEST4_ELF): $(B)/uobj/sotest4.o $(LIBC_START) $(LIBC_A) $(LIBC_DIR)/aster_user.ld
+	$(CROSS)-ld -T $(LIBC_DIR)/aster_user.ld -z max-page-size=0x1000 -o $@ \
+	    $(B)/uobj/sotest4.o $(LIBC_START) $(LIBC_A)
+	@echo "[BUILD] EL0 链接器验收 ELF: $$(stat -c%s $@) bytes"
+
 # ---- P4-9 用户态工具：ls / cat / echo（真 ELF，走 AsterLibc）----
 TOOL_NAMES := ls cat echo
 TOOL_ELFS  := $(patsubst %,$(B)/tools/%.elf,$(TOOL_NAMES))
@@ -354,7 +366,7 @@ kernel: $(KBIN)
 # 内核源码也算依赖，否则改了 .rs 而 make 认为 .ast 还新，会跑旧内核
 KSRC := $(shell find kernel/src kernel/C -type f 2>/dev/null) kernel/Cargo.toml kernel/build.rs
 
-$(KBIN): $(KSRC) $(XCE_BIN) $(B)/tools/libast.so $(B)/tools/dlmain.elf $(USER_BIN) $(FAULT_BIN) $(BUSY_BIN) $(ISO_BIN) $(FP_BIN) $(WX_BIN) $(YL_BIN) $(FSS_BIN) $(SLP_BIN) $(FORK_BIN) $(COW_BIN) $(EXECD_BIN) $(WAITZ_BIN) $(THRD_BIN) $(LIBCDEMO_ELF) $(TOOL_ELFS) $(LIBDEMO_SO) $(SOTEST_ELF) $(LDASTER_SO) $(LDSO_ELF) $(LIBM_SO) $(SOTEST2_ELF) $(SOTEST3_ELF)
+$(KBIN): $(KSRC) $(XCE_BIN) $(B)/tools/libast.so $(B)/tools/dlmain.elf $(USER_BIN) $(FAULT_BIN) $(BUSY_BIN) $(ISO_BIN) $(FP_BIN) $(WX_BIN) $(YL_BIN) $(FSS_BIN) $(SLP_BIN) $(FORK_BIN) $(COW_BIN) $(EXECD_BIN) $(WAITZ_BIN) $(THRD_BIN) $(LIBCDEMO_ELF) $(TOOL_ELFS) $(LIBDEMO_SO) $(SOTEST_ELF) $(LDASTER_SO) $(LDSO_ELF) $(LIBM_SO) $(SOTEST2_ELF) $(SOTEST3_ELF) $(SOTEST4_ELF)
 	@mkdir -p $(B)
 	@test -f boot/keys/boot.key || python3 tools/aster-sign.py keygen
 	@python3 tools/aster-sign.py --build-id "aster-$(BOARD)" gen-ex3
@@ -385,6 +397,7 @@ $(KBIN): $(KSRC) $(XCE_BIN) $(B)/tools/libast.so $(B)/tools/dlmain.elf $(USER_BI
 	    ASTER_LIBM_SO="$(CURDIR)/$(LIBM_SO)" \
 	    ASTER_SOTEST2_ELF="$(CURDIR)/$(SOTEST2_ELF)" \
 	    ASTER_SOTEST3_ELF="$(CURDIR)/$(SOTEST3_ELF)" \
+	    ASTER_SOTEST4_ELF="$(CURDIR)/$(SOTEST4_ELF)" \
 	    ASTER_LIBAST_SO="$(CURDIR)/$(B)/tools/libast.so" \
 	    ASTER_DLMAIN_ELF="$(CURDIR)/$(B)/tools/dlmain.elf" \
 	    cargo build --release $(CARGO_FEAT)
@@ -423,7 +436,7 @@ run: image
 # 图形 + 远程：画面走 VNC（默认 5901），命令行走 TCP（默认 4444）
 # 磁盘镜像：AsterDisk 头 + AsterFS 根目录，顺手把用户程序打进根目录，
 # 开机后 `load hello` 直接读盘装载（不再靠内核里的 include_bytes!）
-img: sign $(LIBCDEMO_ELF) $(LIBDEMO_SO) $(SOTEST_ELF) $(LDASTER_SO) $(LDSO_ELF) $(LIBM_SO) $(SOTEST2_ELF) $(SOTEST3_ELF) $(ELFD_ELF) $(ELFB_ELF) $(DFAULT_BIN) $(UMAP_BIN) $(STKF_BIN) $(SLP_BIN) $(FORK_BIN) $(COW_BIN) $(EXECD_BIN) $(WAITZ_BIN) $(THRD_BIN) $(USER_BIN) $(FAULT_BIN) $(BUSY_BIN) $(ISO_BIN) $(FP_BIN) $(WX_BIN) $(YL_BIN) $(FILE_BIN) $(FSS_BIN) $(KBIN)
+img: sign $(LIBCDEMO_ELF) $(LIBDEMO_SO) $(SOTEST_ELF) $(LDASTER_SO) $(LDSO_ELF) $(LIBM_SO) $(SOTEST2_ELF) $(SOTEST3_ELF) $(SOTEST4_ELF) $(ELFD_ELF) $(ELFB_ELF) $(DFAULT_BIN) $(UMAP_BIN) $(STKF_BIN) $(SLP_BIN) $(FORK_BIN) $(COW_BIN) $(EXECD_BIN) $(WAITZ_BIN) $(THRD_BIN) $(USER_BIN) $(FAULT_BIN) $(BUSY_BIN) $(ISO_BIN) $(FP_BIN) $(WX_BIN) $(YL_BIN) $(FILE_BIN) $(FSS_BIN) $(KBIN)
 	@mkdir -p build
 	@python3 tools/mkafs.py $(IMG) $(IMG_MB) \
 	    split:kernel=$(KBIN) manifest.txt=$(B)/manifest.txt hello=$(USER_BIN) fault=$(FAULT_BIN) busy=$(BUSY_BIN) \
@@ -431,7 +444,7 @@ img: sign $(LIBCDEMO_ELF) $(LIBDEMO_SO) $(SOTEST_ELF) $(LDASTER_SO) $(LDSO_ELF) 
 	    note.txt=README.md fss=$(FSS_BIN) dfault=$(DFAULT_BIN) unmap=$(UMAP_BIN) stackf=$(STKF_BIN) slp=$(SLP_BIN) fork=$(FORK_BIN) cow=$(COW_BIN) execd=$(EXECD_BIN) waitz=$(WAITZ_BIN) thrd=$(THRD_BIN) elfdemo=$(ELFD_ELF) libcdemo=$(LIBCDEMO_ELF) elfbss=$(ELFB_ELF) \
 	    ls=$(B)/tools/ls.elf cat=$(B)/tools/cat.elf echo=$(B)/tools/echo.elf \
 	    libdemo.so=$(LIBDEMO_SO) sotest=$(SOTEST_ELF) \
-	    ld-aster.so=$(LDASTER_SO) ldso=$(LDSO_ELF) libm.so=$(LIBM_SO) sotest2=$(SOTEST2_ELF) sotest3=$(SOTEST3_ELF) \
+	    ld-aster.so=$(LDASTER_SO) ldso=$(LDSO_ELF) libm.so=$(LIBM_SO) sotest2=$(SOTEST2_ELF) sotest3=$(SOTEST3_ELF) sotest4=$(SOTEST4_ELF) \
 	    libast.so=$(B)/tools/libast.so dlmain=$(B)/tools/dlmain.elf
 
 # 引导器不再内嵌内核：自己由 QEMU 的 loader 装到 0x40180000（让开 0x40000000

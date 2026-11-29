@@ -962,6 +962,13 @@ pub fn run() -> ! {
             }
             continue;
         }
+        if line == "dyn4" {
+            match crate::task::run_named("sotest4", "") {
+                Ok(p) => crate::println!("[RUN] sotest4 退出 {}", p),
+                Err(e) => crate::println!("[RUN] sotest4 起不来：{}", e),
+            }
+            continue;
+        }
         if line == "dyn3" {
             match crate::task::run_named("sotest3", "") {
                 Ok(_) => {}

@@ -113,6 +113,17 @@ pub struct SoLoad {
 }
 
 pub fn load_so(sp: &mut Space, bytes: &[u8], slot: usize) -> Result<SoLoad, &'static str> {
+    load_so_ex(sp, bytes, slot, false)
+}
+
+/// writable=true：代码页先给 RW+X，留给 EL0 链接器打 .got.plt 补丁，
+/// 链接完再由 mmu::protect_lib_slot 收回 RO+X。
+pub fn load_so_ex(
+    sp: &mut Space,
+    bytes: &[u8],
+    slot: usize,
+    writable: bool,
+) -> Result<SoLoad, &'static str> {
     if slot >= mmu::user_va::LIB_SLOTS {
         return Err("库槽号越界");
     }
@@ -156,7 +167,7 @@ pub fn load_so(sp: &mut Space, bytes: &[u8], slot: usize) -> Result<SoLoad, &'st
         let np = ((p.memsz + 0xFFF) >> 12) as u64;
         for i in 0..np {
             let va = va0 + i * 0x1000;
-            let pa = mmu::map_lib_page(sp, va, exec).ok_or("库区页帧耗尽")?;
+            let pa = mmu::map_lib_page_ex(sp, va, exec, writable).ok_or("库区页帧耗尽")?;
             let start = i * 0x1000;
             let flen = p.filesz.saturating_sub(start).min(0x1000) as usize;
             let zlen = p.memsz.saturating_sub(start).min(0x1000) as usize - flen;
@@ -617,5 +628,98 @@ pub fn dump(bytes: &[u8]) -> [u64; 6] {
             i.relacount,
         ],
         _ => [0; 6],
+    }
+}
+
+// -------------------- EL0 链接器的导出表（P4-6 收口） --------------------
+//
+// 内核装载的库走上面那张 &'static str 表；EL0 里的 ld-aster.so 自己装的库
+// 名字是用户态内存里的字节，不能变成 &'static str，所以用一块定长字节表。
+// 1066（export_find）两张表都查，先看 EL0 表（后装的优先）。
+
+const EL_MAX: usize = 128;
+const EL_NLEN: usize = 24;
+static mut EL_NAME: [[u8; EL_NLEN]; EL_MAX] = [[0; EL_NLEN]; EL_MAX];
+static mut EL_ADDR: [u64; EL_MAX] = [0; EL_MAX];
+static mut EL_SLOT: [u8; EL_MAX] = [0; EL_MAX];
+static mut EL_N: usize = 0;
+
+pub fn el_clear_all() {
+    unsafe {
+        EL_N = 0;
+    }
+}
+
+pub fn el_clear_slot(slot: u8) {
+    unsafe {
+        let mut i = 0;
+        while i < EL_N {
+            if EL_SLOT[i] == slot {
+                EL_ADDR[i] = 0;
+                EL_NAME[i] = [0; EL_NLEN];
+            }
+            i += 1;
+        }
+    }
+}
+
+pub fn el_add(slot: u8, name: &[u8], addr: u64) -> bool {
+    if name.is_empty() || name.len() > EL_NLEN || addr == 0 {
+        return false;
+    }
+    unsafe {
+        let mut i = 0;
+        while i < EL_N {
+            if EL_SLOT[i] == slot && &EL_NAME[i][..name.len()] == name && EL_NAME[i][name.len()] == 0 {
+                EL_ADDR[i] = addr;
+                return true;
+            }
+            i += 1;
+        }
+        if EL_N >= EL_MAX {
+            return false;
+        }
+        let k = EL_N;
+        EL_NAME[k] = [0; EL_NLEN];
+        EL_NAME[k][..name.len()].copy_from_slice(name);
+        EL_ADDR[k] = addr;
+        EL_SLOT[k] = slot;
+        EL_N = k + 1;
+        true
+    }
+}
+
+pub fn el_find(name: &[u8]) -> Option<u64> {
+    if name.is_empty() {
+        return None;
+    }
+    unsafe {
+        let mut i = EL_N;
+        while i > 0 {
+            i -= 1;
+            if EL_ADDR[i] != 0
+                && EL_NAME[i].len() >= name.len()
+                && &EL_NAME[i][..name.len()] == name
+                && EL_NAME[i][name.len()] == 0
+            {
+                return Some(EL_ADDR[i]);
+            }
+        }
+    }
+    None
+}
+
+pub fn el_count() -> usize {
+    unsafe { EL_N }
+}
+
+/// 1066：先 EL0 表，再内核表
+pub fn resolve(name: &[u8]) -> Option<u64> {
+    if let Some(a) = el_find(name) {
+        return Some(a);
+    }
+    match core::str::from_utf8(name) {
+        Ok(s) => find_any(s),
+        Err(_) => None,
     }
 }

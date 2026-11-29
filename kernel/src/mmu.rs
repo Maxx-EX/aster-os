@@ -94,7 +94,7 @@ impl Vma {
     }
 }
 
-pub const VMA_MAX: usize = 12;
+pub const VMA_MAX: usize = 13;
 
 /// 用户段布局（虚拟地址 = 物理地址，恒等映射）
 /// 任务 A 占第一个 2 MiB 块，任务 B 占第二个 —— 目前共用一张 TTBR0 页表，
@@ -131,6 +131,10 @@ pub mod user_va {
     pub const LIB_DATA: u64 = 0x4442_8000;   // .so 的数据段起点（EL0 可读写）
     pub const LIB_DATA_MAX: u64 = 0x4443_0000; // 数据段上限 32 KiB
     /// 库槽数量：每槽 12 KiB 代码 + 32 KiB 数据，相邻槽间隔 0xB000
+    // EL0 链接器：内核把 .so 原文摊在这块，用户态自己解析、自己打重定位
+    pub const LOAD_BUF: u64 = 0x4445_2000;
+    pub const LOAD_BUF_SIZE: u64 = 0x4000;   // 16 KiB，够放常见 .so
+
     pub const LIB_SLOTS: usize = 4;
     pub const LIB_SLOT_STRIDE: u64 = 0xB000;
     /// 第 slot 个库槽的（代码起点, 数据起点）；库按链接地址 0x4442_5000 装进槽需平移
@@ -416,6 +420,14 @@ pub fn new_space() -> Option<Space> {
         flags: VMA_R | VMA_W,
         grow: 1,
     };
+    // EL0 链接器的镜像缓冲（P4-6 收口：内核只把字节摊出来，重定位交给用户态）
+    vmas[3 + 2 * user_va::LIB_SLOTS] = Vma {
+        start: user_va::LOAD_BUF,
+        end: user_va::LOAD_BUF,
+        limit: user_va::LOAD_BUF + user_va::LOAD_BUF_SIZE,
+        flags: VMA_R | VMA_W,
+        grow: 0,
+    };
     vmas[2] = Vma {
         start: user_va::STACK_BASE,
         end: user_va::STACK_TOP,
@@ -434,7 +446,7 @@ pub fn new_space() -> Option<Space> {
         data_end: user_va::DATA + user_va::DATA_SIZE,
         stack_low: user_va::STACK_BASE,
         vmas,
-        nvma: 3 + 2 * user_va::LIB_SLOTS,
+        nvma: 4 + 2 * user_va::LIB_SLOTS,
     })
 }
 
@@ -509,13 +521,78 @@ pub fn unmap_lib_slot(sp: &mut Space, slot: usize) -> u32 {
     n
 }
 
+/// EL0 链接器：把镜像缓冲的 4 页铺到用户地址空间（RW），并把 VMA 放满。
+/// 只铺一次，重复调用直接返回。
+pub fn map_load_buf(sp: &mut Space) -> bool {
+    if !sp.valid() {
+        return false;
+    }
+    let vi = 3 + 2 * user_va::LIB_SLOTS;
+    let mut va = user_va::LOAD_BUF;
+    let end = user_va::LOAD_BUF + user_va::LOAD_BUF_SIZE;
+    while va < end {
+        if map_user_page(sp, va, AP_ALL_RW, 1).is_none() {
+            return false;
+        }
+        va += 0x1000;
+    }
+    if vi < sp.nvma && sp.vmas[vi].end < end {
+        sp.vmas[vi].end = end;
+    }
+    tlb_flush();
+    true
+}
+
 /// 库区专用：代码页 RO+X、数据页 RW+XN
 pub fn map_lib_page(sp: &mut Space, va: u64, executable: bool) -> Option<u64> {
+    map_lib_page_ex(sp, va, executable, false)
+}
+
+/// EL0 链接器要往 .got.plt 打补丁（它在代码段里），所以映射时可以先给
+/// 可写可执行，链接器跑完再调 protect_lib_slot 收回成 RO+X（W^X 的收口）。
+pub fn map_lib_page_ex(sp: &mut Space, va: u64, executable: bool, writable: bool) -> Option<u64> {
     if executable {
-        map_user_page(sp, va, AP_RO_ALL, 0)
+        if writable {
+            map_user_page(sp, va, AP_ALL_RW, 0)
+        } else {
+            map_user_page(sp, va, AP_RO_ALL, 0)
+        }
     } else {
         map_user_page(sp, va, AP_ALL_RW, 1)
     }
+}
+
+/// 链接器跑完：槽里代码页一律收回 RO+X，数据页保持 RW+XN。
+/// 返回改过的页数。
+pub fn protect_lib_slot(sp: &mut Space, slot: usize) -> u32 {
+    if slot >= user_va::LIB_SLOTS || !sp.valid() {
+        return 0;
+    }
+    let (t, d) = user_va::lib_slot(slot);
+    let end = d + (user_va::LIB_DATA_MAX - user_va::LIB_DATA);
+    let mut n = 0u32;
+    let mut va = t;
+    while va < end {
+        let idx = ((va - user_va::CODE) >> 12) as usize;
+        if idx < 512 {
+            let e = pt_at(sp.l3)[idx];
+            if e & 0b11 == 0b11 {
+                let pa = e & PA_MASK;
+                if va < d {
+                    pt_at(sp.l3)[idx] = desc(pa, 0b11, ATTR_NORMAL, AP_RO_ALL, 1, 0);
+                } else {
+                    pt_at(sp.l3)[idx] = desc(pa, 0b11, ATTR_NORMAL, AP_ALL_RW, 1, 1);
+                }
+                n += 1;
+            }
+        }
+        va += 0x1000;
+    }
+    tlb_flush();
+    unsafe {
+        core::arch::asm!("dsb ish", "isb");
+    }
+    n
 }
 
 /// 把库区 VMA 的实际上界推进到装进来的那一页（fork / 缺页判断都按 VMA）

@@ -532,6 +532,69 @@ pub extern "C" fn svc_handler(esr: u64, frame: *mut u64) -> u64 {
                     }
                 }
             }
+            1063 => {
+                // EL0 链接器第 1 步：把 .so 原文摊到镜像缓冲（0x44452000）
+                let mut pb = [0u8; 64];
+                let host: &str = match user_cstr(a0, &mut pb) {
+                    Some(0) | None => return (-22i64) as u64,
+                    Some(len) => core::str::from_utf8(&pb[..len]).unwrap_or(""),
+                };
+                match crate::task::so_stage(host) {
+                    Ok(n) => n as i64,
+                    Err(e) => {
+                        println!("[LD] stage({}) 失败：{}", host, e);
+                        -2i64
+                    }
+                }
+            }
+            1064 => {
+                // EL0 链接器第 2 步：按已 stage 的镜像映射槽（不做重定位）
+                match crate::task::lib_map(a0 as usize) {
+                    Ok(base) => base as i64,
+                    Err(e) => {
+                        println!("[LD] lib_map({}) 失败：{}", a0, e);
+                        -2i64
+                    }
+                }
+            }
+            1065 => {
+                // EL0 链接器第 3 步：注册一条导出（slot, name, addr）
+                let mut pb = [0u8; 64];
+                let name = match user_cstr(a1, &mut pb) {
+                    Some(0) | None => return (-22i64) as u64,
+                    Some(len) => &pb[..len],
+                };
+                if crate::dynlink::el_add(a0 as u8, name, a2) {
+                    1i64
+                } else {
+                    0i64
+                }
+            }
+            1066 => {
+                // EL0 链接器查外部符号：先 EL0 表，再内核已装库
+                let mut pb = [0u8; 64];
+                let name = match user_cstr(a0, &mut pb) {
+                    Some(0) | None => return (-22i64) as u64,
+                    Some(len) => &pb[..len],
+                };
+                let v = crate::dynlink::resolve(name).unwrap_or(0);
+                println!("[LD] find({}) → {:#x}", core::str::from_utf8(name).unwrap_or("?"), v);
+                v as i64
+            }
+            1068 => {
+                // EL0 链接器最后一步：槽里代码页收回 RO+X（写完 .got.plt 就该关窗）
+                let sp = match crate::sched::current_space() {
+                    Some(s) => s,
+                    None => return (-22i64) as u64,
+                };
+                let n = crate::mmu::protect_lib_slot(sp, a0 as usize);
+                println!("[LD] protect 槽 {} → {} 页收回 RO+X", a0, n);
+                n as i64
+            }
+            1067 => {
+                // EL0 链接器卸载：还页 + 清该槽的 EL0 导出
+                crate::task::lib_unmap(a0 as usize) as i64
+            }
             1000 => {
                 let blocked = crate::sched::block_current(frame, a0);
                 println!(

@@ -312,6 +312,7 @@ fn embed_lookup(name: &str) -> Option<&'static [u8]> {
         "libm.so" => (USER_LIBM, USER_LIBM_SIZE),
         "sotest2" => (USER_SOTEST2, USER_SOTEST2_SIZE),
         "sotest3" => (USER_SOTEST3, USER_SOTEST3_SIZE),
+        "sotest4" => (USER_SOTEST4, USER_SOTEST4_SIZE),
         _ => return None,
     };
     if pair.1 == 0 {
@@ -407,6 +408,94 @@ pub fn run_named(name: &str, args: &str) -> Result<u64, &'static str> {
 
 /// P4-6：把 .so 装进当前任务的空闲库槽并打重定位（RELATIVE / GLOB_DAT / JUMP_SLOT）
 /// 返回 handle（1 = 槽 0，2 = 槽 1）；同一任务最多同时驻留两个库。
+/// P4-6 收口：把 .so 原文摊到用户地址空间的镜像缓冲，返回字节数。
+/// 内核只做"搬字节"这一件事，解析和重定位交给 EL0 的 ld-aster.so。
+pub fn so_stage(path: &str) -> Result<usize, &'static str> {
+    let sp = sched::current_space().ok_or("当前任务没有地址空间")?;
+    let buf = so_buf(0);
+    let n = match crate::afs::read_file(path, buf) {
+        Ok(n) if n > 0 && n <= buf.len() => n,
+        _ => {
+            let emb = embed_lookup(path).ok_or("盘上和内嵌表里都没有这个 .so")?;
+            let m = emb.len().min(buf.len());
+            buf[..m].copy_from_slice(&emb[..m]);
+            m
+        }
+    };
+    let lim = crate::mmu::user_va::LOAD_BUF_SIZE as usize;
+    if n > lim {
+        return Err("库太大，超过 16 KiB 镜像缓冲");
+    }
+    if !crate::mmu::map_load_buf(sp) {
+        return Err("镜像缓冲页帧不够");
+    }
+    let base = crate::mmu::user_va::LOAD_BUF;
+    let mut done = 0usize;
+    while done < n {
+        let va = base + ((done as u64) & !0xFFFu64);
+        let pa = crate::mmu::va_to_pa(sp, va).ok_or("镜像缓冲没映射")?;
+        let off = done & 0xFFF;
+        let chunk = (0x1000 - off).min(n - done);
+        unsafe {
+            core::ptr::copy_nonoverlapping(
+                buf.as_ptr().add(done),
+                (pa as *mut u8).add(off),
+                chunk,
+            );
+            core::arch::asm!("dc cvau, {}", in(reg) pa);
+        }
+        done += chunk;
+    }
+    unsafe { core::arch::asm!("dsb ish", "isb") };
+    crate::println!("[LD] stage {} → {} 字节 @ {:#x}", path, n, base);
+    Ok(n)
+}
+
+/// 把已经 stage 的镜像映射进槽 slot（不重定位），返回槽的代码基址。
+pub fn lib_map(slot: usize) -> Result<u64, &'static str> {
+    if slot >= SO_SLOTS {
+        return Err("库槽号越界");
+    }
+    let sp = sched::current_space().ok_or("当前任务没有地址空间")?;
+    if SO_USED[slot].load(Ordering::SeqCst) {
+        crate::mmu::unmap_lib_slot(sp, slot);
+        crate::dynlink::el_clear_slot(slot as u8);
+        SO_USED[slot].store(false, Ordering::SeqCst);
+    }
+    let buf = so_buf(0);
+    let n = SO_LEN[0].load(Ordering::SeqCst);
+    if n == 0 {
+        return Err("还没 stage 任何镜像");
+    }
+    let bytes = &buf[..n];
+    let so = crate::dynlink::load_so_ex(sp, bytes, slot, true)?;
+    SO_LEN[slot].store(n, Ordering::SeqCst);
+    SO_USED[slot].store(true, Ordering::SeqCst);
+    let (text, _) = crate::mmu::user_va::lib_slot(slot);
+    crate::println!(
+        "[LD] map 槽 {}：{} 页 代码 {:#x} 数据 {:#x} 平移 {:#x}（内核未做重定位）",
+        slot, so.pages, so.text_end, so.data_end, so.delta
+    );
+    Ok(text)
+}
+
+/// EL0 链接器卸载：还页 + 清该槽 EL0 导出
+pub fn lib_unmap(slot: usize) -> u32 {
+    let sp = match sched::current_space() {
+        Some(s) => s,
+        None => return 0,
+    };
+    if slot >= SO_SLOTS {
+        return 0;
+    }
+    let n = crate::mmu::unmap_lib_slot(sp, slot);
+    crate::dynlink::el_clear_slot(slot as u8);
+    SO_USED[slot].store(false, Ordering::SeqCst);
+    SO_LEN[slot].store(0, Ordering::SeqCst);
+    crate::println!("[LD] unmap 槽 {} → 还 {} 页", slot, n);
+    n
+}
+
 pub fn dlopen(path: &str) -> Result<i32, &'static str> {
     let sp = sched::current_space().ok_or("当前任务没有地址空间")?;
     let slot = (0..SO_SLOTS)
