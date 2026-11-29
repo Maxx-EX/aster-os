@@ -559,6 +559,34 @@ Task.kstack_top = alloc_pages(2) + 0x2000    每任务 8 KiB
 `reset()` 会把上一批任务的地址空间和内核栈一起还给页帧池，否则连敲几次 `run`
 就把池子漏光（`[MM] 页帧池 784` 断言就是盯着这个数）。
 
+## 13.6 fork：先深拷贝，再谈 COW（P4-3）
+
+`fork` 走 syscall 220。第一版不做写时复制，直接**深拷贝**整张地址空间：
+`mmu::clone_space` 调一次 `new_space()`（新 L1/L2/L3 + code/data/stack 页），
+把三个固定页 memcpy 过去，再遍历父的 L3，把每个"不在这三个固定页里"的有效页
+复制一份、描述符换物理页号挂进新表。慢，但语义完全对——fork 之后两边写的都是自己的页。
+
+```
+child_space = clone_space(parent.space)
+id = spawn(child_space)
+TASKS[child].ctx ← 父的陷阱帧原样复制；ctx[0] = 0   // 子进程里 fork 返回 0
+父的返回值 = id
+```
+
+`ctx[IX_ELR]` 就是 `svc` 后面那条指令，所以子任务恢复后从 fork 的返回点继续，
+`SP_EL0` 也相同（栈内容已经复制过一份，两边 SP 落在各自栈的同一偏移）。
+
+**坑（踩过一次，FAR 直接把原因写出来了）**：换物理页号不能写 `desc & !0xFFF`。
+AArch64 4KiB 页描述符的低位 12 位不只是有效位/属性，**bit 63..48 还压着
+AF / UXN / PXN / nG 等属性**，`0x0020_0000_0000_0000` 这类高位一旦被当成
+地址拼进去，FAR 就会变成 `0x0020_0000_4830_3000` 这种"地址 + 属性"的怪数字，
+Data Abort EC=0x25 直接停机。正确做法是只换 bit 47..12：
+
+```
+pa    = d & 0x0000_FFFF_FFFF_F000;
+new   = (d & 0xFFFF_0000_0000_0FFF) | np;
+```
+
 ## 14. 浮点与 NEON 上下文
 
 ### 14.1 只存 x0–x30 是不够的

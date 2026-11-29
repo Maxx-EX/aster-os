@@ -327,6 +327,17 @@ pub extern "C" fn svc_handler(esr: u64, frame: *mut u64) -> u64 {
         let a2 = f[2];
 
         let ret: i64 = match nr {
+            // fork：深拷贝地址空间，父返回子 pid，子返回 0
+            220 => match crate::sched::fork_current(frame) {
+                Some(pid) => {
+                    println!("[SVC] fork → 子任务 {}", pid);
+                    pid as i64
+                }
+                None => {
+                    println!("[SVC] fork → 失败（页帧不足或任务表满）");
+                    -12
+                }
+            },
             // Aster 自定义（1000 起，避开 Linux 编号）：sleep(ms)
             1000 => {
                 let blocked = crate::sched::block_current(frame, a0);

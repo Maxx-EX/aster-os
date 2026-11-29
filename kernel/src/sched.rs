@@ -270,6 +270,25 @@ pub fn tick(frame: *mut u64) {
     }
 }
 
+/// fork 的第一版：深拷贝当前地址空间（含数据/栈已长出来的页），
+/// 子任务拿到与父完全相同的陷阱帧（ELR 就是 fork 之后那条指令），
+/// 只把 x0 改成 0；父任务返回子任务号。
+pub fn fork_current(frame: *mut u64) -> Option<u32> {
+    unsafe {
+        if CURRENT >= NTASKS {
+            return None;
+        }
+        let mut f = core::slice::from_raw_parts_mut(frame, FRAME_WORDS);
+        TASKS[CURRENT].ctx.copy_from_slice(&f);
+        let child_space = crate::mmu::clone_space(&TASKS[CURRENT].space)?;
+        let id = spawn(child_space)?;
+        let ci = NTASKS - 1;
+        TASKS[ci].ctx.copy_from_slice(&f);
+        TASKS[ci].ctx[0] = 0; // 子进程里 fork 返回 0
+        Some(TASKS[ci].id)
+    }
+}
+
 /// 当前任务主动让出 CPU（sched_yield）。帧换人后返回 true。
 pub fn yield_current(frame: *mut u64) -> bool {
     unsafe {

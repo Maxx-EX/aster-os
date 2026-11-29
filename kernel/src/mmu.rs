@@ -323,6 +323,46 @@ pub fn new_space() -> Option<Space> {
     })
 }
 
+/// 深拷贝一个地址空间（fork 的第一版：不做 COW，直接把每个已映射页复制一份）。
+/// 页表属性原样保留，只换物理页号；数据/栈按需长出来的页也会被一并复制。
+pub fn clone_space(sp: &Space) -> Option<Space> {
+    if !sp.valid() {
+        return None;
+    }
+    let n = new_space()?;
+    unsafe {
+        core::ptr::copy_nonoverlapping(sp.code as *const u8, n.code as *mut u8, 0x1000);
+        core::ptr::copy_nonoverlapping(sp.data as *const u8, n.data as *mut u8, 0x1000);
+        core::ptr::copy_nonoverlapping(sp.stack as *const u8, n.stack as *mut u8, 0x1000);
+        let src = pt_at(sp.l3);
+        let dst = pt_at(n.l3);
+        for i in 0..512usize {
+            let d = src[i];
+            if d & 0b11 != 0b11 {
+                continue;
+            }
+            let pa = d & 0x0000_FFFF_FFFF_F000;
+            // code/data/stack 三个固定页已经拷过，跳过（否则会把新页覆盖丢失）
+            if pa == sp.code || pa == sp.data || pa == sp.stack {
+                continue;
+            }
+            let np = match crate::frame::alloc() {
+                Some(x) => x,
+                None => return None,
+            };
+            core::ptr::copy_nonoverlapping(pa as *const u8, np as *mut u8, 0x1000);
+            // 高位是属性（AF/AP/UXN…），低位是有效位与页属性；只换中间的物理页号
+            dst[i] = (d & 0xFFFF_0000_0000_0FFF) | np;
+        }
+        asm!("dsb sy");
+    }
+    Some(Space {
+        data_end: sp.data_end,
+        stack_low: sp.stack_low,
+        ..n
+    })
+}
+
 /// 释放一个地址空间的所有页：先扫 L3 释放全部用户页（含按需增长的），
 /// 再释放三张页表自身。只 free 一次，不清表项会被重复回收。
 pub fn drop_space(sp: &Space) {

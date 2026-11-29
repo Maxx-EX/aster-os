@@ -1337,6 +1337,10 @@ pub fn run() -> ! {
                 Ok(code) => println!("[TASK] 全部任务结束，最后退出码 = {}", code),
                 Err(e) => println!("[TASK] 无法运行: {}", e),
             },
+            "fork" => match crate::task::run_fork() {
+                Ok(c) => println!("[FORK] 最后一个进程退出码 {}", c),
+                Err(e) => println!("[FORK] 失败：{}", e),
+            },
             "slp" => match crate::task::run_sleep() {
                 Ok(c) => println!("[SLP] 任务结束，最后退出码 {}", c),
                 Err(e) => println!("[SLP] {}", e),

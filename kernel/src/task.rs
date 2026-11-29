@@ -212,6 +212,19 @@ fn go_user(entry: u64) -> u64 {
 }
 
 /// 阻塞/唤醒验证：两个任务各 sleep(30ms) 三轮。
+pub fn run_fork() -> Result<u64, &'static str> {
+    sched::reset();
+    let sa = { let (b, n) = pick("fork", USER_FORK, USER_FORK_SIZE); make_space(b, n)? };
+    if sched::spawn(sa).is_none() {
+        return Err("任务表已满");
+    }
+    crate::println!("[FORK] 父进程先跑，fork 后父子各在自己的栈上写值");
+    timer::arm();
+    mmu::activate(&sa);
+    let code = go_user(mmu::user_va::CODE);
+    Ok(code)
+}
+
 pub fn run_sleep() -> Result<u64, &'static str> {
     sched::reset();
     let sa = { let (b, n) = pick("slp", USER_SLP, USER_SLP_SIZE); make_space(b, n)? };
