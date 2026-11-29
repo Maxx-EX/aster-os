@@ -107,6 +107,43 @@ pub fn current_id() -> u32 {
     }
 }
 
+/// [ptr, ptr+len) 在**当前**地址空间里是否每页都已映射。
+/// syscall 拿用户指针时除了查 VMA 范围，还得查这个 —— 否则内核读
+/// 一个"承诺了但还没补页"的地址，会把自己打进 Data Abort。
+pub fn range_mapped(ptr: u64, len: u64) -> bool {
+    unsafe {
+        if CURRENT >= NTASKS || !TASKS[CURRENT].space.valid() {
+            return false;
+        }
+        if len == 0 {
+            return true;
+        }
+        let sp = &TASKS[CURRENT].space;
+        let last = ptr.saturating_add(len - 1) & !0xFFF; // 末字节所在页
+        let mut va = ptr & !0xFFF;
+        loop {
+            if !crate::mmu::mapped(sp, va) {
+                return false;
+            }
+            if va >= last {
+                return true;
+            }
+            va = va.saturating_add(0x1000);
+        }
+    }
+}
+
+/// 当前任务缺页：把 FAR 交给 mmu 按需补页，成功返回 true（重新执行指令）
+pub fn fault_in_current_space(far: u64) -> bool {
+    unsafe {
+        if CURRENT < NTASKS && TASKS[CURRENT].space.valid() {
+            crate::mmu::fault(&TASKS[CURRENT].space, far)
+        } else {
+            false
+        }
+    }
+}
+
 unsafe fn pick_next() -> Option<usize> {
     if NTASKS == 0 {
         return None;

@@ -279,6 +279,16 @@ pub extern "C" fn irq_handler(frame: *mut u64) {
 pub extern "C" fn svc_handler(esr: u64, frame: *mut u64) -> u64 {
     let ec = (esr >> 26) & 0x3F;
 
+    // P4-2：EL0 数据/指令缺页先试"按需补页"。合法增长（数据 VMA / 栈 VMA）
+    // 补好页就返回 0，LOAD_FRAME 会重新执行出错的那条指令；真越界才落到下面。
+    if ec == 0x24 || ec == 0x20 {
+        let far: u64;
+        unsafe { asm!("mrs {}, far_el1", out(reg) far) };
+        if crate::sched::fault_in_current_space(far) {
+            return 0;
+        }
+    }
+
     if ec != 0x15 {
         let far: u64;
         unsafe { asm!("mrs {}, far_el1", out(reg) far) };
@@ -427,7 +437,7 @@ pub extern "C" fn svc_handler(esr: u64, frame: *mut u64) -> u64 {
                     -9
                 } else if !mmu::user_ptr_ok(a1, a2) {
                     println!(
-                        "[SVC] write(fd={}, buf={:#x}, len={}) → EFAULT（指针不在用户段）",
+                        "[SVC] write(fd={}, buf={:#x}, len={}) → EFAULT（指针不可用：越界或尚未映射）",
                         fd, a1, a2
                     );
                     -14

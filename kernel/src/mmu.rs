@@ -59,12 +59,14 @@ pub mod slot_b {
 pub mod user_va {
     pub const CODE: u64 = 0x4440_0000;      // 1 页，EL0 只读可执行（W^X 的 X）
     pub const GUARD: u64 = 0x4440_1000;     // 不映射，越界立刻 fault
-    pub const DATA: u64 = 0x4440_2000;      // 1 页，EL0 可读写不可执行（W^X 的 W）
-    pub const STACK_BASE: u64 = 0x4440_3000;
-    pub const STACK_TOP: u64 = 0x4440_4000;
-    /// ELF 的 PT_LOAD 必须落在这两个页里（P4-1 的单页约束）
-    pub const CODE_SIZE: u64 = 0x1000;
-    pub const DATA_SIZE: u64 = 0x1000;
+    pub const DATA: u64 = 0x4440_2000;      // 数据 VMA 起点，EL0 可读写不可执行
+    pub const DATA_SIZE: u64 = 0x1000;      // 初始映射 1 页，其余按需增长
+    pub const DATA_LIMIT: u64 = 0x2_0000;   // 数据 VMA 上限 128 KiB（32 页）
+    pub const DATA_MAX: u64 = DATA + DATA_LIMIT;
+    pub const STACK_VMA_LOW: u64 = 0x444E_0000; // 栈 VMA 下限（最多长到 64 KiB）
+    pub const STACK_BASE: u64 = 0x444E_F000;    // 初始只映射栈顶 1 页
+    pub const STACK_TOP: u64 = 0x444F_0000;
+    pub const CODE_SIZE: u64 = 0x1000;      // 代码段仍是单页（P4-2 只放开数据/栈）
 }
 
 pub const USER_CODE: u64 = slot_a::CODE;
@@ -192,28 +194,49 @@ pub fn user_ptr_ok(ptr: u64, len: u64) -> bool {
         return true;
     }
     let pages = [
-        (user_va::CODE, user_va::CODE + 0x1000),
-        (user_va::DATA, user_va::DATA + 0x1000),
-        (user_va::STACK_BASE, user_va::STACK_TOP),
+        (user_va::CODE, user_va::CODE + user_va::CODE_SIZE),
+        (user_va::DATA, user_va::DATA_MAX),
+        (user_va::STACK_VMA_LOW, user_va::STACK_TOP),
         (slot_b::CODE, slot_b::CODE + 0x1000),
         (slot_b::STACK_BASE, slot_b::STACK_TOP),
     ];
     for (lo, hi) in pages {
         if ptr >= lo && ptr < hi {
             // 允许恰好到页尾
-            return ptr.saturating_add(len) <= hi;
+            if ptr.saturating_add(len) > hi {
+                return false;
+            }
+            // 落在 VMA 还不够：P4-2 的 VMA 是"承诺"，页可能还没被缺页补上。
+            // 没映射就让内核去解引用，会变成内核态 Data Abort（EC=0x21）直接崩。
+            return crate::sched::range_mapped(ptr, len);
         }
     }
     false
 }
 
+/// 某个 VA 在当前地址空间里是否真的映射了（查 L3 页描述符）
+pub fn mapped(sp: &Space, va: u64) -> bool {
+    if !sp.valid() {
+        return false;
+    }
+    let base = user_va::CODE;
+    if va < base || va >= base + 0x20_0000 {
+        return false;
+    }
+    pt_at(sp.l3)[((va - base) >> 12) as usize] & 0b11 == 0b11
+}
+
 // ---------------- 每任务地址空间 ----------------
 //
-// 一个地址空间 = 5 页物理内存：
+// 一个地址空间 = 6 页物理内存起步：
 //   L1（512 项，复制内核 + 自己的 L1[1] 指向自己的 L2）
 //   L2（512 个 2 MiB 项，复制内核，只有覆盖用户段的那一项改指自己的 L3）
-//   L3（code / guard / stack 三项）
-//   code 页、stack 页
+//   L3（code / guard / data / stack 四项，按 VA 索引）
+//   code 页、data 页、stack 页
+//
+// P4-2 起 L3 不再"只有三项"：数据 VMA 从 0x44402000 起最多 128 KiB、
+// 栈 VMA 到 0x444F0000 向下最多 64 KiB，都只在第一次访问时由 fault() 补页；
+// 每个任务起步仍是 6 页，实际用多少长多少。
 //
 // 所有任务用同一段 VA（0x4440_0000），但 L3 指向各自的物理页。切换任务时
 // 换 TTBR0 就是换地址空间，硬件保证任务 A 的指针在任务 B 里打不开。
@@ -226,6 +249,10 @@ pub struct Space {
     pub code: u64,
     pub data: u64,
     pub stack: u64,
+    /// 数据 VMA 已映射到的上界（第一次缺页增长后由 fault() 推进）
+    pub data_end: u64,
+    /// 栈 VMA 已映射到的下界（向下增长后由 fault() 下压）
+    pub stack_low: u64,
 }
 
 impl Space {
@@ -236,6 +263,8 @@ impl Space {
         code: 0,
         data: 0,
         stack: 0,
+        data_end: 0,
+        stack_low: 0,
     };
 
     pub fn valid(&self) -> bool {
@@ -247,7 +276,7 @@ fn pt_at(pa: u64) -> &'static mut [u64; 512] {
     unsafe { &mut *(pa as *mut [u64; 512]) }
 }
 
-/// 新建一个地址空间（从页帧分配器拿 5 页）。池空返回 None。
+/// 新建一个地址空间（从页帧分配器拿 6 页：3 张表 + code/data/stack 各 1 页）。
 pub fn new_space() -> Option<Space> {
     let l1 = crate::frame::alloc()?;
     let l2 = crate::frame::alloc()?;
@@ -279,7 +308,8 @@ pub fn new_space() -> Option<Space> {
     nl3[0] = desc(code, 0b11, ATTR_NORMAL, AP_RO_ALL, 1, 0);
     nl3[1] = 0; // guard：不映射，越界立刻 fault
     nl3[2] = desc(data, 0b11, ATTR_NORMAL, AP_ALL_RW, 1, 1); // 数据：可写不可执行
-    nl3[3] = desc(stack, 0b11, ATTR_NORMAL, AP_ALL_RW, 1, 1); // 栈：可写不可执行
+    let st = ((user_va::STACK_BASE - user_va::CODE) >> 12) as usize; // 0xEF
+    nl3[st] = desc(stack, 0b11, ATTR_NORMAL, AP_ALL_RW, 1, 1); // 栈：可写不可执行
 
     Some(Space {
         l1,
@@ -288,16 +318,69 @@ pub fn new_space() -> Option<Space> {
         code,
         data,
         stack,
+        data_end: user_va::DATA + user_va::DATA_SIZE,
+        stack_low: user_va::STACK_BASE,
     })
 }
 
-/// 释放一个地址空间的所有页
+/// 释放一个地址空间的所有页：先扫 L3 释放全部用户页（含按需增长的），
+/// 再释放三张页表自身。只 free 一次，不清表项会被重复回收。
 pub fn drop_space(sp: &Space) {
-    for pa in [sp.l1, sp.l2, sp.l3, sp.code, sp.data, sp.stack] {
+    if !sp.valid() {
+        return;
+    }
+    unsafe {
+        let l3 = pt_at(sp.l3);
+        for i in 0..512 {
+            let d = l3[i];
+            if d & 0b11 == 0b11 {
+                crate::frame::free(d & !0xFFF);
+            }
+            l3[i] = 0;
+        }
+    }
+    for pa in [sp.l1, sp.l2, sp.l3] {
         if pa != 0 {
             crate::frame::free(pa);
         }
     }
+}
+
+/// 用户态缺页（P4-2）：FAR 落在数据 VMA 或栈 VMA 且该页尚未映射时，
+/// 现场补一页零页并写进 L3，返回 true 表示"已修好，重新执行那条指令"。
+/// 超出 VMA（真越界）返回 false，交给原来的故障处理把任务杀掉。
+pub fn fault(sp: &Space, far: u64) -> bool {
+    if !sp.valid() {
+        return false;
+    }
+    let base = user_va::CODE;
+    // L3 只覆盖 [base, base+2MiB)
+    if far < base || far >= base + 0x20_0000 {
+        return false;
+    }
+    let idx = ((far - base) >> 12) as usize;
+    if pt_at(sp.l3)[idx] != 0 {
+        return false; // 已映射：不是缺页，是权限/对齐问题，别掩盖
+    }
+    let va = base + ((idx as u64) << 12);
+    let in_data = va >= user_va::DATA && va < user_va::DATA_MAX;
+    let in_stack = va >= user_va::STACK_VMA_LOW && va < user_va::STACK_TOP;
+    if !in_data && !in_stack {
+        return false;
+    }
+    let pa = match crate::frame::alloc() {
+        Some(p) => p,
+        None => return false,
+    };
+    unsafe {
+        core::ptr::write_bytes(pa as *mut u8, 0, 0x1000);
+        pt_at(sp.l3)[idx] = desc(pa, 0b11, ATTR_NORMAL, AP_ALL_RW, 1, 1);
+        asm!("dsb sy");
+        asm!("tlbi vmalle1is");
+        asm!("dsb sy");
+        asm!("isb");
+    }
+    true
 }
 
 /// 把扁平用户程序装进该空间的代码页
@@ -322,11 +405,11 @@ pub fn load_image(sp: &Space, bytes: &[u8]) -> Result<(), &'static str> {
     Ok(())
 }
 
-/// 把 ELF 的 PT_LOAD 段装进地址空间，返回入口点（P4-1）。
+/// 把 ELF 的 PT_LOAD 段装进地址空间，返回入口点。
 ///
-/// 这一版刻意保守：只接受「一个可执行段 + 落在用户代码页 + 不超过 4 KiB」，
-/// bss（filesz..memsz）清成 0。多段/多页等 P4-2 的 AddressSpace 建好再接，
-/// 现在遇到就明确报错并把段表打出来 —— 宁可拒绝，也不装半个程序。
+/// P4-2 起：代码段仍限 1 页（W^X 的 X，避免和 guard 抢位置），
+/// 数据段可以是 VMA 内任意多页（按页分配、bss 清零），栈 1 页起步、
+/// 之后缺页向下长 —— 这两块由 `fault()` 现场补页。
 pub fn load_elf(sp: &Space, bytes: &[u8]) -> Result<u64, &'static str> {
     if !sp.valid() {
         return Err("地址空间无效");
@@ -335,7 +418,7 @@ pub fn load_elf(sp: &Space, bytes: &[u8]) -> Result<u64, &'static str> {
     crate::elf::dump(&img, bytes.len());
 
     if img.n > 2 {
-        return Err("PT_LOAD 多于 2 段，需要 P4-2 的多段映射");
+        return Err("PT_LOAD 多于 2 段（代码 + 数据），暂不支持第三段");
     }
 
     let mut have_code = false;
@@ -343,49 +426,88 @@ pub fn load_elf(sp: &Space, bytes: &[u8]) -> Result<u64, &'static str> {
 
     for i in 0..img.n {
         let sg = &img.segs[i];
-        let (page, rwx, is_code) = if sg.vaddr == user_va::CODE {
-            (sp.code, user_va::CODE_SIZE, true)
-        } else if sg.vaddr == user_va::DATA {
-            (sp.data, user_va::DATA_SIZE, false)
-        } else {
-            return Err("PT_LOAD 段地址既不是 0x4440_0000 也不是 0x4440_2000（P4-1 只认这两页）");
-        };
-
+        let is_code = sg.vaddr == user_va::CODE;
+        let in_data_vma = sg.vaddr >= user_va::DATA
+            && sg.vaddr % 0x1000 == 0
+            && sg.vaddr.saturating_add(sg.memsz) <= user_va::DATA_MAX;
+        if !is_code && !in_data_vma {
+            return Err("PT_LOAD 段不在代码页或数据 VMA（0x44402000..0x44422000）内");
+        }
+        if is_code && (sg.vaddr % 0x1000 != 0) {
+            return Err("代码段地址没页对齐");
+        }
         if sg.filesz > sg.memsz {
             return Err("filesz 比 memsz 大，ELF 头有问题");
-        }
-        if sg.filesz > rwx || sg.memsz > rwx {
-            return Err("PT_LOAD 段大于一页（4 KiB），需要 P4-2 的多页映射");
         }
         if sg.off as usize + sg.filesz as usize > bytes.len() {
             return Err("段数据越过文件末尾（文件被截断？）");
         }
-        /* 段权限得和页权限对得上：代码段必须可执行、数据段必须不可执行 */
+
         if is_code {
             if sg.flags & crate::elf::PF_X == 0 {
                 return Err("代码段没有 PF_X（和只读可执行页对不上）");
             }
+            if sg.memsz > user_va::CODE_SIZE {
+                return Err("代码段大于一页（4 KiB）—— P4-2 暂未放开代码多页");
+            }
             have_code = true;
             code_end = sg.vaddr + sg.memsz;
-        } else if sg.flags & crate::elf::PF_X != 0 {
-            return Err("数据段带 PF_X（W^X 不允许把它放进可写页）");
-        }
-
-        unsafe {
-            let dst = page as *mut u8;
-            core::ptr::copy_nonoverlapping(
-                bytes.as_ptr().add(sg.off as usize),
-                dst,
-                sg.filesz as usize,
-            );
-            core::ptr::write_bytes(dst.add(sg.filesz as usize), 0, (sg.memsz - sg.filesz) as usize);
-            asm!("dc cvau, {}", in(reg) page);
-            asm!("dsb ish");
-            if is_code {
-                asm!("ic ivau, {}", in(reg) page);
+            unsafe {
+                let dst = sp.code as *mut u8;
+                core::ptr::copy_nonoverlapping(
+                    bytes.as_ptr().add(sg.off as usize),
+                    dst,
+                    sg.filesz as usize,
+                );
+                core::ptr::write_bytes(dst.add(sg.filesz as usize), 0, (sg.memsz - sg.filesz) as usize);
+                asm!("dc cvau, {}", in(reg) sp.code);
+                asm!("dsb ish");
+                asm!("ic ivau, {}", in(reg) sp.code);
                 asm!("dsb ish");
                 asm!("isb");
             }
+            continue;
+        }
+
+        /* 数据段：可写不可执行，按页铺开 */
+        if sg.flags & crate::elf::PF_X != 0 {
+            return Err("数据段带 PF_X（W^X 不允许把它放进可写页）");
+        }
+        let pages = ((sg.memsz + 0xFFF) >> 12) as usize;
+        for p in 0..pages {
+            let va = sg.vaddr + (p as u64) * 0x1000;
+            // 第 0 页复用 new_space 预分配的数据页，其余页现分配现映射
+            let pa = if va == user_va::DATA {
+                sp.data
+            } else {
+                match crate::frame::alloc() {
+                    Some(x) => x,
+                    None => return Err("页帧池空了，装不下这段数据"),
+                }
+            };
+            let start = (p as u64) * 0x1000;
+            let file_len = sg.filesz.saturating_sub(start).min(0x1000) as usize;
+            let zero_len = sg.memsz.saturating_sub(start).min(0x1000) as usize - file_len;
+            unsafe {
+                if file_len > 0 {
+                    core::ptr::copy_nonoverlapping(
+                        bytes.as_ptr().add(sg.off as usize + start as usize),
+                        pa as *mut u8,
+                        file_len,
+                    );
+                }
+                core::ptr::write_bytes((pa as *mut u8).add(file_len), 0, zero_len);
+                if va != user_va::DATA {
+                    let idx = ((va - user_va::CODE) >> 12) as usize;
+                    pt_at(sp.l3)[idx] = desc(pa, 0b11, ATTR_NORMAL, AP_ALL_RW, 1, 1);
+                }
+            }
+        }
+        unsafe {
+            asm!("dsb sy");
+            asm!("tlbi vmalle1is");
+            asm!("dsb sy");
+            asm!("isb");
         }
     }
 
@@ -449,9 +571,9 @@ pub fn dump() {
         crate::println!("  L1[1] = {:#x}   → L2（RAM 2MiB 块）", L1_TABLE.0[1]);
         crate::println!("  L2[34] = {:#x}  → 槽 A（0x4440_0000）", L2_RAM.0[34]);
         crate::println!("  L2[35] = {:#x}  → 槽 B（0x4460_0000）", L2_RAM.0[35]);
-        crate::println!("  A: code={:#x} guard={:#x} stack={:#x}",
+        crate::println!("  用户 VMA: code 0x4440_0000(1p)  data 0x4440_2000..0x4442_2000(按需)");
+        crate::println!("             stack 0x444E_0000..0x444F_0000(向下增长，初始 1 页)");
+        crate::println!("  旧静态槽 A: code={:#x} guard={:#x} stack={:#x}",
             L3_USER_A.0[0], L3_USER_A.0[1], L3_USER_A.0[2]);
-        crate::println!("  B: code={:#x} guard={:#x} stack={:#x}",
-            L3_USER_B.0[0], L3_USER_B.0[1], L3_USER_B.0[2]);
     }
 }

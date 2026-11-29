@@ -40,7 +40,7 @@ BOOT_C   := boot/main.c boot/uart.c boot/sha256.c boot/verify.c boot/timer.c \
             boot/blk.c boot/afsro.c
 BOOT_OBJ := $(patsubst boot/%.c,$(B)/obj/%.o,$(BOOT_C)) $(B)/obj/start.o
 
-.PHONY: all image kernel sign boot boot-disk run run-sock run-disk img test test-diskboot test-elf clean rpi4 rpi3 sdcard info user
+.PHONY: all image kernel sign boot boot-disk run run-sock run-disk img test test-diskboot test-elf test-fault clean rpi4 rpi3 sdcard info user
 
 all: image
 
@@ -58,10 +58,13 @@ FAULT_BIN := $(B)/user/fault.bin
 BUSY_BIN  := $(B)/user/busy.bin
 XCE_BIN   := $(B)/user/xce.bin
 FSS_BIN   := $(B)/user/fss.bin
+DFAULT_BIN := $(B)/user/dfault.bin
+UMAP_BIN  := $(B)/user/unmap.bin
 ELFD_ELF  := $(B)/user/elfdemo.elf
+ELFB_ELF  := $(B)/user/elfbig.elf
 XCE_PKG   := assets/xce/demo.xce
 
-user: $(USER_BIN) $(FAULT_BIN) $(BUSY_BIN) $(ISO_BIN) $(FP_BIN) $(WX_BIN) $(YL_BIN) $(FILE_BIN) $(XCE_BIN) $(FSS_BIN) $(ELFD_ELF)
+user: $(USER_BIN) $(FAULT_BIN) $(BUSY_BIN) $(ISO_BIN) $(FP_BIN) $(WX_BIN) $(YL_BIN) $(FILE_BIN) $(XCE_BIN) $(FSS_BIN) $(DFAULT_BIN) $(UMAP_BIN) $(ELFD_ELF) $(ELFB_ELF)
 
 $(B)/user/%.o: user/%.S
 	@mkdir -p $(B)/user
@@ -75,6 +78,11 @@ $(B)/user/%.elf: $(B)/user/%.o user/hello.ld
 $(ELFD_ELF): $(B)/user/elfdemo.o user/elfdemo.ld
 	$(CROSS)-ld -T user/elfdemo.ld -z max-page-size=0x1000 -o $@ $<
 	@echo "[BUILD] 用户 ELF elfdemo: $$(stat -c%s $@) bytes"
+
+# 多页数据段 ELF：.bss 12 KiB，数据 PT_LOAD 的 p_memsz 跨 4 页（P4-2 用）
+$(ELFB_ELF): $(B)/user/elfbig.o user/elfbig.ld
+	$(CROSS)-ld -T user/elfbig.ld -z max-page-size=0x1000 -o $@ $<
+	@echo "[BUILD] 用户 ELF elfbss: $$(stat -c%s $@) bytes"
 
 $(ISO_BIN): $(B)/user/iso.elf
 	$(CROSS)-objcopy -O binary $< $@
@@ -104,6 +112,14 @@ $(XCE_BIN): $(B)/user/xce.elf
 	$(CROSS)-objcopy -O binary $< $@
 	@mkdir -p assets/xce
 	@python3 tools/mkxce.py $@ $(XCE_PKG)
+
+$(UMAP_BIN): $(B)/user/unmap.elf
+	$(CROSS)-objcopy -O binary $< $@
+	@echo "[BUILD] 用户程序 unmap: $$(stat -c%s $@) bytes"
+
+$(DFAULT_BIN): $(B)/user/dfault.elf
+	$(CROSS)-objcopy -O binary $< $@
+	@echo "[BUILD] 用户程序 dfault: $$(stat -c%s $@) bytes"
 
 $(BUSY_BIN): $(B)/user/busy.elf
 	$(CROSS)-objcopy -O binary $< $@
@@ -170,12 +186,12 @@ run: image
 # 图形 + 远程：画面走 VNC（默认 5901），命令行走 TCP（默认 4444）
 # 磁盘镜像：AsterDisk 头 + AsterFS 根目录，顺手把用户程序打进根目录，
 # 开机后 `load hello` 直接读盘装载（不再靠内核里的 include_bytes!）
-img: $(ELFD_ELF) $(USER_BIN) $(FAULT_BIN) $(BUSY_BIN) $(ISO_BIN) $(FP_BIN) $(WX_BIN) $(YL_BIN) $(FILE_BIN) $(FSS_BIN) $(KBIN)
+img: $(ELFD_ELF) $(ELFB_ELF) $(DFAULT_BIN) $(UMAP_BIN) $(USER_BIN) $(FAULT_BIN) $(BUSY_BIN) $(ISO_BIN) $(FP_BIN) $(WX_BIN) $(YL_BIN) $(FILE_BIN) $(FSS_BIN) $(KBIN)
 	@mkdir -p build
 	@python3 tools/mkafs.py $(IMG) $(IMG_MB) \
 	    split:kernel=$(KBIN) manifest.txt=$(B)/manifest.txt hello=$(USER_BIN) fault=$(FAULT_BIN) busy=$(BUSY_BIN) \
 	    iso=$(ISO_BIN) fp=$(FP_BIN) wx=$(WX_BIN) yield=$(YL_BIN) \
-	    note.txt=README.md fss=$(FSS_BIN) elfdemo=$(ELFD_ELF)
+	    note.txt=README.md fss=$(FSS_BIN) dfault=$(DFAULT_BIN) unmap=$(UMAP_BIN) elfdemo=$(ELFD_ELF) elfbss=$(ELFB_ELF)
 
 # 引导器不再内嵌内核：自己由 QEMU 的 loader 装到 0x40180000（让开 0x40000000
 # 起 1 MiB 的 DTB），内核则从盘上 kernel.0..n 读进 0x40200000。 
@@ -243,11 +259,26 @@ test-diskboot: image img boot-disk
 	@grep -qF "拒绝放行" $(B)/test-tamper.log && echo "ok  引导器拒绝放行被改过的内核" || (echo "FAIL 篡改镜像被放行"; exit 1)
 	@echo "[TEST] 盘上启动 / 篡改拒绝 全过"
 
+# 缺页冒烟（P4-2）：每个任务的数据区只初始映射第一页，栈只映射栈顶一页。
+# `load dfault` 故意写 0x44403000 / 0x44407000 —— 两次 EL0 Data Abort 都必须
+# 被 fault() 现场补页化解，程序自己无感，最后打印 DATA-PAGE: OK。
+test-fault: image img
+	@{ sleep 6; printf 'load dfault\nload unmap\nhalt\n'; } | timeout 50 $(QEMU) -M virt -cpu cortex-a72 -m 512M -nographic \
+	    -global virtio-mmio.force-legacy=false \
+	    -drive if=none,file=$(IMG),format=raw,id=d0,file.locking=off,cache=writethrough \
+	    -device virtio-blk-device,drive=d0 -kernel $(BOOT_ELF) > $(B)/test-fault.log 2>&1 || true
+	@grep -qF "[LOAD] 从盘读入 dfault" $(B)/test-fault.log && echo "ok  从盘读入 dfault" || (echo "FAIL 没读盘"; exit 1)
+	@grep -qF "DATA-PAGE: OK" $(B)/test-fault.log && echo "ok  两次缺页都被按需补页化解" || (echo "FAIL 缺页没补上"; exit 1)
+	@grep -qF "[LOAD] 任务结束" $(B)/test-fault.log && echo "ok  补页后跑回 shell" || (echo "FAIL 没回 shell"; exit 1)
+	@! grep -qF "用户态故障" $(B)/test-fault.log && echo "ok  合法增长没有被当成越界" || (echo "FAIL 合法访问被杀"; exit 1)
+	@grep -qF "UNMAPPED: EFAULT" $(B)/test-fault.log && echo "ok  未映射指针被 EFAULT 拦下（内核对用户指针查实映射）" || (echo "FAIL 未映射指针把内核打崩了"; exit 1)
+	@echo "[TEST] 缺页按需补页 全过"
+
 # ELF 加载冒烟（P4-1）：盘上躺着真正的 ELF（不是 objcopy 出来的扁平 bin），
 # `elf` 命令解析 PT_LOAD、装进新地址空间、切 EL0 跑完、退出码回到 shell。
 # 顺手喂一个扁平 bin 进去，解析器必须拒绝。
 test-elf: image img
-	@{ sleep 4; printf 'elf elfdemo\nelf hello\nhalt\n'; } | timeout 40 $(QEMU) -M virt -cpu cortex-a72 -m 512M -nographic \
+	@{ sleep 4; printf 'elf elfdemo\nelf elfbss\nelf hello\nhalt\n'; } | timeout 40 $(QEMU) -M virt -cpu cortex-a72 -m 512M -nographic \
 	    -global virtio-mmio.force-legacy=false \
 	    -drive if=none,file=$(IMG),format=raw,id=d0,file.locking=off,cache=writethrough \
 	    -device virtio-blk-device,drive=d0 -kernel $(BOOT_ELF) > $(B)/test-elf.log 2>&1 || true
@@ -257,6 +288,7 @@ test-elf: image img
 	@grep -qF "TASK 1" $(B)/test-elf.log && echo "ok  ELF 里的程序在 EL0 跑起来了" || (echo "FAIL 程序没跑"; exit 1)
 	@grep -qE "\[ELF\] 任务结束，退出码 0" $(B)/test-elf.log && echo "ok  退出码回到 shell" || (echo "FAIL 退出码不对"; exit 1)
 	@grep -qF "不是 ELF（magic 不对）" $(B)/test-elf.log && echo "ok  扁平 bin 被解析器拒绝" || (echo "FAIL 非 ELF 被当 ELF 装了"; exit 1)
+	@grep -qF "BIG-BSS: OK" $(B)/test-elf.log && echo "ok  数据段跨 4 页按需分配并清零" || (echo "FAIL 多页数据段不对"; exit 1)
 	@echo "[TEST] ELF 加载 全过"
 
 # 从盘加载冒烟：带 virtio-blk 起内核，盘里是 mkafs 打进去的用户程序，

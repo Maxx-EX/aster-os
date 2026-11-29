@@ -76,6 +76,8 @@
 | **引导器从盘加载内核**：`kernel.0..n` 分段拼接 | 通过 | `make run-disk`，日志 `[BOOT] 从磁盘镜像启动`，内核侧 EX3 复算一致 |
 | **信任根上盘**：期望值取盘上 `manifest.txt` | 通过 | `make test-diskboot`；翻掉 `kernel.0` 一个字节 → `L1 FAIL` → `REJECTED` |
 | **ELF64 加载器**：按 PT_LOAD 的 p_flags 分页（W^X） | 通过 | `make test-elf`，盘上真 ELF 两段装进代码页+数据页，bss 清零，EL0 跑完回 shell |
+| **按需补页 + VMA**（P4-2）：数据 128 KiB / 栈 64 KiB 按需长，代码仍 1 页 | 通过 | `make test-fault`，两次 EL0 缺页被无感补齐；`elfbss` 12 KiB .bss 跨 4 页 |
+| **用户指针查实映射**：VMA 内但没补页的地址 → EFAULT | 通过 | `load unmap` 传未映射地址给 write，返回 -14 而不是内核 panic |
 | **关机 / 重启**：PSCI SYSTEM_OFF / SYSTEM_RESET | 通过 | 串口 `reboot` 后重新走一遍引导器；桌面关机画完最后一屏再掉电 |
 | **毛玻璃窗口底**：层内 5 点粗粒采样 + 底色混合 | 通过 | 采样读壁纸层，窗口底透出真壁纸与光晕，不再有旧窗口的糊影 |
 | **设置面板**（7 页：关于 / 显示 / 权限 / 用户 / 空间 / 更新 / 电源） | 通过 | 截图 `docs/settings-about.png`、`docs/settings-display.png`、`docs/settings-perms.png`；导航点选切页，关于页直接显示内核版本与 EX3 |
@@ -221,10 +223,12 @@ make test-gfx         # 断言 framebuffer 起来 + 界面画出来 + 截图 102
 0x4008_3000  内嵌内核镜像（.payload 段）
 0x4020_0000  内核运行地址
 0x4410_0000  AFP 刷写暂存区（8 MiB 上限）
-0x4440_0000  用户代码页（4 KiB，EL0 可执行，内核 EL1 可读写）
+0x4440_0000  用户代码页（4 KiB，EL0 可执行、不可写）
 0x4440_1000  用户 guard 页（不映射，越界立刻 fault）
-0x4440_2000  用户栈页（4 KiB，EL0 可读写、不可执行）
-0x4440_3000  用户栈顶
+0x4440_2000  用户数据 VMA 起点（128 KiB，EL0 可读写、不可执行，按需补页）
+0x444E_0000  用户栈 VMA 下限（向下长 64 KiB）
+0x444E_F000  用户栈初始页
+0x444F_0000  用户栈顶（SP）
 ```
 
 树莓派 4/5（`make rpi4`）：引导器 0x80000、内核 0x200000、PL011 0xFE20_1000。

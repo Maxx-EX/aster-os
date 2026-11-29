@@ -60,7 +60,7 @@ pub fn run_two() -> Result<u64, &'static str> {
     );
     let (used, total, bytes) = crate::frame::stats();
     crate::println!(
-        "[MM] 页帧池 {} / {} 页已用（{} KiB），每个任务独占 6 页",
+        "[MM] 页帧池 {} / {} 页已用（{} KiB），每个任务 6 页起步（数据/栈按需长）",
         used, total, bytes / 1024
     );
     crate::println!("[TASK] 切换 EL0 —— 两个任务 VA 相同、物理页不同，靠换 TTBR0 隔离");

@@ -475,21 +475,29 @@ static mut WALL: usize = 0;   // 当前壁纸
 
 `alloc_pages(n)` 做连续分配（线性扫第一个 n 页的空洞），给将来 DMA 缓冲留着。
 
-### 13.3 一个地址空间 = 6 页
+### 13.3 一个地址空间 = 6 页起步 + 按需增长（P4-2）
 
 ```
 L1（512 项）  复制内核 L1；L1[1] 指向自己的 L2
 L2（512 项）  复制内核 L2；只有覆盖用户段的那一项改指自己的 L3
-L3（512 项）  [0] code  0x4440_0000  AP=EL0RO UXN=0（可执行不可写）
-              [1] guard 0x4440_1000  不映射（越界立刻 Data Abort）
-              [2] data  0x4440_2000  AP=EL0RW UXN=1
-              [3] stack 0x4440_3000  AP=EL0RW UXN=1，SP 从 0x4440_4000 往下长
-code 页 / data 页 / stack 页
+L3（512 项，按 VA 索引）
+   [0x000] code  0x4440_0000  AP=EL0RO UXN=0（可执行不可写，1 页）
+   [0x001] guard 0x4440_1000  不映射（越界立刻 Data Abort）
+   [0x002] data  0x4440_2000  AP=EL0RW UXN=1 —— VMA 到 0x4442_2000（128 KiB）
+   [0x0EF] stack 0x444E_F000  AP=EL0RW UXN=1 —— VMA 到 0x444F_0000（向下 64 KiB）
+code 页 / data 页 / stack 页（各 1 页，其余按需分配）
 ```
 
-关键设计：**所有任务用同一段虚拟地址**（代码 `0x4440_0000`、数据 `0x4440_2000`、栈 `0x4440_3000..0x4440_4000`），但 L3 指向各自的物理页。好处是用户程序链接地址不用变、`ELR_EL1` 不用改、`user_ptr_ok` 的范围检查照旧；隔离完全由"换 TTBR0"这一个动作完成。
+关键设计：**所有任务用同一段虚拟地址**（代码 `0x4440_0000`、数据 `0x4440_2000` 起、栈顶 `0x444F_0000`），但 L3 指向各自的物理页。好处是用户程序链接地址不用变、`ELR_EL1` 不用改；隔离完全由"换 TTBR0"这一个动作完成。
 
-代价是每任务固定 6 页（24 KiB），且任务切换必须刷 TLB（没用 ASID）。P4-1 的 `mmu::load_elf` 就是往这三页里灌：PF_X 的 `PT_LOAD` 进 code 页并 `ic` 刷指令缓存，可写段进 data 页，bss 清零，入口必须落在代码段内，段超出单页或数据段带 PF_X 都直接报错。
+每个任务起步仍是 6 页（24 KiB），但不再"固定"：
+
+- **数据段多页**：`mmu::load_elf` 按 `p_memsz` 逐页分配（第 0 页复用 `new_space` 预分配的 data 页，其余现分配现映射），bss 清零。`elfbss`（`.bss` 12 KiB）实测 4 页数据段。
+- **缺页补页**：EL0 访问未映射的数据/栈页 → Data Abort `EC=0x24` → `exceptions::svc_handler` 先调 `sched::fault_in_current_space(far)` → `mmu::fault()` 判 FAR 是否落在 data/stack VMA，落在就 `frame::alloc` 一页零页写进 L3、刷 TLB，返回 0 让 `LOAD_FRAME` 重新执行那条指令。**落在 VMA 外（如 `0x4020_0000`）照旧杀任务**。
+- `drop_space` 改成扫 L3 释放全部用户页（含后来长出来的），再放三张表——不会重复回收。
+- 代码段仍限 1 页：W^X 的 X 半区就是 1 页，放开要把它和 guard 一起重排，属于 P4-3 之前的活。
+
+代价是任务切换必须刷 TLB（没用 ASID）。`make test-fault`（`load dfault` 写数据区第 2/6 页，两次缺页都必须无感补齐）、`make test-elf` 的 `elfbss` 断言就是这条路径的回归。
 
 ### 13.4 什么时候换页表
 
