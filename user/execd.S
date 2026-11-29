@@ -9,6 +9,7 @@ _start:
 
     /* execve("hello")：原地把本进程换成 hello */
     adr x0, pname
+    mov x1, #0          /* 不传参数：老测试只设了 x0 */
     mov x8, #221
     svc #0
 

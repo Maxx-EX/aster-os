@@ -173,6 +173,10 @@ pub fn spawn_child(space: crate::mmu::Space, parent: u32) -> Option<u32> {
         t.ctx[IX_SPSR] = 0; // EL0t、DAIF 全开
         TASKS[i] = t;
         NTASKS += 1;
+        // 新起的进程（不是 fork 出来的子）接管键盘：read(fd=0) 归它
+        if parent == 0 {
+            crate::tty::set_fg(id);
+        }
         // 从 shell 直接起的任务：上一个任务槽已经 EMPTY/Dead（exit 后空间被
         // drop），此时 CURRENT 还指着那张空空间 —— 用户态第一个 SVC（比如
         // printf 的 write）会用 user_ptr_ok 查它，必 EFAULT。这里把 CURRENT
@@ -567,6 +571,19 @@ pub fn reset_ctx_for_exec(frame: *mut u64, entry: u64) {
     }
 }
 
+/// exec 带参数：x0/x1 放参数串指针与长度（start.S 会存进 __ast_args）
+pub fn set_exec_args(frame: *mut u64, ptr: u64, len: u64) {
+    unsafe {
+        let f = core::slice::from_raw_parts_mut(frame, FRAME_WORDS);
+        f[0] = ptr;
+        f[1] = len;
+        if CURRENT < NTASKS {
+            TASKS[CURRENT].ctx[0] = ptr;
+            TASKS[CURRENT].ctx[1] = len;
+        }
+    }
+}
+
 /// wait：回收一个僵尸子进程。
 ///   Done(code) = 立刻拿到了退出码（没有子返回 -10，暂时不行返回 -11）
 ///   Blocked    = 自己已被阻塞，帧换给了别人，子退出后会唤醒
@@ -689,6 +706,7 @@ pub fn exit_current(frame: *mut u64, code: i64) -> bool {
         if CURRENT < NTASKS {
             let ci = CURRENT;
             TASKS[ci].exit_code = code;
+            crate::tty::clear(TASKS[ci].id);
             EXITS = EXITS.saturating_add(1);
             let parent = TASKS[ci].parent;
 
@@ -766,6 +784,7 @@ pub fn kill(pid: i64, sig: i32) -> i64 {
             }
             let code = 128i64 + sig as i64;
             TASKS[i].exit_code = code;
+            crate::tty::clear(TASKS[i].id);
             if !TASKS[i].thread {
                 let myid = TASKS[i].id;
                 for k in 0..NTASKS {

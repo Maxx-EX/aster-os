@@ -962,6 +962,13 @@ pub fn run() -> ! {
             }
             continue;
         }
+        if line == "ash" {
+            match crate::task::run_named("ash", "") {
+                Ok(p) => crate::println!("[RUN] ash 退出 {}", p),
+                Err(e) => crate::println!("[RUN] ash 起不来：{}", e),
+            }
+            continue;
+        }
         if line == "klt" {
             match crate::task::run_named("klt", "") {
                 Ok(p) => crate::println!("[RUN] klt 退出 {}", p),

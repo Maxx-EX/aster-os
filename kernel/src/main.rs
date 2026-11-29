@@ -35,6 +35,7 @@ mod dynlink;
 mod apkcanvas;
 mod kb;
 mod usb;
+mod tty;
 mod xce;
 mod update;
 mod crash;

@@ -315,6 +315,7 @@ fn embed_lookup(name: &str) -> Option<&'static [u8]> {
         "sotest4" => (USER_SOTEST4, USER_SOTEST4_SIZE),
         "lt" => (USER_LT, USER_LT_SIZE),
         "klt" => (USER_KLT, USER_KLT_SIZE),
+        "ash" => (USER_ASH, USER_ASH_SIZE),
         _ => return None,
     };
     if pair.1 == 0 {
@@ -325,6 +326,11 @@ fn embed_lookup(name: &str) -> Option<&'static [u8]> {
 }
 
 pub fn exec_current(frame: *mut u64, name: &str) -> Result<(), &'static str> {
+    exec_current_args(frame, name, "")
+}
+
+/// exec + 参数：参数串写到新空间的 DATA+0x200，x0/x1 交给 start.S 存 __ast_args
+pub fn exec_current_args(frame: *mut u64, name: &str, args: &str) -> Result<(), &'static str> {
     if name.is_empty() {
         return Err("路径为空");
     }
@@ -351,6 +357,22 @@ pub fn exec_current(frame: *mut u64, name: &str) -> Result<(), &'static str> {
     crate::mmu::drop_space(&old);
     crate::mmu::activate(&sp);
     crate::sched::reset_ctx_for_exec(frame, entry);
+    if !args.is_empty() {
+        let argva = mmu::user_va::DATA + 0x1F000; // 数据段高位：避开 libc 的 .bss 与用户栈
+        if !mmu::ensure_writable(&mut sp, argva, (args.len() + 1) as u64) {
+            return Err("参数写不进数据页");
+        }
+        unsafe {
+            let p = argva as *mut u8;
+            for (i, b) in args.as_bytes().iter().enumerate() {
+                p.add(i).write(*b);
+            }
+            p.add(args.len()).write(0);
+        }
+        crate::sched::set_exec_args(frame, argva, args.len() as u64);
+        crate::exceptions::note_exec_args(argva, args.len() as u64);
+        crate::println!("[EXEC] 参数 {} 字节 @ {:#x}", args.len(), argva);
+    }
     crate::println!(
         "[EXEC] 任务 {} → {}（{} 字节，entry {:#x}）",
         crate::sched::current_id(),
@@ -386,7 +408,7 @@ pub fn run_named(name: &str, args: &str) -> Result<u64, &'static str> {
     // 先把 TTBR0 切到新空间，再按用户虚拟地址写参数（否则断的是旧任务页表）
     crate::mmu::activate(&sp);
     // 参数串放在数据段空闲页（栈页做 argv 在这版内核的 user_ptr_ok 检查里不稳）
-    let argva = mmu::user_va::DATA + 0x200;
+    let argva = mmu::user_va::DATA + 0x1F000;
     if !args.is_empty() {
         if !mmu::ensure_writable(&mut sp, argva, (args.len() + 1) as u64) {
             return Err("参数写不进栈页");

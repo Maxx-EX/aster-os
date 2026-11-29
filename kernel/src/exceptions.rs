@@ -82,6 +82,18 @@ pub static mut ASTER_USER_ARGS: u64 = 0;
 #[no_mangle]
 pub static mut ASTER_USER_ARGS_LEN: u64 = 0;
 
+/// exec 返回 EL0 前要放进 x0/x1 的参数串指针（0 = 没有参数）
+pub static mut EXEC_ARGVA: core::cell::Cell<u64> = core::cell::Cell::new(0);
+static mut EXEC_ARGLEN: u64 = 0;
+
+/// exec 成功后由 task::exec_current_args 调用：统一返回值赋值之后再把 x0/x1 还原成参数
+pub fn note_exec_args(argva: u64, len: u64) {
+    unsafe {
+        EXEC_ARGVA.set(argva);
+        EXEC_ARGLEN = len;
+    }
+}
+
 global_asm!(
     r#"
     .section .text
@@ -461,7 +473,16 @@ pub extern "C" fn svc_handler(esr: u64, frame: *mut u64) -> u64 {
                         Some(0) => -22,
                         Some(len) => {
                             let name = core::str::from_utf8(&pb[..len]).unwrap_or("");
-                            match crate::task::exec_current(frame, name) {
+                            let mut ab = [0u8; 64];
+                            let argstr = if a1 != 0 {
+                                match user_cstr(a1, &mut ab) {
+                                    Some(0) | None => "",
+                                    Some(al) => core::str::from_utf8(&ab[..al]).unwrap_or(""),
+                                }
+                            } else {
+                                ""
+                            };
+                            match crate::task::exec_current_args(frame, name, argstr) {
                                 Ok(()) => 0,
                                 Err(e) => {
                                     println!("[SVC] execve(\"{}\") → {}", name, e);
@@ -646,11 +667,13 @@ pub extern "C" fn svc_handler(esr: u64, frame: *mut u64) -> u64 {
             }
             1000 => {
                 let blocked = crate::sched::block_current(frame, a0);
-                println!(
-                    "[SVC] sleep({} ms) → {}",
-                    a0,
-                    if blocked { "让出 CPU" } else { "原地等到期" }
-                );
+                if blocked || a0 >= 100 {
+                    println!(
+                        "[SVC] sleep({} ms) → {}",
+                        a0,
+                        if blocked { "让出 CPU" } else { "原地等到期" }
+                    );
+                }
                 0
             }
             56 => {
@@ -752,7 +775,18 @@ pub extern "C" fn svc_handler(esr: u64, frame: *mut u64) -> u64 {
                 }
             }
             63 => {
-                if a0 == 0 {
+                // fd=0 且自己是前台任务：从键盘字符环读（轮询式，没字符返 0）
+                if a0 == 0 && crate::tty::fg() != 0 && crate::tty::fg() == sched::current_id() {
+                    if !sched::user_ptr_writable(a1, a2) {
+                        println!("[SVC] read(tty, buf={:#x}) → EFAULT", a1);
+                        -14i64
+                    } else {
+                        let out = unsafe {
+                            core::slice::from_raw_parts_mut(a1 as *mut u8, a2 as usize)
+                        };
+                        crate::tty::read(out) as i64
+                    }
+                } else if a0 == 0 {
                     0
                 } else if !sched::user_ptr_writable(a1, a2) {
                     println!("[SVC] read(fd={}, buf={:#x}) → EFAULT", a0, a1);
@@ -792,6 +826,11 @@ pub extern "C" fn svc_handler(esr: u64, frame: *mut u64) -> u64 {
                     if let Ok(t) = core::str::from_utf8(s) {
                         crate::term::write(t);
                     }
+                    // 用户程序在前台跑时内核 shell 多半阻塞着，没人调 ui::tick，
+                    // 这里写完就主动刷一帧，桌面上才看得见输出。
+                    if crate::fb::available() {
+                        crate::ui::redraw();
+                    }
                     a2 as i64
                 }
             }
@@ -812,6 +851,13 @@ pub extern "C" fn svc_handler(esr: u64, frame: *mut u64) -> u64 {
             }
         };
         f[0] = ret as u64;
+        unsafe {
+            if EXEC_ARGVA.get() != 0 {
+                f[0] = EXEC_ARGVA.get();
+                f[1] = EXEC_ARGLEN;
+                EXEC_ARGVA.set(0);
+            }
+        }
     }
     0
 }

@@ -174,7 +174,7 @@ A 只碰内核，出错最多是"读不出来"，回退一行代码就能恢复�
 | P4-6 ✅ | 动态链接器 | `ld-aster.so`：内核只剩 1063 stage / 1064 map / 1068 protect，ELF 解析、delta、RELATIVE/GLOB_DAT/JUMP_SLOT、导出登记全在 EL0 里跑；四槽 + `dlclose`(1062) 回收；`dyn4` 断言 `EL0LINK-OK reloc=0/2 sq=6 magic=556677` |
 | P4-7 ✅ | 信号 | `kill`(129) 致命处置：128+sig 退出码、整组线程收、空间与内核栈还池、父 wait 回收；`klt` 断言 `KILL-OK 137`。信号表/自定义处理器留待后续 |
 | P4-8 ✅ | 时钟与随机 | `clock_gettime`(113)：PL031 秒 + monotonic_ns 亚秒；`getrandom`(278)：CNTPCT 抖动 + xorshift64*；`lt` 断言 `TIME-RND-OK` |
-| P4-9 | 用户态工具 | `ash`（shell）、`ls`、`cat`、`echo`、`init`，全用 AsterLibc 编 |
+| P4-9 ✅ | 用户态工具 / TTY | `kernel/src/tty.rs`：前台任务身份（`spawn_child(parent==0)` 接管键盘，exit/kill 让出），`read(0)` 从前台自己的字符环取字符（`-nographic` 串口经 uart FIFO 兜底）。`ash` 用户态 shell：`ash$` 提示符、回车解析、退格、内置 `exit/quit/help`，其余 `fork(220) + execve(221,name,args) + wait(260)`；`execve` 的 a1 参数串写进新空间 `DATA+0x1F000`（避开 `.bss` 与用户栈），x0/x1 由 SVC 出口交还 `start.S` 存 `__ast_args`。`ls`/`cat`/`echo` 与 ash 同源 AsterLibc |
 
 **验收**
 - `make test-proc`：`fork` 后父子各打印、`exec` 换程序、`wait` 拿到正确退出码
