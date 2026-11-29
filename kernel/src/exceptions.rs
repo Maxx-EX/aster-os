@@ -252,7 +252,8 @@ aster_lower_irq:
 
     /* ---------- 所有任务结束：回内核 shell ---------- */
 aster_task_end:
-    adr     x0, ASTER_USER_CTX
+    adrp    x0, ASTER_USER_CTX
+    add     x0, x0, :lo12:ASTER_USER_CTX
     ldr     x1, [x0, #0]
     mov     sp, x1
     ldp     x19, x20, [x0, #8]
@@ -268,11 +269,13 @@ aster_task_end:
     .global aster_enter_user_args
 aster_enter_user_args:
     msr     daifset, #0xf
-    adr     x5, ASTER_USER_ARGS
+    adrp    x5, ASTER_USER_ARGS
+    add     x5, x5, :lo12:ASTER_USER_ARGS
     str     x3, [x5]
     str     x4, [x5, #8]
     mov     x3, x2
-    adr     x2, ASTER_USER_CTX
+    adrp    x2, ASTER_USER_CTX
+    add     x2, x2, :lo12:ASTER_USER_CTX
     str     x3, [x2, #0]
     stp     x19, x20, [x2, #8]
     stp     x21, x22, [x2, #24]
@@ -287,7 +290,8 @@ aster_enter_user_args:
     .irp r, 0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30
     mov     x\r, xzr
     .endr
-    adr     x9, ASTER_USER_ARGS
+    adrp    x9, ASTER_USER_ARGS
+    add     x9, x9, :lo12:ASTER_USER_ARGS
     ldr     x0, [x9]
     ldr     x1, [x9, #8]
     eret
@@ -303,8 +307,10 @@ aster_enter_user:
        SPSR（=0，DAIF 全开）恢复，所以到 EL0 中断照样开。 */
     msr     daifset, #0xf
     mov     x3, x2
-    adr     x2, ASTER_USER_CTX
-    adr     x5, ASTER_USER_ARGS
+    adrp    x2, ASTER_USER_CTX
+    add     x2, x2, :lo12:ASTER_USER_CTX
+    adrp    x5, ASTER_USER_ARGS
+    add     x5, x5, :lo12:ASTER_USER_ARGS
     str     xzr, [x5]
     str     xzr, [x5, #8]
     str     x3, [x2, #0]
@@ -324,7 +330,8 @@ aster_enter_user:
     .irp r, 0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30
     mov     x\r, xzr
     .endr
-    adr     x9, ASTER_USER_CTX
+    adrp    x9, ASTER_USER_CTX
+    add     x9, x9, :lo12:ASTER_USER_CTX
     ldr     x0, [x9, #104]
     ldr     x1, [x9, #112]
     eret
@@ -485,6 +492,36 @@ pub extern "C" fn svc_handler(esr: u64, frame: *mut u64) -> u64 {
                 crate::sched::Wait::Blocked => 0,
             },
             // Aster 自定义（1000 起，避开 Linux 编号）：sleep(ms)
+            1060 => {
+                // dlopen：把盘上的 .so 装进库区并打重定位
+                let mut pb = [0u8; 64];
+                let host: &str = if a0 == 0 {
+                    "libdemo.so"
+                } else {
+                    match user_cstr(a0, &mut pb) {
+                        Some(0) | None => return (-22i64) as u64,
+                        Some(len) => core::str::from_utf8(&pb[..len]).unwrap_or(""),
+                    }
+                };
+                match crate::task::dlopen(host) {
+                    Ok(h) => h as i64,
+                    Err(e) => {
+                        println!("[SO] dlopen({}) 失败：{}", host, e);
+                        -2
+                    }
+                }
+            }
+            1061 => {
+                // dlsym：handle + 符号名 → 绝对地址
+                let mut pb = [0u8; 64];
+                let name: &str = match user_cstr(a1, &mut pb) {
+                    Some(0) | None => return (-22i64) as u64,
+                    Some(len) => core::str::from_utf8(&pb[..len]).unwrap_or(""),
+                };
+                let v = crate::task::dlsym(a0 as i32, name);
+                println!("[SO] dlsym({}) → {:#x}", name, v);
+                v
+            }
             1000 => {
                 let blocked = crate::sched::block_current(frame, a0);
                 println!(

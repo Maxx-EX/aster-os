@@ -18,6 +18,12 @@ struct PBuf(core::cell::UnsafeCell<[u8; 32768]>);
 unsafe impl Sync for PBuf {}
 static PBUF: PBuf = PBuf(core::cell::UnsafeCell::new([0u8; 32768]));
 
+/// 已装载共享库的原始字节（dlsym 要按 .dynsym 查符号，不能只留页）
+struct SoBuf(core::cell::UnsafeCell<[u8; 32768]>);
+unsafe impl Sync for SoBuf {}
+static SO_BUF: SoBuf = SoBuf(core::cell::UnsafeCell::new([0u8; 32768]));
+static SO_LEN: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
+
 fn pick(disk: &str, emb: &'static [u8], emb_size: usize) -> (&'static [u8], usize) {
     let buf = unsafe { &mut *PBUF.0.get() };
     if emb_size != 0 {
@@ -258,6 +264,8 @@ fn embed_lookup(name: &str) -> Option<&'static [u8]> {
         "ls" => (USER_LS, USER_LS_SIZE),
         "cat" => (USER_CAT, USER_CAT_SIZE),
         "echo" => (USER_ECHO, USER_ECHO_SIZE),
+        "sotest" => (USER_SOTEST, USER_SOTEST_SIZE),
+        "libdemo.so" => (USER_LIBDEMO, USER_LIBDEMO_SIZE),
         _ => return None,
     };
     if pair.1 == 0 {
@@ -349,6 +357,53 @@ pub fn run_named(name: &str, args: &str) -> Result<u64, &'static str> {
     timer::arm();
     let a = if args.is_empty() { 0 } else { argva };
     Ok(go_user_args(entry, a, args.len() as u64))
+}
+
+/// P4-6：把盘上的 .so 装到当前任务的库区并打重定位（RELATIVE / GLOB_DAT / JUMP_SLOT）
+pub fn dlopen(path: &str) -> Result<i32, &'static str> {
+    let buf = unsafe { &mut *SO_BUF.0.get() };
+    let n = match crate::afs::read_file(path, buf) {
+        Ok(n) if n > 0 && n <= buf.len() => n,
+        _ => {
+            let emb = embed_lookup(path).ok_or("盘上和内嵌表里都没有这个 .so")?;
+            let m = emb.len().min(buf.len());
+            buf[..m].copy_from_slice(&emb[..m]);
+            m
+        }
+    };
+    let bytes = &buf[..n];
+    let sp = sched::current_space().ok_or("当前任务没有地址空间")?;
+    let so = crate::dynlink::load_so(sp, bytes)?;
+    let st = crate::dynlink::relocate(sp, bytes, &[])?;
+    SO_LEN.store(n, core::sync::atomic::Ordering::SeqCst);
+    crate::println!(
+        "[SO] 装载 {}：{} 页  代码结束 {:#x}  数据结束 {:#x}；重定位 RELATIVE {} / GLOB_DAT {} / JUMP_SLOT {} / 跳过 {}",
+        path,
+        so.pages,
+        so.text_end,
+        so.data_end,
+        st.rel_relative,
+        st.rel_glob,
+        st.rel_jump,
+        st.skipped
+    );
+    Ok(1)
+}
+
+/// P4-6：在刚装载的那个库里按名字取导出符号地址（等价 dlsym）
+pub fn dlsym(handle: i32, name: &str) -> i64 {
+    if handle != 1 || name.is_empty() {
+        return -1;
+    }
+    let n = SO_LEN.load(core::sync::atomic::Ordering::SeqCst);
+    if n == 0 {
+        return -1;
+    }
+    let buf = unsafe { &*SO_BUF.0.get() };
+    match crate::dynlink::lookup(&buf[..n], name) {
+        Some(v) => v as i64,
+        None => -1,
+    }
 }
 
 /// 线程验证：clone 共享页表、独立栈、每任务 TPIDR_EL0，join 拿退出码

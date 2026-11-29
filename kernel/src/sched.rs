@@ -248,6 +248,21 @@ pub fn range_mapped(ptr: u64, len: u64) -> bool {
 }
 
 /// 系统调用读用户缓冲：VMA 范围 + 实映射
+/// 当前任务的地址空间（给 dlopen 这类要改页表的系统调用用）
+pub fn current_space() -> Option<&'static mut crate::mmu::Space> {
+    unsafe {
+        if CURRENT >= NTASKS {
+            return None;
+        }
+        let sp = &mut *space_of(CURRENT);
+        if sp.valid() {
+            Some(sp)
+        } else {
+            None
+        }
+    }
+}
+
 pub fn user_ptr_ok(ptr: u64, len: u64) -> bool {
     unsafe {
         if CURRENT >= NTASKS {

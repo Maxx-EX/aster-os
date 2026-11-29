@@ -72,6 +72,10 @@ fn main() {
         ("ASTER_USER_LS_ELF",    "USER_LS",    "../build/tools/ls.elf"),
         ("ASTER_USER_CAT_ELF",   "USER_CAT",   "../build/tools/cat.elf"),
         ("ASTER_USER_ECHO_ELF",  "USER_ECHO",  "../build/tools/echo.elf"),
+        ("ASTER_LIBDEMO_SO",     "USER_LIBDEMO", "../build/lib/libdemo.so"),
+        ("ASTER_SOTEST_ELF",     "USER_SOTEST", "../build/user/sotest.elf"),
+        ("ASTER_LIBAST_SO",      "USER_LIBAST", "../build/tools/libast.so"),
+        ("ASTER_DLMAIN_ELF",     "USER_DLMAIN", "../build/tools/dlmain.elf"),
     ] {
         let path = env::var(env_key).map(PathBuf::from).unwrap_or_else(|_| manifest.join(default));
         let size_name = format!("{}_SIZE", static_name);

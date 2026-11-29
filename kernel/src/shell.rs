@@ -954,6 +954,14 @@ pub fn run() -> ! {
             cmd_poke(a);
             continue;
         }
+        // P4-6：动态链接验收（dlopen libdemo.so → dlsym → 真调用）
+        if line == "dyn" {
+            match crate::task::run_named("sotest", "") {
+                Ok(_) => {}
+                Err(e) => println!("  [DYN] 起不来：{}", e),
+            }
+            continue;
+        }
         // P4-9：ls / cat / echo 优先交给用户态真程序（AsterLibc 编），跑不起来才回退内核实现
         if line == "ls" || line.starts_with("ls ") {
             let a = if line.len() > 3 { line[3..].trim() } else { "" };

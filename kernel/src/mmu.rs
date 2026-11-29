@@ -125,6 +125,11 @@ pub mod user_va {
     pub const STACK_VMA_LOW: u64 = 0x444E_0000; // 栈 VMA 下限（最多长到 64 KiB）
     pub const STACK_BASE: u64 = 0x444E_F000;    // 初始只映射栈顶 1 页
     pub const STACK_TOP: u64 = 0x444F_0000;
+    /// P4-6 动态链接：库区（0x4442_5000..0x444E_0000 的前段留给共享库）
+    pub const LIB_TEXT: u64 = 0x4442_5000;   // .so 的代码段起点（EL0 只读可执行）
+    pub const LIB_TEXT_SIZE: u64 = 0x3000;   // 最多 12 KiB
+    pub const LIB_DATA: u64 = 0x4442_8000;   // .so 的数据段起点（EL0 可读写）
+    pub const LIB_DATA_MAX: u64 = 0x4443_0000; // 数据段上限 32 KiB
 }
 
 pub const USER_CODE: u64 = slot_a::CODE;
@@ -356,6 +361,20 @@ pub fn new_space() -> Option<Space> {
     nl3[st] = desc(stack, 0b11, ATTR_NORMAL, AP_ALL_RW, 1, 1); // 栈：可写不可执行
 
     let mut vmas = [Vma::EMPTY; VMA_MAX];
+    vmas[3] = Vma {
+        start: user_va::LIB_TEXT,
+        end: user_va::LIB_TEXT,          // 库装进来之前是空的
+        limit: user_va::LIB_TEXT + user_va::LIB_TEXT_SIZE,
+        flags: VMA_R | VMA_X,
+        grow: 0,
+    };
+    vmas[4] = Vma {
+        start: user_va::LIB_DATA,
+        end: user_va::LIB_DATA,
+        limit: user_va::LIB_DATA_MAX,
+        flags: VMA_R | VMA_W,
+        grow: 0,
+    };
     vmas[0] = Vma {
         start: user_va::CODE,
         end: user_va::CODE + user_va::CODE_SIZE,
@@ -388,8 +407,57 @@ pub fn new_space() -> Option<Space> {
         data_end: user_va::DATA + user_va::DATA_SIZE,
         stack_low: user_va::STACK_BASE,
         vmas,
-        nvma: 3,
+        nvma: 5,
     })
+}
+
+/// 用户虚拟地址 → 物理页基址（只认已映射的 L3 页）。动态链接器用它把
+/// 重定位值直接写进目标页（内核走物理映射，不受 EL0 权限限制）。
+pub fn va_to_pa(sp: &Space, va: u64) -> Option<u64> {
+    if !sp.valid() || va < user_va::CODE || va >= user_va::CODE + 0x2000_00 {
+        return None;
+    }
+    let idx = ((va - user_va::CODE) >> 12) as usize;
+    let d = pt_at(sp.l3)[idx];
+    if d & 0b11 != 0b11 {
+        return None;
+    }
+    Some(d & PA_MASK)
+}
+
+/// 在用户页表里给 va 铺一页（已存在就返回原 pa）。ap/uxn 决定权限：
+/// 库代码 AP_RO_ALL+UXN0，库数据 AP_ALL_RW+UXN1。
+pub fn map_user_page(sp: &mut Space, va: u64, ap: u64, uxn: u64) -> Option<u64> {
+    if !sp.valid() || va < user_va::CODE || va >= user_va::CODE + 0x2000_00 {
+        return None;
+    }
+    let idx = ((va - user_va::CODE) >> 12) as usize;
+    let d = pt_at(sp.l3)[idx];
+    if d & 0b11 != 0b11 {
+        let pa = crate::frame::alloc()?;
+        unsafe { core::ptr::write_bytes(pa as *mut u8, 0, 0x1000) };
+        pt_at(sp.l3)[idx] = desc(pa, 0b11, ATTR_NORMAL, ap, 1, uxn);
+        tlb_flush();
+        Some(pa)
+    } else {
+        Some(d & PA_MASK)
+    }
+}
+
+/// 库区专用：代码页 RO+X、数据页 RW+XN
+pub fn map_lib_page(sp: &mut Space, va: u64, executable: bool) -> Option<u64> {
+    if executable {
+        map_user_page(sp, va, AP_RO_ALL, 0)
+    } else {
+        map_user_page(sp, va, AP_ALL_RW, 1)
+    }
+}
+
+/// 把库区 VMA 的实际上界推进到装进来的那一页（fork / 缺页判断都按 VMA）
+pub fn grow_lib_vma(sp: &mut Space, vi: usize, end: u64) {
+    if vi < sp.nvma && end > sp.vmas[vi].end {
+        sp.vmas[vi].end = end;
+    }
 }
 
 /// fork：**共享页 + 写时复制**。不再整页 memcpy，而是把父的每个用户页
