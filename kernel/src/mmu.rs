@@ -57,10 +57,14 @@ pub mod slot_b {
 /// 每任务统一使用的用户虚拟地址布局（VA 固定、PA 各自独立）
 /// 这样用户程序链接地址不用变，任务之间却互不可见 —— 切换页表就够了。
 pub mod user_va {
-    pub const CODE: u64 = 0x4440_0000;
-    pub const GUARD: u64 = 0x4440_1000;
-    pub const STACK_BASE: u64 = 0x4440_2000;
-    pub const STACK_TOP: u64 = 0x4440_3000;
+    pub const CODE: u64 = 0x4440_0000;      // 1 页，EL0 只读可执行（W^X 的 X）
+    pub const GUARD: u64 = 0x4440_1000;     // 不映射，越界立刻 fault
+    pub const DATA: u64 = 0x4440_2000;      // 1 页，EL0 可读写不可执行（W^X 的 W）
+    pub const STACK_BASE: u64 = 0x4440_3000;
+    pub const STACK_TOP: u64 = 0x4440_4000;
+    /// ELF 的 PT_LOAD 必须落在这两个页里（P4-1 的单页约束）
+    pub const CODE_SIZE: u64 = 0x1000;
+    pub const DATA_SIZE: u64 = 0x1000;
 }
 
 pub const USER_CODE: u64 = slot_a::CODE;
@@ -188,8 +192,9 @@ pub fn user_ptr_ok(ptr: u64, len: u64) -> bool {
         return true;
     }
     let pages = [
-        (slot_a::CODE, slot_a::CODE + 0x1000),
-        (slot_a::STACK_BASE, slot_a::STACK_TOP),
+        (user_va::CODE, user_va::CODE + 0x1000),
+        (user_va::DATA, user_va::DATA + 0x1000),
+        (user_va::STACK_BASE, user_va::STACK_TOP),
         (slot_b::CODE, slot_b::CODE + 0x1000),
         (slot_b::STACK_BASE, slot_b::STACK_TOP),
     ];
@@ -219,6 +224,7 @@ pub struct Space {
     pub l2: u64,
     pub l3: u64,
     pub code: u64,
+    pub data: u64,
     pub stack: u64,
 }
 
@@ -228,6 +234,7 @@ impl Space {
         l2: 0,
         l3: 0,
         code: 0,
+        data: 0,
         stack: 0,
     };
 
@@ -246,6 +253,7 @@ pub fn new_space() -> Option<Space> {
     let l2 = crate::frame::alloc()?;
     let l3 = crate::frame::alloc()?;
     let code = crate::frame::alloc()?;
+    let data = crate::frame::alloc()?;
     let stack = crate::frame::alloc()?;
 
     // 内核页表的镜像：内核代码在 0x4020_0000 必须在新页表里也可见，
@@ -270,20 +278,22 @@ pub fn new_space() -> Option<Space> {
     // 这样用户程序改不了自己的代码 —— W^X 的 X 那一半。
     nl3[0] = desc(code, 0b11, ATTR_NORMAL, AP_RO_ALL, 1, 0);
     nl3[1] = 0; // guard：不映射，越界立刻 fault
-    nl3[2] = desc(stack, 0b11, ATTR_NORMAL, AP_ALL_RW, 1, 1); // 栈：可写不可执行
+    nl3[2] = desc(data, 0b11, ATTR_NORMAL, AP_ALL_RW, 1, 1); // 数据：可写不可执行
+    nl3[3] = desc(stack, 0b11, ATTR_NORMAL, AP_ALL_RW, 1, 1); // 栈：可写不可执行
 
     Some(Space {
         l1,
         l2,
         l3,
         code,
+        data,
         stack,
     })
 }
 
 /// 释放一个地址空间的所有页
 pub fn drop_space(sp: &Space) {
-    for pa in [sp.l1, sp.l2, sp.l3, sp.code, sp.stack] {
+    for pa in [sp.l1, sp.l2, sp.l3, sp.code, sp.data, sp.stack] {
         if pa != 0 {
             crate::frame::free(pa);
         }
@@ -310,6 +320,82 @@ pub fn load_image(sp: &Space, bytes: &[u8]) -> Result<(), &'static str> {
         asm!("isb");
     }
     Ok(())
+}
+
+/// 把 ELF 的 PT_LOAD 段装进地址空间，返回入口点（P4-1）。
+///
+/// 这一版刻意保守：只接受「一个可执行段 + 落在用户代码页 + 不超过 4 KiB」，
+/// bss（filesz..memsz）清成 0。多段/多页等 P4-2 的 AddressSpace 建好再接，
+/// 现在遇到就明确报错并把段表打出来 —— 宁可拒绝，也不装半个程序。
+pub fn load_elf(sp: &Space, bytes: &[u8]) -> Result<u64, &'static str> {
+    if !sp.valid() {
+        return Err("地址空间无效");
+    }
+    let img = crate::elf::parse(bytes)?;
+    crate::elf::dump(&img, bytes.len());
+
+    if img.n > 2 {
+        return Err("PT_LOAD 多于 2 段，需要 P4-2 的多段映射");
+    }
+
+    let mut have_code = false;
+    let mut code_end = 0u64;
+
+    for i in 0..img.n {
+        let sg = &img.segs[i];
+        let (page, rwx, is_code) = if sg.vaddr == user_va::CODE {
+            (sp.code, user_va::CODE_SIZE, true)
+        } else if sg.vaddr == user_va::DATA {
+            (sp.data, user_va::DATA_SIZE, false)
+        } else {
+            return Err("PT_LOAD 段地址既不是 0x4440_0000 也不是 0x4440_2000（P4-1 只认这两页）");
+        };
+
+        if sg.filesz > sg.memsz {
+            return Err("filesz 比 memsz 大，ELF 头有问题");
+        }
+        if sg.filesz > rwx || sg.memsz > rwx {
+            return Err("PT_LOAD 段大于一页（4 KiB），需要 P4-2 的多页映射");
+        }
+        if sg.off as usize + sg.filesz as usize > bytes.len() {
+            return Err("段数据越过文件末尾（文件被截断？）");
+        }
+        /* 段权限得和页权限对得上：代码段必须可执行、数据段必须不可执行 */
+        if is_code {
+            if sg.flags & crate::elf::PF_X == 0 {
+                return Err("代码段没有 PF_X（和只读可执行页对不上）");
+            }
+            have_code = true;
+            code_end = sg.vaddr + sg.memsz;
+        } else if sg.flags & crate::elf::PF_X != 0 {
+            return Err("数据段带 PF_X（W^X 不允许把它放进可写页）");
+        }
+
+        unsafe {
+            let dst = page as *mut u8;
+            core::ptr::copy_nonoverlapping(
+                bytes.as_ptr().add(sg.off as usize),
+                dst,
+                sg.filesz as usize,
+            );
+            core::ptr::write_bytes(dst.add(sg.filesz as usize), 0, (sg.memsz - sg.filesz) as usize);
+            asm!("dc cvau, {}", in(reg) page);
+            asm!("dsb ish");
+            if is_code {
+                asm!("ic ivau, {}", in(reg) page);
+                asm!("dsb ish");
+                asm!("isb");
+            }
+        }
+    }
+
+    if !have_code {
+        return Err("没有落在代码页的 PT_LOAD，没法执行");
+    }
+    if img.entry < user_va::CODE || img.entry >= code_end {
+        return Err("入口点不在代码段里");
+    }
+    Ok(img.entry)
 }
 
 /// 切到某个地址空间（不启用 ASID，直接刷全 TLB；任务数少，够用）

@@ -60,7 +60,7 @@ pub fn run_two() -> Result<u64, &'static str> {
     );
     let (used, total, bytes) = crate::frame::stats();
     crate::println!(
-        "[MM] 页帧池 {} / {} 页已用（{} KiB），每个任务独占 5 页",
+        "[MM] 页帧池 {} / {} 页已用（{} KiB），每个任务独占 6 页",
         used, total, bytes / 1024
     );
     crate::println!("[TASK] 切换 EL0 —— 两个任务 VA 相同、物理页不同，靠换 TTBR0 隔离");
@@ -180,6 +180,24 @@ pub fn run_file() -> Result<u64, &'static str> {
     timer::arm();
     mmu::activate(&s);
     let code = exceptions::enter_user_state(mmu::user_va::CODE, mmu::user_va::STACK_TOP);
+    Ok(code)
+}
+
+/// 从内存里的 ELF 起一个任务（`elf <名字>` 用它，P4-1）
+pub fn run_elf(bytes: &[u8]) -> Result<u64, &'static str> {
+    if bytes.is_empty() {
+        return Err("文件是空的");
+    }
+    sched::reset();
+    let sp = mmu::new_space().ok_or("页帧分配器耗尽（池 128 MiB）")?;
+    let entry = mmu::load_elf(&sp, bytes)?;
+    if sched::spawn(sp).is_none() {
+        return Err("任务表已满");
+    }
+    crate::println!("[ELF] 装进新地址空间（entry {:#x}），切 EL0", entry);
+    timer::arm();
+    mmu::activate(&sp);
+    let code = exceptions::enter_user_state(entry, mmu::user_va::STACK_TOP);
     Ok(code)
 }
 

@@ -266,6 +266,98 @@ fn blit_layer(i: usize) {
     }
 }
 
+// ---------------- 毛玻璃窗口底 ----------------
+//
+// 层是不透明整块拷到屏幕的，所以"毛玻璃"只能在窗口自己的层里伪造：
+// 直接读屏幕背景像素，按 cell 大小做 5 点粗粒采样平均，再和窗口底色按
+// alpha 混合，最后整块写回层。cell 越大颗粒越粗、也越快 —— 6 px 在
+// 1024×768 上看起来就是磨砂，不像"贴了块灰布"。
+
+#[inline]
+fn read_screen(f: &Fb, x: u32, y: u32) -> u32 {
+    unsafe { core::ptr::read_volatile((f.base + (y * f.stride + x * 4) as u64) as *const u32) }
+}
+
+pub fn frosted_rect(x: i32, y: i32, w: u32, h: u32, tint: u32, alpha: u32, cell: u32) {
+    if !available() || w == 0 || h == 0 {
+        return;
+    }
+    let f = fb();
+    let cell = cell.max(1);
+    let a = alpha.min(255) as u32;
+    let tr = (tint >> 16) & 0xff;
+    let tg = (tint >> 8) & 0xff;
+    let tb = tint & 0xff;
+    let mut yy = 0u32;
+    while yy < h {
+        let mut xx = 0u32;
+        while xx < w {
+            let cx = (x + xx as i32 + cell as i32 / 2).clamp(0, f.w as i32 - 1) as u32;
+            let cy = (y + yy as i32 + cell as i32 / 2).clamp(0, f.h as i32 - 1) as u32;
+            let mut r = 0u32;
+            let mut g = 0u32;
+            let mut b = 0u32;
+            let step = cell as i32;
+            let pts = [(0i32, 0i32), (-step, 0), (step, 0), (0, -step), (0, step)];
+            for (dx, dy) in pts {
+                let sx = (cx as i32 + dx).clamp(0, f.w as i32 - 1) as u32;
+                let sy = (cy as i32 + dy).clamp(0, f.h as i32 - 1) as u32;
+                let c = read_screen(f, sx, sy);
+                r += (c >> 16) & 0xff;
+                g += (c >> 8) & 0xff;
+                b += c & 0xff;
+            }
+            r /= 5;
+            g /= 5;
+            b /= 5;
+            let mr = (r * (255 - a) + tr * a) / 255;
+            let mg = (g * (255 - a) + tg * a) / 255;
+            let mb = (b * (255 - a) + tb * a) / 255;
+            let cw = cell.min(w - xx);
+            let ch = cell.min(h - yy);
+            fill_rect(
+                (x + xx as i32) as u32,
+                (y + yy as i32) as u32,
+                cw,
+                ch,
+                (mr << 16) | (mg << 8) | mb,
+            );
+            xx += cell;
+        }
+        yy += cell;
+    }
+}
+
+/// 圆角切边：把四角圆形外的像素改回屏幕原色，看起来才像"圆角玻璃"而不是方块
+pub fn frosted_corners(x: i32, y: i32, w: u32, h: u32, r: u32) {
+    if !available() {
+        return;
+    }
+    let f = fb();
+    let rr = (r * r) as i32;
+    for cy in 0..r {
+        for cx in 0..r {
+            let dx = (r - 1 - cx) as i32;
+            let dy = (r - 1 - cy) as i32;
+            if dx * dx + dy * dy > rr {
+                let corners = [
+                    (x + cx as i32, y + cy as i32),
+                    (x + w as i32 - 1 - cx as i32, y + cy as i32),
+                    (x + cx as i32, y + h as i32 - 1 - cy as i32),
+                    (x + w as i32 - 1 - cx as i32, y + h as i32 - 1 - cy as i32),
+                ];
+                for (px_, py_) in corners {
+                    if px_ < 0 || py_ < 0 || px_ >= f.w as i32 || py_ >= f.h as i32 {
+                        continue;
+                    }
+                    let c = read_screen(f, px_ as u32, py_ as u32);
+                    write_px(px_ as u32, py_ as u32, c);
+                }
+            }
+        }
+    }
+}
+
 /// 按 z 序把有层的窗口全部合成到屏幕
 fn compose_layers() {
     unsafe {
@@ -1981,7 +2073,8 @@ fn draw_one_layer(i: usize, shadow: bool) {
         return;
     }
     set_layer(lp, w.w, w.h, w.x, w.y);
-    rounded_rect(w.x, w.y, w.w, w.h, 14, WIN_BG);
+    frosted_rect(w.x, w.y, w.w, w.h, WIN_BG, 232, 6);
+    frosted_corners(w.x, w.y, w.w, w.h, 14);
     draw_title(i, w, active, title);
     draw_body(i, w);
     clear_layer();
@@ -1995,7 +2088,8 @@ fn draw_one_ex(i: usize, shadow: bool) {
     let title = win_title(i);
 
     if !shadow {
-        rounded_rect(w.x, w.y, w.w, w.h, 14, WIN_BG);
+        frosted_rect(w.x, w.y, w.w, w.h, WIN_BG, 232, 6);
+        frosted_corners(w.x, w.y, w.w, w.h, 14);
         draw_title(i, w, active, title);
         draw_body(i, w);
         return;
@@ -2019,7 +2113,8 @@ fn draw_one_ex(i: usize, shadow: bool) {
         0x000000,
         if active { 22 } else { 16 },
     );
-    rounded_rect(w.x, w.y, w.w, w.h, 14, WIN_BG);
+    frosted_rect(w.x, w.y, w.w, w.h, WIN_BG, 232, 6);
+    frosted_corners(w.x, w.y, w.w, w.h, 14);
 
     draw_title(i, w, active, title);
     draw_body(i, w);

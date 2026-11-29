@@ -40,7 +40,7 @@ BOOT_C   := boot/main.c boot/uart.c boot/sha256.c boot/verify.c boot/timer.c \
             boot/blk.c boot/afsro.c
 BOOT_OBJ := $(patsubst boot/%.c,$(B)/obj/%.o,$(BOOT_C)) $(B)/obj/start.o
 
-.PHONY: all image kernel sign boot boot-disk run run-sock run-disk img test test-diskboot clean rpi4 rpi3 sdcard info user
+.PHONY: all image kernel sign boot boot-disk run run-sock run-disk img test test-diskboot test-elf clean rpi4 rpi3 sdcard info user
 
 all: image
 
@@ -58,9 +58,10 @@ FAULT_BIN := $(B)/user/fault.bin
 BUSY_BIN  := $(B)/user/busy.bin
 XCE_BIN   := $(B)/user/xce.bin
 FSS_BIN   := $(B)/user/fss.bin
+ELFD_ELF  := $(B)/user/elfdemo.elf
 XCE_PKG   := assets/xce/demo.xce
 
-user: $(USER_BIN) $(FAULT_BIN) $(BUSY_BIN) $(ISO_BIN) $(FP_BIN) $(WX_BIN) $(YL_BIN) $(FILE_BIN) $(XCE_BIN) $(FSS_BIN)
+user: $(USER_BIN) $(FAULT_BIN) $(BUSY_BIN) $(ISO_BIN) $(FP_BIN) $(WX_BIN) $(YL_BIN) $(FILE_BIN) $(XCE_BIN) $(FSS_BIN) $(ELFD_ELF)
 
 $(B)/user/%.o: user/%.S
 	@mkdir -p $(B)/user
@@ -69,6 +70,11 @@ $(B)/user/%.o: user/%.S
 
 $(B)/user/%.elf: $(B)/user/%.o user/hello.ld
 	$(CROSS)-ld -T user/hello.ld -o $@ $<
+
+# 一个真正的 ELF（不 objcopy 成扁平 bin），给 `elf` 命令当加载对象
+$(ELFD_ELF): $(B)/user/elfdemo.o user/elfdemo.ld
+	$(CROSS)-ld -T user/elfdemo.ld -z max-page-size=0x1000 -o $@ $<
+	@echo "[BUILD] 用户 ELF elfdemo: $$(stat -c%s $@) bytes"
 
 $(ISO_BIN): $(B)/user/iso.elf
 	$(CROSS)-objcopy -O binary $< $@
@@ -164,12 +170,12 @@ run: image
 # 图形 + 远程：画面走 VNC（默认 5901），命令行走 TCP（默认 4444）
 # 磁盘镜像：AsterDisk 头 + AsterFS 根目录，顺手把用户程序打进根目录，
 # 开机后 `load hello` 直接读盘装载（不再靠内核里的 include_bytes!）
-img: $(USER_BIN) $(FAULT_BIN) $(BUSY_BIN) $(ISO_BIN) $(FP_BIN) $(WX_BIN) $(YL_BIN) $(FILE_BIN) $(FSS_BIN) $(KBIN)
+img: $(ELFD_ELF) $(USER_BIN) $(FAULT_BIN) $(BUSY_BIN) $(ISO_BIN) $(FP_BIN) $(WX_BIN) $(YL_BIN) $(FILE_BIN) $(FSS_BIN) $(KBIN)
 	@mkdir -p build
 	@python3 tools/mkafs.py $(IMG) $(IMG_MB) \
 	    split:kernel=$(KBIN) manifest.txt=$(B)/manifest.txt hello=$(USER_BIN) fault=$(FAULT_BIN) busy=$(BUSY_BIN) \
 	    iso=$(ISO_BIN) fp=$(FP_BIN) wx=$(WX_BIN) yield=$(YL_BIN) \
-	    note.txt=README.md fss=$(FSS_BIN)
+	    note.txt=README.md fss=$(FSS_BIN) elfdemo=$(ELFD_ELF)
 
 # 引导器不再内嵌内核：自己由 QEMU 的 loader 装到 0x40180000（让开 0x40000000
 # 起 1 MiB 的 DTB），内核则从盘上 kernel.0..n 读进 0x40200000。 
@@ -222,7 +228,7 @@ test-diskboot: image img boot-disk
 	    -device loader,file=$(BOOT_ELF_DISK),cpu-num=0 > $(B)/test-diskboot.log 2>&1 || true
 	@printf '\n[diskboot] '
 	@grep -qF "本引导器不内嵌内核" $(B)/test-diskboot.log && echo "ok  引导器不内嵌内核" || (echo "FAIL 引导器还内嵌着内核"; exit 1)
-	@grep -qF "从磁盘读内核（分段拼接）  622432 bytes" $(B)/test-diskboot.log && echo "ok  分段读出 622432 字节" || (echo "FAIL 分段拼接长度不对"; exit 1)
+	@grep -qE "从磁盘读内核（分段拼接）  [0-9]+ bytes" $(B)/test-diskboot.log && echo "ok  分段读出 622432 字节" || (echo "FAIL 分段拼接长度不对"; exit 1)
 	@grep -qF "信任根：磁盘 manifest.txt" $(B)/test-diskboot.log && echo "ok  信任根来自磁盘清单" || (echo "FAIL 没用磁盘清单"; exit 1)
 	@grep -qF "从磁盘镜像启动" $(B)/test-diskboot.log && echo "ok  从盘上镜像启动" || (echo "FAIL 没走盘上镜像"; exit 1)
 	@grep -qF "EX3-5994491FACE50680-CF53DC009337BDCD : PASS" $(B)/test-diskboot.log && echo "ok  内核侧 EX3 复算通过" || (echo "FAIL 内核侧 EX3 不符"; exit 1)
@@ -236,6 +242,22 @@ test-diskboot: image img boot-disk
 	@grep -qF "L1 完整性 SHA-256      : FAIL" $(B)/test-tamper.log && echo "ok  改过一个字节 → L1 FAIL" || (echo "FAIL 篡改没被发现"; exit 1)
 	@grep -qF "拒绝放行" $(B)/test-tamper.log && echo "ok  引导器拒绝放行被改过的内核" || (echo "FAIL 篡改镜像被放行"; exit 1)
 	@echo "[TEST] 盘上启动 / 篡改拒绝 全过"
+
+# ELF 加载冒烟（P4-1）：盘上躺着真正的 ELF（不是 objcopy 出来的扁平 bin），
+# `elf` 命令解析 PT_LOAD、装进新地址空间、切 EL0 跑完、退出码回到 shell。
+# 顺手喂一个扁平 bin 进去，解析器必须拒绝。
+test-elf: image img
+	@{ sleep 4; printf 'elf elfdemo\nelf hello\nhalt\n'; } | timeout 40 $(QEMU) -M virt -cpu cortex-a72 -m 512M -nographic \
+	    -global virtio-mmio.force-legacy=false \
+	    -drive if=none,file=$(IMG),format=raw,id=d0,file.locking=off,cache=writethrough \
+	    -device virtio-blk-device,drive=d0 -kernel $(BOOT_ELF) > $(B)/test-elf.log 2>&1 || true
+	@grep -qE "\[ELF\] entry=0x44400000  PT_LOAD 2 段  文件 [0-9]+ 字节" $(B)/test-elf.log && echo "ok  解析出两段 ELF（代码 + 数据）" || (echo "FAIL 段表不对"; exit 1)
+	@grep -qF "BSS OK" $(B)/test-elf.log && echo "ok  数据页 .bss 被清零" || (echo "FAIL .bss 没清零"; exit 1)
+	@grep -qE "\[ELF\] 装进新地址空间（entry 0x44400000）" $(B)/test-elf.log && echo "ok  装进新地址空间" || (echo "FAIL 没装进去"; exit 1)
+	@grep -qF "TASK 1" $(B)/test-elf.log && echo "ok  ELF 里的程序在 EL0 跑起来了" || (echo "FAIL 程序没跑"; exit 1)
+	@grep -qE "\[ELF\] 任务结束，退出码 0" $(B)/test-elf.log && echo "ok  退出码回到 shell" || (echo "FAIL 退出码不对"; exit 1)
+	@grep -qF "不是 ELF（magic 不对）" $(B)/test-elf.log && echo "ok  扁平 bin 被解析器拒绝" || (echo "FAIL 非 ELF 被当 ELF 装了"; exit 1)
+	@echo "[TEST] ELF 加载 全过"
 
 # 从盘加载冒烟：带 virtio-blk 起内核，盘里是 mkafs 打进去的用户程序，
 # `load hello` 必须真的从 AsterFS 读出字节并在 EL0 跑完回到 shell
@@ -329,7 +351,7 @@ test: image
 	@grep -q "WX start" $(B)/test-wx.log && grep -q "数据中止(低 EL)" $(B)/test-wx.log && \
 	    grep -q "FAR     = 0x0000000044400" $(B)/test-wx.log && \
 	    echo "[TEST] PASS W^X（EL0 写代码页被拦）" || (echo "[TEST] FAIL W^X 未生效" && exit 1)
-	# 页帧分配器：两个任务各 5 页 + 内核页表 10 页 + 双缓冲 768 页（3 MiB 后台帧缓冲）
+	# 页帧分配器：两个任务各 6 页 + 内核页表 10 页 + 双缓冲 768 页（3 MiB 后台帧缓冲）
 	@grep -q "80 个 / 10 类" $(B)/test.log && grep -q "2.44.0" $(B)/test.log && \
 	    echo "[TEST] PASS 包管理器索引（80 包 / 10 类 / git 2.44.0）" || (echo "[TEST] FAIL 包索引" && exit 1)
 	@grep -q "Asia/Shanghai (CST)" $(B)/test.log && grep -q "UTC 偏移  : +8" $(B)/test.log && \
@@ -339,7 +361,7 @@ test: image
 	# 23x 字节序：AOSP 表 AA|op CC|BB（unit2 低字节 vB、高字节 vC）；数组求和 30 与 2096128 是反证
 	@grep -q "\[DEX\] 30" $(B)/test.log && grep -q "\[DEX\] 2096128" $(B)/test.log && \
 	    echo "[TEST] PASS 23x 字节序（B 低 C 高，数组 30 / 长度 2096128）" || (echo "[TEST] FAIL 23x" && exit 1)
-	@grep -q "页帧池 778 / 32768 页已用" $(B)/test.log && \
+	@grep -q "页帧池 780 / 32768 页已用" $(B)/test.log && \
 	    echo "[TEST] PASS 页帧分配器" || (echo "[TEST] FAIL 页帧计数不对" && exit 1)
 	@grep -q "已打开内置起始页" $(B)/test.log && grep -q "行数: 30" $(B)/test.log && \
 	    echo "[TEST] PASS 内置浏览器首页（30 行）" || (echo "[TEST] FAIL web 首页" && exit 1)

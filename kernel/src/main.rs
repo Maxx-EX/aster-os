@@ -8,6 +8,8 @@
 mod cursor;
 mod exceptions;
 mod ex3;
+mod elf;
+mod power;
 mod fb;
 mod frame;
 mod font;

@@ -47,6 +47,9 @@
 | **引导器自带 virtio-blk + AsterFS 只读**（C，不复用内核代码） | 通过 | 串口 `[DISK] virtio-blk 就绪 16384 扇区`、`[AFS] AsterFS 挂上 2047 块`、根目录逐项列出 |
 | **引导器从盘加载内核**：`kernel.0..n` 分段拼接 | 通过 | `make run-disk`，日志 `[BOOT] 从磁盘镜像启动`，内核侧 EX3 复算一致 |
 | **信任根上盘**：期望值取盘上 `manifest.txt` | 通过 | `make test-diskboot`；翻掉 `kernel.0` 一个字节 → `L1 FAIL` → `REJECTED` |
+| **ELF64 加载器**：按 PT_LOAD 的 p_flags 分页（W^X） | 通过 | `make test-elf`，盘上真 ELF 两段装进代码页+数据页，bss 清零，EL0 跑完回 shell |
+| **关机 / 重启**：PSCI SYSTEM_OFF / SYSTEM_RESET | 通过 | 串口 `reboot` 后重新走一遍引导器；桌面关机画完最后一屏再掉电 |
+| **毛玻璃窗口底**：层内 5 点粗粒采样 + 底色混合 | 通过 | 窗口底透出桌面/下层窗口的磨砂纹理，标题栏仍实心 |
 | 底层模式 Recovery Shell | 通过 | 3 秒窗口按 `B` 进入 |
 | AFP 串口刷写（长度 + MAC + 数据） | 通过 | 刷写后 `FLASH OK trusted=1`，可从暂存区启动 |
 | 内核接管、banner、命令行 | 通过 | `aster>` 提示符，`help/info/hash/mmu` 可用 |

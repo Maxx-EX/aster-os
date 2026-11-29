@@ -654,6 +654,29 @@ fn cmd_load(a: &str) {
     }
 }
 
+/// `elf <名字>`：从盘读一个 ELF，解析 PT_LOAD 再装进新地址空间（P4-1）。
+/// 这一版只吃单段单页，多段会明确拒绝并把段表打印出来。
+fn cmd_elf(a: &str) {
+    struct B(core::cell::UnsafeCell<[u8; 16384]>);
+    unsafe impl Sync for B {}
+    static BUF: B = B(core::cell::UnsafeCell::new([0u8; 16384]));
+
+    let name = if a.is_empty() { "elfdemo" } else { a };
+    let buf = unsafe { &mut *BUF.0.get() };
+    let n = match crate::afs::read_file(name, buf) {
+        Ok(n) => n,
+        Err(e) => {
+            println!("  {} → {}", name, e);
+            return;
+        }
+    };
+    println!("[ELF] 从盘读入 {}（{} 字节）", name, n);
+    match crate::task::run_elf(&buf[..n]) {
+        Ok(code) => println!("[ELF] 任务结束，退出码 {}", code),
+        Err(e) => println!("[ELF] 装载失败：{}", e),
+    }
+}
+
 fn cmd_sync() {
     let n = crate::afs::sync();
     println!("  写回 {} 个脏块", n);
@@ -1228,6 +1251,8 @@ pub fn run() -> ! {
                 Ok(code) => println!("[VFS] 任务结束，退出码 {}", code),
                 Err(e) => println!("[TASK] 无法运行: {}", e),
             },
+            "elf" => cmd_elf("elfdemo"),
+            e2 if e2.starts_with("elf ") => cmd_elf(e2[4..].trim()),
             "load" => cmd_load("hello"),
             l if l.starts_with("load ") => cmd_load(l[5..].trim()),
             "sync" => cmd_sync(),
@@ -1362,6 +1387,8 @@ pub fn run() -> ! {
                 for _ in 0..40 { println!() }
             }
             "reboot" => psci_reboot(),
+            "poweroff" | "off" | "shutdown" => crate::power::poweroff(),
+            "reboot" | "restart" => crate::power::reboot(),
             "halt" => loop {
                 unsafe { asm!("wfe") };
             },
