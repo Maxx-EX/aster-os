@@ -24,6 +24,7 @@ NONCE_PATH = os.path.join(ROOT, "boot", "keys", "ex3.nonce")
 EX3_H_PATH = os.path.join(ROOT, "boot", "ex3.h")
 EX3_RS_PATH = os.path.join(ROOT, "kernel", "src", "ex3.rs")
 MANIFEST_PATH = os.path.join(ROOT, "boot", "manifest.h")
+MANIFEST_TXT_PATH = os.path.join(ROOT, "build", "manifest.txt")
 
 
 def load_key():
@@ -146,6 +147,18 @@ def cmd_sign(args):
     manifest.append("\n#endif /* ASTER_MANIFEST_H */\n")
 
     write_if_changed(MANIFEST_PATH, "".join(manifest), "boot/manifest.h")
+
+    # 同一份期望值再写一份给人/给引导器读的文本清单（AF-11：信任根上盘）
+    txt = []
+    txt.append("# Aster 镜像清单（tools/aster-sign.py 生成，引导器从磁盘读取）\n")
+    txt.append("build=%s\n" % args.build_id)
+    txt.append("size=%d\n" % len(image))
+    txt.append("sha256=%s\n" % h.hex())
+    txt.append("mac=%s\n" % mac.hex())
+    txt.append("chain=%s\n" % chain.hex())
+    txt.append("ex3=%s\n" % tag)
+    txt.append("bootid=%s\n" % BOOT_ID.decode())
+    write_if_changed(MANIFEST_TXT_PATH, "".join(txt), "build/manifest.txt")
     print("[ASTER-SIGN] 镜像大小 : %d bytes" % len(image))
     print("[ASTER-SIGN] SHA-256  : %s" % h.hex())
     print("[ASTER-SIGN] HMAC-MAC : %s" % mac.hex())

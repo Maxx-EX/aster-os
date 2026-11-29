@@ -8,6 +8,8 @@ B         := build
 KREL      := kernel/target/aarch64-unknown-none/release
 KBIN      := $(B)/aster-kernel.ast
 BOOT_ELF  := $(B)/aster-boot.elf
+BOOT_ELF_DISK := $(B)/aster-boot-disk.elf
+BOOT_LD_DISK  := $(B)/boot-loader.ld
 QEMU      := qemu-system-aarch64
 IMG       := build/aster.img
 IMG_MB    := 8
@@ -34,10 +36,11 @@ CFLAGS := -O2 -ffreestanding -fno-builtin -fno-stack-protector -nostdlib \
           -Iboot $(BDEF)
 
 BOOT_C   := boot/main.c boot/uart.c boot/sha256.c boot/verify.c boot/timer.c \
-            boot/image.c boot/flash.c boot/shell.c boot/mem.c
+            boot/image.c boot/flash.c boot/shell.c boot/mem.c \
+            boot/blk.c boot/afsro.c
 BOOT_OBJ := $(patsubst boot/%.c,$(B)/obj/%.o,$(BOOT_C)) $(B)/obj/start.o
 
-.PHONY: all image kernel sign boot run run-sock run-disk img test clean rpi4 rpi3 sdcard info user
+.PHONY: all image kernel sign boot boot-disk run run-sock run-disk img test test-diskboot clean rpi4 rpi3 sdcard info user
 
 all: image
 
@@ -161,14 +164,23 @@ run: image
 # 图形 + 远程：画面走 VNC（默认 5901），命令行走 TCP（默认 4444）
 # 磁盘镜像：AsterDisk 头 + AsterFS 根目录，顺手把用户程序打进根目录，
 # 开机后 `load hello` 直接读盘装载（不再靠内核里的 include_bytes!）
-img: $(USER_BIN) $(FAULT_BIN) $(BUSY_BIN) $(ISO_BIN) $(FP_BIN) $(WX_BIN) $(YL_BIN) $(FILE_BIN) $(FSS_BIN)
+img: $(USER_BIN) $(FAULT_BIN) $(BUSY_BIN) $(ISO_BIN) $(FP_BIN) $(WX_BIN) $(YL_BIN) $(FILE_BIN) $(FSS_BIN) $(KBIN)
 	@mkdir -p build
 	@python3 tools/mkafs.py $(IMG) $(IMG_MB) \
-	    hello=$(USER_BIN) fault=$(FAULT_BIN) busy=$(BUSY_BIN) \
+	    split:kernel=$(KBIN) manifest.txt=$(B)/manifest.txt hello=$(USER_BIN) fault=$(FAULT_BIN) busy=$(BUSY_BIN) \
 	    iso=$(ISO_BIN) fp=$(FP_BIN) wx=$(WX_BIN) yield=$(YL_BIN) \
 	    note.txt=README.md fss=$(FSS_BIN)
 
-run-disk: image img
+# 引导器不再内嵌内核：自己由 QEMU 的 loader 装到 0x40180000（让开 0x40000000
+# 起 1 MiB 的 DTB），内核则从盘上 kernel.0..n 读进 0x40200000。 
+boot-disk: $(BOOT_OBJ) $(BOOT_LD_DISK)
+	@$(CROSS)-ld -T $(BOOT_LD_DISK) -o $(BOOT_ELF_DISK) $(BOOT_OBJ)
+	@echo "[BUILD] boot(disk-only) elf: $$(stat -c%s $(BOOT_ELF_DISK)) bytes"
+
+$(BOOT_LD_DISK): $(B)/boot.ld
+	@sed 's/0x40080000/0x40180000/' $< > $@
+
+run-disk: image img boot-disk
 	@echo "  磁盘: $(IMG) ($(IMG_MB) MiB)   控制台: nc 0.0.0.0 4455"
 	$(QEMU) -M virt -cpu cortex-a72 -m 512M -device ramfb \
 	    -device virtio-keyboard-device -device virtio-mouse-device \
@@ -176,7 +188,8 @@ run-disk: image img
 	    -drive if=none,file=$(IMG),format=raw,id=d0,file.locking=off,cache=writethrough \
 	    -device virtio-blk-device,drive=d0 \
 	    -display vnc=0.0.0.0:2 -serial tcp:0.0.0.0:4455,server,nowait \
-	    -monitor unix:/tmp/aster-mon.sock,server,nowait -kernel $(BOOT_ELF)
+	    -monitor unix:/tmp/aster-mon.sock,server,nowait \
+	    -device loader,file=$(BOOT_ELF_DISK),cpu-num=0
 
 run-gfx: image
 	@echo "  画面: VNC  vnc://<本机IP>:5901"
@@ -198,6 +211,32 @@ run-net: image
 	    -serial tcp:0.0.0.0:4448,server,nowait \
 	    -monitor unix:/tmp/aster-mon.sock,server,nowait -kernel $(BOOT_ELF)
 
+# 盘上启动冒烟（AF-10/AF-11/AF-12）：引导器自己不内嵌内核，靠 loader 装进内存，
+# 内核从 AsterFS 的 kernel.0..n 拼出来，并拿盘上的 manifest.txt 当信任根。
+# 然后把盘上一个字节改掉，引导器必须拒绝放行。
+test-diskboot: image img boot-disk
+	@printf 'halt\n' | timeout 40 $(QEMU) -M virt -cpu cortex-a72 -m 512M -nographic \
+	    -global virtio-mmio.force-legacy=false \
+	    -drive if=none,file=$(IMG),format=raw,id=d0,file.locking=off,cache=writethrough \
+	    -device virtio-blk-device,drive=d0 \
+	    -device loader,file=$(BOOT_ELF_DISK),cpu-num=0 > $(B)/test-diskboot.log 2>&1 || true
+	@printf '\n[diskboot] '
+	@grep -qF "本引导器不内嵌内核" $(B)/test-diskboot.log && echo "ok  引导器不内嵌内核" || (echo "FAIL 引导器还内嵌着内核"; exit 1)
+	@grep -qF "从磁盘读内核（分段拼接）  622432 bytes" $(B)/test-diskboot.log && echo "ok  分段读出 622432 字节" || (echo "FAIL 分段拼接长度不对"; exit 1)
+	@grep -qF "信任根：磁盘 manifest.txt" $(B)/test-diskboot.log && echo "ok  信任根来自磁盘清单" || (echo "FAIL 没用磁盘清单"; exit 1)
+	@grep -qF "从磁盘镜像启动" $(B)/test-diskboot.log && echo "ok  从盘上镜像启动" || (echo "FAIL 没走盘上镜像"; exit 1)
+	@grep -qF "EX3-5994491FACE50680-CF53DC009337BDCD : PASS" $(B)/test-diskboot.log && echo "ok  内核侧 EX3 复算通过" || (echo "FAIL 内核侧 EX3 不符"; exit 1)
+	@cp $(IMG) $(B)/tamper.img
+	@python3 tools/tamper.py $(B)/tamper.img
+	@printf 'halt\n' | timeout 40 $(QEMU) -M virt -cpu cortex-a72 -m 512M -nographic \
+	    -global virtio-mmio.force-legacy=false \
+	    -drive if=none,file=$(B)/tamper.img,format=raw,id=d0,file.locking=off,cache=writethrough \
+	    -device virtio-blk-device,drive=d0 \
+	    -device loader,file=$(BOOT_ELF_DISK),cpu-num=0 > $(B)/test-tamper.log 2>&1 || true
+	@grep -qF "L1 完整性 SHA-256      : FAIL" $(B)/test-tamper.log && echo "ok  改过一个字节 → L1 FAIL" || (echo "FAIL 篡改没被发现"; exit 1)
+	@grep -qF "拒绝放行" $(B)/test-tamper.log && echo "ok  引导器拒绝放行被改过的内核" || (echo "FAIL 篡改镜像被放行"; exit 1)
+	@echo "[TEST] 盘上启动 / 篡改拒绝 全过"
+
 # 从盘加载冒烟：带 virtio-blk 起内核，盘里是 mkafs 打进去的用户程序，
 # `load hello` 必须真的从 AsterFS 读出字节并在 EL0 跑完回到 shell
 test-fs: image img
@@ -214,7 +253,7 @@ test-fs: image img
 	@grep -q "nope" $(B)/test-fs.log && echo "[TEST] PASS 不存在的名字有提示" || (echo "[TEST] FAIL 无提示" && exit 1)
 	@grep -qF "[TASK] 程序来源：磁盘 hello" $(B)/test-fs.log && echo "[TEST] PASS run 也走磁盘（不再吃内嵌）" || (echo "[TEST] FAIL 仍在用内嵌" && exit 1)
 	@grep -qE "lseek\(fd=3, off=0, whence=2\) → [1-9][0-9]{3,}" $(B)/test-fs.log && echo "[TEST] PASS lseek：SEEK_END 拿到长文件真实长度" || (echo "[TEST] FAIL lseek" && exit 1)
-	@grep -qE "fstat\(fd=3\) → size=[1-9][0-9]{3,} ino=8 mode=644 type=1" $(B)/test-fs.log && echo "[TEST] PASS fstat：size/ino/mode/type 全对" || (echo "[TEST] FAIL fstat" && exit 1)
+	@grep -qE "fstat\(fd=3\) → size=[1-9][0-9]{3,} ino=[1-9][0-9]* mode=644 type=1" $(B)/test-fs.log && echo "[TEST] PASS fstat：size/ino/mode/type 全对" || (echo "[TEST] FAIL fstat" && exit 1)
 	@grep -qF "[SVC] readdir(fd=3, 256) → 256 字节" $(B)/test-fs.log && echo "[TEST] PASS readdir：根目录 8 项 × 32 字节" || (echo "[TEST] FAIL readdir" && exit 1)
 	@grep -qF "从零写起的 ARM64 系统" $(B)/test-fs.log && echo "[TEST] PASS 流式读：从 19 KiB 文件里读到第 1 块之后的内容" || (echo "[TEST] FAIL 长文件读" && exit 1)
 

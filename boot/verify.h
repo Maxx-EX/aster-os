@@ -31,6 +31,11 @@ typedef struct {
 } avp_result;
 
 avp_result avp_check(const void *payload, size_t len);
+/* 期望值由调用方给（引导器从磁盘 manifest 读出来的那三个哈希） */
+avp_result avp_check_with(const void *payload, size_t len,
+                          const uint8_t exp_hash[32],
+                          const uint8_t exp_mac[32],
+                          const uint8_t exp_chain[32]);
 void avp_print_report(const avp_result *r);
 void avp_hex16(const uint8_t *d, char out[33]);
 

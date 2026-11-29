@@ -44,6 +44,9 @@
 | 引导器上电接管（EL1，MMU off） | 通过 | `make run`，串口打印 ASTER BOOT |
 | 三级校验 AVP（完整性 / 真实性 / 链绑定） | 通过 | 启动日志三级 PASS |
 | 镜像被改一个字节 → 拒绝启动 | 通过 | 篡改 offset 0x131f4 后进入底层模式 |
+| **引导器自带 virtio-blk + AsterFS 只读**（C，不复用内核代码） | 通过 | 串口 `[DISK] virtio-blk 就绪 16384 扇区`、`[AFS] AsterFS 挂上 2047 块`、根目录逐项列出 |
+| **引导器从盘加载内核**：`kernel.0..n` 分段拼接 | 通过 | `make run-disk`，日志 `[BOOT] 从磁盘镜像启动`，内核侧 EX3 复算一致 |
+| **信任根上盘**：期望值取盘上 `manifest.txt` | 通过 | `make test-diskboot`；翻掉 `kernel.0` 一个字节 → `L1 FAIL` → `REJECTED` |
 | 底层模式 Recovery Shell | 通过 | 3 秒窗口按 `B` 进入 |
 | AFP 串口刷写（长度 + MAC + 数据） | 通过 | 刷写后 `FLASH OK trusted=1`，可从暂存区启动 |
 | 内核接管、banner、命令行 | 通过 | `aster>` 提示符，`help/info/hash/mmu` 可用 |
@@ -237,8 +240,9 @@ make rpi4      # 产出 build/kernel8.img，拷到 SD 卡 boot 分区
 
 ```
 user/*.S（交叉汇编 + 链接到 0x44400000）→ 扁平 bin → 被 build.rs 嵌进内核
-gen-ex3（生成 EX3）→ cargo 编内核(.ast) → aster-sign（出 manifest.h）
-                  → 交叉 gcc 编引导器 → 把 .ast 当 .payload 内嵌 → 链接
+gen-ex3（生成 EX3）→ cargo 编内核(.ast) → aster-sign（出 manifest.h + build/manifest.txt）
+                  → mkafs 把 .ast 切成 kernel.0..n、连 manifest.txt 一起写进盘
+                  → 交叉 gcc 编引导器（可内嵌 .ast，也可不内嵌只从盘读）→ 链接
 ```
 
 ## 怎么调试

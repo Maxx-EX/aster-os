@@ -25,7 +25,10 @@ void avp_hex16(const uint8_t *d, char out[33])
     out[32] = 0;
 }
 
-avp_result avp_check(const void *payload, size_t len)
+avp_result avp_check_with(const void *payload, size_t len,
+                          const uint8_t exp_hash[32],
+                          const uint8_t exp_mac[32],
+                          const uint8_t exp_chain[32])
 {
     avp_result r = {0};
     uint64_t t0 = timer_us();
@@ -35,7 +38,7 @@ avp_result avp_check(const void *payload, size_t len)
 
     /* L1：完整性 */
     sha256(payload, len, r.hash);
-    if (!aster_memeq_ct(r.hash, ASTER_EXPECTED_HASH, 32)) {
+    if (!aster_memeq_ct(r.hash, exp_hash, 32)) {
         r.failed_stage = AVP_STAGE_L1;
         r.elapsed_us = timer_us() - t0;
         return r;
@@ -43,7 +46,7 @@ avp_result avp_check(const void *payload, size_t len)
 
     /* L2：真实性 */
     hmac_sha256(ASTER_BOOT_KEY, ASTER_BOOT_KEY_LEN, payload, len, r.mac);
-    if (!aster_memeq_ct(r.mac, ASTER_EXPECTED_MAC, 32)) {
+    if (!aster_memeq_ct(r.mac, exp_mac, 32)) {
         r.failed_stage = AVP_STAGE_L2;
         r.elapsed_us = timer_us() - t0;
         return r;
@@ -59,7 +62,7 @@ avp_result avp_check(const void *payload, size_t len)
         hmac_sha256_update(&c, r.mac, 32);
         hmac_sha256_final(&c, r.chain);
     }
-    if (!aster_memeq_ct(r.chain, ASTER_EXPECTED_CHAIN, 32)) {
+    if (!aster_memeq_ct(r.chain, exp_chain, 32)) {
         r.failed_stage = AVP_STAGE_L3;
         r.elapsed_us = timer_us() - t0;
         return r;
@@ -69,6 +72,13 @@ avp_result avp_check(const void *payload, size_t len)
     r.failed_stage = 0;
     r.elapsed_us = timer_us() - t0;
     return r;
+}
+
+/* 期望值来自编译期清单：老路径（内嵌镜像）用这个 */
+avp_result avp_check(const void *payload, size_t len)
+{
+    return avp_check_with(payload, len, ASTER_EXPECTED_HASH,
+                          ASTER_EXPECTED_MAC, ASTER_EXPECTED_CHAIN);
 }
 
 void avp_print_report(const avp_result *r)

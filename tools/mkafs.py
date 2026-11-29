@@ -168,7 +168,7 @@ def build(path, size_mb, files):
         if len(name.encode()) > NAME_MAX:
             sys.exit("名字太长：%s" % name)
         if len(payload) > BS * NDIRECT:
-            sys.exit("%s 超过 %d 块上限" % (name, NDIRECT))
+            sys.exit("%s 超过 %d 块上限（用 split: 前缀切成多段）" % (name, NDIRECT))
         nblk = max(1, (len(payload) + BS - 1) // BS)
         blks = []
         for _ in range(nblk):
@@ -216,13 +216,24 @@ def main(argv):
             print("参数要写成 名字=路径：%s" % spec)
             return 2
         name, src = spec.split("=", 1)
+        split = False
+        if name.startswith("split:"):
+            split = True
+            name = name[6:]
         try:
             with open(src, "rb") as fh:
                 payload = fh.read()
         except FileNotFoundError:
             print("[MKAFS] 跳过（还不存在）：%s" % src)
             continue
-        files.append((name, payload))
+        if split:
+            # AsterFS v0 一个 inode 只有 10 个直接块（40 KiB），大镜像切成
+            # kernel.0 / kernel.1 ... 引导器按序号顺序读、拼到一起
+            step = BS * NDIRECT
+            for i in range(0, max(1, (len(payload) + step - 1) // step)):
+                files.append(("%s.%d" % (name, i), payload[i * step:(i + 1) * step]))
+        else:
+            files.append((name, payload))
     build(path, size, files)
     return 0
 

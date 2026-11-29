@@ -134,17 +134,18 @@
 
 | # | 任务 | 要点 |
 |---|---|---|
-| AF-9 | boot 的 virtio-blk（C） | `boot/` 里独立实现一遍 MMIO 探测 + modern 队列（不复用内核代码，引导器必须自足），只读 |
-| AF-10 | boot 的 AsterFS 只读解析（C） | 与内核同一磁盘布局，按名字找 `kernel.ast`，读进 `0x40200000` |
-| AF-11 | 信任根演进 | 原来 hash 编译期内嵌（`manifest.h`）；改成构建时 `aster-sign.py` 把 `{hash, build_id, nonce, EX3}` 写进镜像的元数据区。引导器读盘算 SHA-256 比对，再用内置 K 验 EX3；内核启动后自己复算一遍 EX3 —— 链路一环不少，只是数据来源从 `.rodata` 变成磁盘 |
-| AF-12 ✅ | `make run-disk` | `-drive if=none,file=build/aster.img,format=raw,id=d0 -device virtio-blk-device,drive=d0`，去掉 `-kernel`，用 `-device loader,file=...` 只装引导器 |
+| AF-9 ✅ | boot 的 virtio-blk（C） | `boot/blk.c` 独立实现 MMIO 探测 + modern 队列（32 槽扫描、只认 version 2、QMAX 内取 8 个描述符、三段描述符 16 B 头 / 数据 / 1 B 状态），只读。串口打 `[DISK] virtio-blk 就绪 16384 扇区 / 8 MiB` |
+| AF-10 ✅ | boot 的 AsterFS 只读解析（C） | `boot/afsro.c`：磁盘头 / 分区表 / 超级块三处 CRC 校验、inode 表加载、目录遍历、整文件读。因为 AsterFS v0 单文件上限 10 个直接块（40 KiB），内核按 `kernel.0..n` 分段存放，引导器顺序读到不存在为止拼进 `0x40200000`。`mkafs.py` 新增 `split:kernel=...` 做切片 |
+| AF-11 ✅ | 信任根演进 | `aster-sign.py sign` 同时写 `boot/manifest.h`（编译期）与 `build/manifest.txt`（随镜像上盘）。引导器读盘上 `manifest.txt` 拿 `sha256 / mac / chain / size`，用 `avp_check_with()` 比对 —— `AVP L1/L2/L3` 逻辑没变，只是期望值来源从 `.rodata` 变成磁盘。盘上没有清单才退回内嵌值（老路径仍可跑） |
+| AF-12 ✅ | `make run-disk` | 新增 `boot-disk` 目标生成不内嵌内核的引导器（91 KB，`__payload_start == __payload_end`）；`run-disk` 去掉 `-kernel`，改用 `-device loader,file=build/aster-boot-disk.elf,cpu-num=0`，引导器基址换成 `0x40180000` 让开 QEMU 自带的 1 MiB DTB 区 |
+| AF-13 | 挂载校验与只读修复 | 超级块 CRC 不符 → 只读模式 + 打印差异，不自动"修复"（先保证不写坏） |
 | AF-13 | 挂载校验与只读修复 | 超级块 CRC 不符 → 只读模式 + 打印差异，不自动"修复"（先保证不写坏） |
 
 **验收**
 - A：`make test-fs` —— 建文件 → 写 1 MiB → 卸载重挂 → 逐字节一致；中断 QEMU 后重挂不崩
 - A：启动日志里 `kernel` 与六个用户程序全部来自磁盘（`load` 出来的程序能跑）
 - B：`make run-disk` 屏幕上仍显示同一 EX3 指纹，`AVP L1/L2/L3` 全 PASS，但内核来源是磁盘
-- B：把 `kernel.ast` 换成一个改过的镜像，引导器必须拒绝（`hash mismatch`）
+- B：把 `kernel.ast` 换成一个改过的镜像，引导器必须拒绝（`hash mismatch`）—— 已由 `make test-diskboot` 钉住（`tools/tamper.py` 翻掉 `kernel.0` 一个字节 → `L1 FAIL` → `REJECTED`）
 
 **为什么分 A、B**
 A 只碰内核，出错最多是"读不出来"，回退一行代码就能恢复内嵌；B 碰的是引导器和信任根，一旦校验逻辑写错就是"整机起不来"，必须放在 A 稳定之后。
