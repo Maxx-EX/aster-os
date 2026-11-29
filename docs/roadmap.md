@@ -57,7 +57,7 @@
 | 11 | 网络栈 | ✅ | virtio-net（modern 队列）+ 自研 ARP/ICMP/TCP + HTTP，宿主 `curl` 200 |
 | 12 | FP/NEON 上下文 | ✅ | 陷阱帧 272 → 800 字节，存 q0–q31 + FPSR/FPCR；`fp` 命令证明不串 |
 | 13 | W^X（用户侧） | ✅ | 代码页 `AP=0b11 + UXN=0` 只读可执行；`wx` 命令证明写不进去 |
-| 14 | 每任务内核栈 | ⬜ | 现在共用内核栈；因每次中断都整帧拷进 Task.ctx 才没出事，等 syscall 支持阻塞就必须补 |
+| 14 | 每任务内核栈 | ✅ | `Task.kstack_top` 指向每任务 2 页内核栈，切任务时换 SP_EL1，退出/被杀时还池 |
 | 15 | **多核启动（SMP）** | ⬜ | PSCI `CPU_ON` 拉起其余核，每核独立栈与 GIC 重定向 |
 | 16 | 内核 panic 屏 | ⬜ | 内核异常别直接 `wfe`，落到可读的崩溃页并能重启 |
 
@@ -171,9 +171,9 @@ A 只碰内核，出错最多是"读不出来"，回退一行代码就能恢复�
 | P4-3 ✅ | `fork / exec / wait` | **COW**：`mmu::clone_space` 只复制三张页表，用户页引用计数 +1 后父子共享，可写页双边降级成只读并打软件位 bit55（COW）；EL0 写触发 permission fault，`mmu::fault` 拆页（引用计数 1 时原地解锁，否则复制一页再放手）；`frame` 加每页 `REF`（u8×32768），`free` 减到 0 才还池。**fork** syscall 220：子拿父的陷阱帧、x0 清 0。**execve** 221：按名字从盘（读不到回退内嵌表）重装，换地址空间/重置全部寄存器，pid 不变。**wait** 260 + 僵尸：子退出标 `Zombie` 保留退出码并唤醒 wait 中的父，父回收后清槽；wait 无子跑着时把 ELR 退 4 字节重放 syscall 实现真阻塞。`make test` 断言 COW-P-OK / COW-C-OK / WAIT-7-OK / EXEC-BEFORE |
 | P4-4 ✅ | 线程与 `clone` | syscall 222 `clone(entry, arg, sp, tls)`：**不复制页表**，线程借 leader 的 TTBR0，只给 8 KiB 内核栈 + 独立用户栈 + 独立 `TPIDR_EL0`；内核侧 `thread/tgid` 标记，切换时写 `tpidr_el0`；join 复用 `wait`（线程退出成僵尸给 clone 它的线程）；**leader 退出把所有同组线程标 Dead 再 drop 空间**（否则线程会跑在一张已释放的页表上）；`sched` 增线程/join/共享页计数。`make test` 断言 THREADS-2-OK / SHARED-MEM-OK / THREAD-A / THREAD-B，且 THREAD-X-BAD 为 0 |
 | P4-5 ✅ | **AsterLibc** | `libc/` 独立目录：`sys.h`（Aster 自己的 syscall 包装）、`printf`（`%d %u %x %p %s %c` + 宽度/零填充）、slab `malloc`（8 档 + 大块 first-fit，堆从 `__heap_start` 长到 `DATA_MAX`，靠内核 data VMA 补页）、`string.h` 全套、`pthread_create/join/self`（TCB 写 `TPIDR_EL0`，栈从堆 malloc 16 KiB）。`start.S` 约定 `main()` 返回值即退出码；`aster_user.ld` 把代码放 `0x44400000`、数据放 `0x44402000`，两段 `PT_LOAD`。demo 走真 ELF（`load_elf`），打印 `PRINTF-OK / HEAP-OK / STR-OK / PTHREAD-OK / LIBC-OK`；`make dist-libc` 出 `dist/asterlibc-0.1.0.tar.gz`（含预编译 `.a`、头文件、源码、示例、构建脚本） |
-| P4-6 | 动态链接器 | `ld-aster.so`，`.dynamic` 解析 + `R_AARCH64_RELATIVE/GLOB_DAT/JUMP_SLOT` |
-| P4-7 | 信号 | `kill`、默认处置，`SIGSEGV` 由权限/缺页异常映射 |
-| P4-8 | 时钟与随机 | `clock_gettime`（CNTPCT）、`getrandom`（CNTPCT 抖动 + EX3 nonce 混合） |
+| P4-6 ✅ | 动态链接器 | `ld-aster.so`：内核只剩 1063 stage / 1064 map / 1068 protect，ELF 解析、delta、RELATIVE/GLOB_DAT/JUMP_SLOT、导出登记全在 EL0 里跑；四槽 + `dlclose`(1062) 回收；`dyn4` 断言 `EL0LINK-OK reloc=0/2 sq=6 magic=556677` |
+| P4-7 ✅ | 信号 | `kill`(129) 致命处置：128+sig 退出码、整组线程收、空间与内核栈还池、父 wait 回收；`klt` 断言 `KILL-OK 137`。信号表/自定义处理器留待后续 |
+| P4-8 ✅ | 时钟与随机 | `clock_gettime`(113)：PL031 秒 + monotonic_ns 亚秒；`getrandom`(278)：CNTPCT 抖动 + xorshift64*；`lt` 断言 `TIME-RND-OK` |
 | P4-9 | 用户态工具 | `ash`（shell）、`ls`、`cat`、`echo`、`init`，全用 AsterLibc 编 |
 
 **验收**
