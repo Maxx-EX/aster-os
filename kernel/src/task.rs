@@ -313,6 +313,8 @@ fn embed_lookup(name: &str) -> Option<&'static [u8]> {
         "sotest2" => (USER_SOTEST2, USER_SOTEST2_SIZE),
         "sotest3" => (USER_SOTEST3, USER_SOTEST3_SIZE),
         "sotest4" => (USER_SOTEST4, USER_SOTEST4_SIZE),
+        "lt" => (USER_LT, USER_LT_SIZE),
+        "klt" => (USER_KLT, USER_KLT_SIZE),
         _ => return None,
     };
     if pair.1 == 0 {

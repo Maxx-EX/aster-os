@@ -532,6 +532,55 @@ pub extern "C" fn svc_handler(esr: u64, frame: *mut u64) -> u64 {
                     }
                 }
             }
+            113 => {
+                // clock_gettime(clockid, ts*)：写 {tv_sec, tv_nsec}
+                // 秒来自 PL031（+8 小时），亚秒来自开机以来的单调计数
+                if !sched::user_ptr_writable(a1, 16) {
+                    println!("[SVC] clock_gettime(ts={:#x}) → EFAULT", a1);
+                    -14i64
+                } else {
+                    let now = crate::timer::monotonic_ns();
+                    let mut sec = (now / 1_000_000_000) as u64;
+                    let nsec = now % 1_000_000_000;
+                    if let Some(u) = crate::rtc::read_utc() {
+                        sec = u + crate::rtc::offset_hours() as u64 * 3600;
+                    }
+                    let p = a1 as *mut u8;
+                    unsafe {
+                        core::ptr::write_unaligned(p as *mut u64, sec);
+                        core::ptr::write_unaligned(p.add(8) as *mut u64, nsec);
+                    }
+                    sec as i64
+                }
+            }
+            278 => {
+                // getrandom(buf, len, flags)：CNTPCT 抖动 + xorshift
+                if a1 == 0 || !sched::user_ptr_writable(a0, a1) {
+                    -14i64
+                } else {
+                    let n = a1 as usize;
+                    let p = a0 as *mut u8;
+                    let mut i = 0usize;
+                    while i < n {
+                        let mut v = crate::timer::entropy();
+                        let k = (n - i).min(8);
+                        for j in 0..k {
+                            unsafe {
+                                core::ptr::write_unaligned(p.add(i + j), (v & 0xff) as u8);
+                            }
+                            v >>= 8;
+                        }
+                        i += k;
+                    }
+                    n as i64
+                }
+            }
+            129 => {
+                // kill(pid, sig)：致命信号 = 128+sig 退出，留给父 wait 回收
+                let r = crate::sched::kill(a0 as i64, a1 as i32);
+                println!("[SIG] kill(pid={}, sig={}) → {}", a0 as i64, a1 as i32, r);
+                r
+            }
             1063 => {
                 // EL0 链接器第 1 步：把 .so 原文摊到镜像缓冲（0x44452000）
                 let mut pb = [0u8; 64];

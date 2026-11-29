@@ -752,6 +752,71 @@ pub fn exit_current(frame: *mut u64, code: i64) -> bool {
     }
 }
 
+/// P4-7：信号的最简处置 —— 只处理"致命"语义（kill）。
+/// 目标不是自己就按 128+sig 退出：整组线程收掉、地址空间还池、内核栈还池，
+/// 有父则留僵尸等 wait 回收（退出码 = 128+sig，和 Unix 的约定一致）。
+pub fn kill(pid: i64, sig: i32) -> i64 {
+    unsafe {
+        for i in 0..NTASKS {
+            if TASKS[i].id != pid as u32 || matches!(TASKS[i].state, State::Dead) {
+                continue;
+            }
+            if i == CURRENT {
+                return -3; // ESRCH 的近似：自我终止请走 exit
+            }
+            let code = 128i64 + sig as i64;
+            TASKS[i].exit_code = code;
+            if !TASKS[i].thread {
+                let myid = TASKS[i].id;
+                for k in 0..NTASKS {
+                    if k != i
+                        && TASKS[k].thread
+                        && TASKS[k].tgid == myid
+                        && !matches!(TASKS[k].state, State::Dead)
+                    {
+                        if TASKS[k].kstack_top != 0 {
+                            crate::frame::free(TASKS[k].kstack_top - 0x2000);
+                            crate::frame::free(TASKS[k].kstack_top - 0x1000);
+                            TASKS[k].kstack_top = 0;
+                        }
+                        TASKS[k].state = State::Dead;
+                    }
+                }
+                if TASKS[i].space.valid() {
+                    crate::mmu::drop_space(&TASKS[i].space);
+                    TASKS[i].space = crate::mmu::Space::EMPTY;
+                }
+            }
+            if TASKS[i].kstack_top != 0 {
+                crate::frame::free(TASKS[i].kstack_top - 0x2000);
+                crate::frame::free(TASKS[i].kstack_top - 0x1000);
+                TASKS[i].kstack_top = 0;
+            }
+            let parent = TASKS[i].parent;
+            let has_parent = parent != 0
+                && (0..NTASKS).any(|k| TASKS[k].id == parent && !matches!(TASKS[k].state, State::Dead));
+            if has_parent {
+                TASKS[i].state = State::Zombie;
+                ZOMBIES = ZOMBIES.saturating_add(1);
+                for k in 0..NTASKS {
+                    if TASKS[k].id == parent
+                        && TASKS[k].state == State::Blocked
+                        && TASKS[k].wake_at == u64::MAX
+                    {
+                        TASKS[k].state = State::Ready;
+                        TASKS[k].wake_at = 0;
+                        TASKS[k].wait_ticks = 0;
+                    }
+                }
+            } else {
+                TASKS[i].state = State::Dead;
+            }
+            return 0;
+        }
+        -3
+    }
+}
+
 /// 当前每个任务占的物理页数（调试用）
 pub fn space_count() -> usize {
     unsafe {

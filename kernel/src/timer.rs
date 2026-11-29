@@ -74,3 +74,28 @@ pub fn allow_el0_counter() {
         asm!("isb");
     }
 }
+
+/// P4-8：熵源。CNTPCT 的高位 + xorshift64*，够 getrandom 用（不是密码学级，
+/// 但每次调用都在变，boot 至今的计数本身就不可预测）。
+static mut RNG_ST: u64 = 0x9E37_79B9_7F4A_7C15;
+pub fn entropy() -> u64 {
+    unsafe {
+        let c = read_cnt();
+        let mut x = RNG_ST ^ c.rotate_left(17) ^ 0xD1B5_4A32_D192_ED03;
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        RNG_ST = x;
+        x
+    }
+}
+
+/// 单调时钟（ns）：自开机起
+pub fn monotonic_ns() -> u64 {
+    let f = cntfrq();
+    if f == 0 {
+        return 0;
+    }
+    let base = unsafe { BASE };
+    read_cnt().saturating_sub(base).saturating_mul(1_000_000_000) / f
+}

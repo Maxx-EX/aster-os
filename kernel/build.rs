@@ -80,6 +80,8 @@ fn main() {
         ("ASTER_SOTEST2_ELF",    "USER_SOTEST2", "../build/user/sotest2.elf"),
         ("ASTER_SOTEST3_ELF",    "USER_SOTEST3", "../build/user/sotest3.elf"),
         ("ASTER_SOTEST4_ELF",    "USER_SOTEST4", "../build/user/sotest4.elf"),
+        ("ASTER_LT_ELF",         "USER_LT",       "../build/user/lt.elf"),
+        ("ASTER_KLT_ELF",        "USER_KLT",      "../build/user/klt.elf"),
         ("ASTER_LIBAST_SO",      "USER_LIBAST", "../build/tools/libast.so"),
         ("ASTER_DLMAIN_ELF",     "USER_DLMAIN", "../build/tools/dlmain.elf"),
     ] {
