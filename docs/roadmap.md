@@ -168,7 +168,7 @@ A 只碰内核，出错最多是"读不出来"，回退一行代码就能恢复�
 |---|---|---|
 | P4-1 ✅ | ELF64 加载器 | `kernel/src/elf.rs` 解析 ELF64/AArch64（EXEC 或 DYN）、遍历 PT_LOAD；`mmu::load_elf` 按 p_flags 分页：PF_X 的段进 `0x4440_0000`（EL0 只读可执行），可写的段进 `0x4440_2000`（可写不可执行），bss 清零，入口必须在代码段里。`elf <名字>` 从盘读 ELF 装载；`make test-elf` 6 项断言（两段解析、bss 清零、EL0 跑起来、退出码、扁平 bin 被拒） |
 | P4-2 ✅ | 地址空间对象 | 每个任务独立 TTBR0（已有）+ VMA + 按需映射。用户段布局重排为 code `0x44400000`(1 页) / guard / data `0x44402000..0x44422000`(128 KiB) / stack `0x444E0000..0x444F0000`(向下 64 KiB)；`mmu::load_elf` 数据段按 `p_memsz` 多页分配并清零；`mmu::fault` + `sched::fault_in_current_space` 接管 EL0 Data Abort `EC=0x24`，落在 VMA 内就补页重执行、VMA 外照旧杀任务；`drop_space` 扫 L3 释放全部页。`make test-fault`（连续两次缺页无感补齐）、`make test-elf` 的 `elfbss`（12 KiB .bss 跨 4 页）全过 |
-| P4-3 | `fork / exec / wait` | COW 页、写时复制、僵尸回收 |
+| P4-3 ⏳ | `fork / exec / wait` | 已完成前置：**每任务 8 KiB 内核栈**（`Task.kstack_top`，`frame::alloc_pages(2)`；`sched::load_into` 把陷阱帧搬到该栈顶端，汇编 `LOAD_FRAME` 消费 `NEXT_SP` 切栈——Rust 里绝不 `msr sp_el1`，否则返回序列会用新栈取 callee-saved）；**阻塞态**（`State::Blocked` + `wake_at`，tick 里 `wake_due` 唤醒）；自定义 `sleep(ms)`（syscall 1000）。`make test` 的 `slp` 断言：两任务各 sleep 30 ms × 3 轮严格轮流。剩下：COW 页、`fork/exec/wait`、僵尸回收 |
 | P4-4 | 线程与 `clone` | 共享地址空间、独立栈、TLS（`TPIDR_EL0`） |
 | P4-5 | **AsterLibc** | 原创 C 库：slab `malloc`、`printf`、`string`、`stdio`、`pthread` 基础；静态链接先行 |
 | P4-6 | 动态链接器 | `ld-aster.so`，`.dynamic` 解析 + `R_AARCH64_RELATIVE/GLOB_DAT/JUMP_SLOT` |

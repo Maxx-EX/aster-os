@@ -14,6 +14,8 @@
 // 真正的地址空间隔离要等每个任务一张页表，见 docs/roadmap.md 阶段二 #4。
 #![allow(static_mut_refs)]
 
+use core::arch::asm;
+
 pub const FRAME_WORDS: usize = 100;
 pub const IX_SP_EL0: usize = 31;
 pub const IX_ELR: usize = 32;
@@ -22,6 +24,8 @@ pub const IX_SPSR: usize = 33;
 #[derive(Clone, Copy, PartialEq)]
 pub enum State {
     Ready,
+    /// 阻塞（等 sleep / 未来等 I/O）：不参与轮转，到期由 tick 唤醒
+    Blocked,
     Dead,
 }
 
@@ -33,6 +37,10 @@ pub struct Task {
     pub switches: u32,
     /// 该任务自己的地址空间（L1/L2/L3 + 代码页 + 栈页），切任务时换 TTBR0
     pub space: crate::mmu::Space,
+    /// 该任务自己的内核栈顶（2 页，SP_EL1 切过去；陷阱帧压在这上面）
+    pub kstack_top: u64,
+    /// Blocked 状态的唤醒时刻（ms）；只对 Blocked 有意义
+    pub wake_at: u64,
 }
 
 const MAX_TASKS: usize = 4;
@@ -44,8 +52,16 @@ impl Task {
         id: 0,
         switches: 0,
         space: crate::mmu::Space::EMPTY,
+        kstack_top: 0,
+        wake_at: 0,
     };
 }
+
+/// 调度器要求"下一次 LOAD_FRAME 用的 SP"。Rust 里绝不直接 msr sp_el1 ——
+/// 函数返回序列要从 sp 恢复 callee-saved，切早了会读垃圾。由汇编的
+/// LOAD_FRAME 头两行消费掉（见 exceptions.rs）。
+#[no_mangle]
+pub static mut NEXT_SP: u64 = 0;
 
 static mut TASKS: [Task; MAX_TASKS] = [Task::EMPTY; MAX_TASKS];
 static mut NTASKS: usize = 0;
@@ -61,12 +77,22 @@ pub fn spawn(space: crate::mmu::Space) -> Option<u32> {
         if NTASKS >= MAX_TASKS {
             return None;
         }
+        // 每任务一张 8 KiB 内核栈：SVC / 缺页 / 抢占的陷阱帧各压各的，
+        // 不再共用内核主栈 —— 两个任务同时陷进内核也不会互相踩。
+        let kstack = match crate::frame::alloc_pages(2) {
+            Some(b) => b,
+            None => {
+                crate::mmu::drop_space(&space);
+                return None;
+            }
+        };
         let i = NTASKS;
         let id = (i + 1) as u32;
         let mut t = Task::EMPTY;
         t.state = State::Ready;
         t.id = id;
         t.space = space;
+        t.kstack_top = kstack + 0x2000;
         // 所有任务的 VA 布局一致，只是背后的物理页各自独立
         t.ctx[IX_SP_EL0] = crate::mmu::user_va::STACK_TOP;
         t.ctx[IX_ELR] = crate::mmu::user_va::CODE;
@@ -77,9 +103,20 @@ pub fn spawn(space: crate::mmu::Space) -> Option<u32> {
     }
 }
 
-/// 重新开始一批任务（shell 里第二次 run 之前调用）
+/// 重新开始一批任务（shell 里第二次 run 之前调用）。
+/// 上一批已经全部结束（SP_EL1 早就回到内核主栈），这里把它们的地址空间和
+/// 每任务内核栈一起还给页帧池 —— 否则一晚上敲十几次 run 就把池子漏光。
 pub fn reset() {
     unsafe {
+        for i in 0..NTASKS {
+            if TASKS[i].space.valid() {
+                crate::mmu::drop_space(&TASKS[i].space);
+            }
+            if TASKS[i].kstack_top != 0 {
+                crate::frame::free(TASKS[i].kstack_top - 0x2000);
+                crate::frame::free(TASKS[i].kstack_top - 0x1000);
+            }
+        }
         NTASKS = 0;
         CURRENT = 0;
         TOTAL_SWITCHES = 0;
@@ -144,6 +181,15 @@ pub fn fault_in_current_space(far: u64) -> bool {
     }
 }
 
+/// 把到期（wake_at <= now）的 Blocked 任务改回 Ready。每次 tick 先做一次。
+unsafe fn wake_due(now: u64) {
+    for i in 0..NTASKS {
+        if TASKS[i].state == State::Blocked && TASKS[i].wake_at <= now {
+            TASKS[i].state = State::Ready;
+        }
+    }
+}
+
 unsafe fn pick_next() -> Option<usize> {
     if NTASKS == 0 {
         return None;
@@ -157,18 +203,55 @@ unsafe fn pick_next() -> Option<usize> {
     None
 }
 
-unsafe fn load_into(frame: &mut [u64], idx: usize) {
+unsafe fn load_into(_frame: &mut [u64], idx: usize) {
     // 先换地址空间：下一行返回用户态的指令就只能看到新任务的页
     crate::mmu::activate(&TASKS[idx].space);
-    frame.copy_from_slice(&TASKS[idx].ctx);
+    // 再把陷阱帧搬到**该任务自己的内核栈**顶端，并把 SP_EL1 切过去。
+    // 返回路径上的 LOAD_FRAME 从 sp 读帧，所以这里必须 sp = top - 800。
+    let top = TASKS[idx].kstack_top;
+    let dst = (top - 800) as *mut u64;
+    core::ptr::copy_nonoverlapping(TASKS[idx].ctx.as_ptr(), dst, FRAME_WORDS);
+    NEXT_SP = top - 800;
+    asm!("dsb sy");
     TASKS[idx].switches = TASKS[idx].switches.saturating_add(1);
     CURRENT = idx;
     TOTAL_SWITCHES = TOTAL_SWITCHES.saturating_add(1);
 }
 
+/// 当前任务阻塞 ms 毫秒。返回 true = 帧已换给别人；false = 没有别的任务可跑，
+/// 已经原地等到了 deadline，帧还是自己的（继续执行）。
+pub fn block_current(frame: *mut u64, ms: u64) -> bool {
+    unsafe {
+        if CURRENT >= NTASKS {
+            return false;
+        }
+        let mut f = core::slice::from_raw_parts_mut(frame, FRAME_WORDS);
+        TASKS[CURRENT].ctx.copy_from_slice(&f);
+        let wake = crate::timer::now_ms().saturating_add(ms);
+        TASKS[CURRENT].wake_at = wake;
+        TASKS[CURRENT].state = State::Blocked;
+        match pick_next() {
+            Some(n) => {
+                load_into(&mut f, n);
+                true
+            }
+            None => {
+                // 只剩自己：不回内核、也不 wfi（异常入口把 IRQ 关了，wfi 会睡死），
+                // 原地自旋等到 deadline，再把自己标回 Ready。
+                while crate::timer::now_ms() < wake {
+                    core::hint::spin_loop();
+                }
+                TASKS[CURRENT].state = State::Ready;
+                false
+            }
+        }
+    }
+}
+
 /// 定时器中断里调用：保存当前任务、切到下一个 Ready 任务
 pub fn tick(frame: *mut u64) {
     unsafe {
+        wake_due(crate::timer::now_ms());
         let mut f = core::slice::from_raw_parts_mut(frame, FRAME_WORDS);
 
         if CURRENT < NTASKS && TASKS[CURRENT].state == State::Ready {

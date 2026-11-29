@@ -105,6 +105,14 @@ vector_table:
 
     /* 先装 ELR/SPSR/SP_EL0（借 x1 当临时），再恢复 FP，最后通用寄存器 */
     .macro LOAD_FRAME
+    /* 调度器若换了任务，会把新任务的内核栈帧地址放进 NEXT_SP */
+    adrp    x1, NEXT_SP
+    ldr     x1, [x1, :lo12:NEXT_SP]
+    cbz     x1, 9f
+    mov     sp, x1
+    adrp    x1, NEXT_SP
+    str     xzr, [x1, :lo12:NEXT_SP]
+9:
     ldr     x1, [sp, #248]
     msr     sp_el0, x1
     ldr     x1, [sp, #256]
@@ -200,8 +208,15 @@ aster_task_end:
     /* ---------- 进入第一个任务：x0 = 入口，x1 = 用户栈顶 ---------- */
     .global aster_enter_user
 aster_enter_user:
+    /* x2 = 调用方的内核主栈：存进 ASTER_USER_CTX[0]，任务全部结束后用它 ret 回 shell。
+       x3 只当暂存（后面 .irp 会清零）。这里刻意不动 SP_EL1 —— 第一次进 EL0
+       先用主栈，等第一次调度 tick 由 load_into + LOAD_FRAME 把帧搬进任务自己的内核栈。 */
+    /* 进 EL0 前把中断关掉：这段还在 EL1，定时器 IRQ 若打进来会走
+       "Current EL" 的兜底向量（那里只会打印内核异常停机）。eret 会按
+       SPSR（=0，DAIF 全开）恢复，所以到 EL0 中断照样开。 */
+    msr     daifset, #0xf
+    mov     x3, x2
     adr     x2, ASTER_USER_CTX
-    mov     x3, sp
     str     x3, [x2, #0]
     stp     x19, x20, [x2, #8]
     stp     x21, x22, [x2, #24]
@@ -225,7 +240,7 @@ aster_enter_user:
 
 extern "C" {
     static vector_table: u8;
-    fn aster_enter_user(entry: u64, user_sp: u64) -> u64;
+    fn aster_enter_user(entry: u64, user_sp: u64, kernel_sp: u64) -> u64;
 }
 
 pub fn init() {
@@ -312,6 +327,16 @@ pub extern "C" fn svc_handler(esr: u64, frame: *mut u64) -> u64 {
         let a2 = f[2];
 
         let ret: i64 = match nr {
+            // Aster 自定义（1000 起，避开 Linux 编号）：sleep(ms)
+            1000 => {
+                let blocked = crate::sched::block_current(frame, a0);
+                println!(
+                    "[SVC] sleep({} ms) → {}",
+                    a0,
+                    if blocked { "让出 CPU" } else { "原地等到期" }
+                );
+                0
+            }
             56 => {
                 let mut pb = [0u8; 64];
                 if !mmu::user_ptr_ok(a1, 1) {
@@ -496,8 +521,10 @@ pub fn activate_kernel_space() {
     crate::mmu::activate_kernel();
 }
 
-pub fn enter_user_state(entry: u64, user_sp: u64) -> u64 {
-    unsafe { aster_enter_user(entry, user_sp) }
+/// 进 EL0。kernel_sp 是"任务结束后要回到的内核栈"—— 调用前已经把 SP_EL1
+/// 切到任务自己的内核栈，所以这里必须由调用方先把主栈指针读出来传进来。
+pub fn enter_user_state(entry: u64, user_sp: u64, kernel_sp: u64) -> u64 {
+    unsafe { aster_enter_user(entry, user_sp, kernel_sp) }
 }
 
 fn ec_name(ec: u64) -> &'static str {

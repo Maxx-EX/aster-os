@@ -1337,6 +1337,10 @@ pub fn run() -> ! {
                 Ok(code) => println!("[TASK] 全部任务结束，最后退出码 = {}", code),
                 Err(e) => println!("[TASK] 无法运行: {}", e),
             },
+            "slp" => match crate::task::run_sleep() {
+                Ok(c) => println!("[SLP] 任务结束，最后退出码 {}", c),
+                Err(e) => println!("[SLP] {}", e),
+            },
             "runp" => match crate::task::run_preempt_test() {
                 Ok(code) => println!("[TASK] 全部任务结束，最后退出码 = {}", code),
                 Err(e) => println!("[TASK] 无法运行: {}", e),

@@ -41,36 +41,28 @@ _start:
     b.ne    6f
     adr     x20, s_ok
 6:
-    /* ---- 打印 "FP n: c\n" ---- */
+    /* ---- 一次写完整行 "FP n: c\n"：五次 write 会被另一个任务从中间插进来，
+       串口上就变成 "FP FP 1: .\n2: ."，断言没法断。 ---- */
+    sub     x21, sp, #32
+    mov     w0, #'F'
+    strb    w0, [x21, #0]
+    mov     w0, #'P'
+    strb    w0, [x21, #1]
+    mov     w0, #' '
+    strb    w0, [x21, #2]
+    add     w0, w19, #'0'
+    strb    w0, [x21, #3]
+    mov     w0, #':'
+    strb    w0, [x21, #4]
+    mov     w0, #' '
+    strb    w0, [x21, #5]
+    ldrb    w0, [x20]
+    strb    w0, [x21, #6]
+    mov     w0, #'\n'
+    strb    w0, [x21, #7]
     mov     x0, #1
-    adr     x1, s_fp
-    mov     x2, #3
-    mov     x8, #64
-    svc     #0
-
-    add     x0, x19, #'0'
-    sub     x1, sp, #16
-    strb    w0, [x1]
-    mov     x0, #1
-    mov     x2, #1
-    mov     x8, #64
-    svc     #0
-
-    mov     x0, #1
-    adr     x1, s_sep
-    mov     x2, #2
-    mov     x8, #64
-    svc     #0
-
-    mov     x0, #1
-    mov     x1, x20
-    mov     x2, #1
-    mov     x8, #64
-    svc     #0
-
-    mov     x0, #1
-    adr     x1, s_nl
-    mov     x2, #1
+    mov     x1, x21
+    mov     x2, #8
     mov     x8, #64
     svc     #0
 

@@ -530,6 +530,35 @@ ISO 2: .
 
 ---
 
+## 13.5 每任务内核栈与阻塞态（P4-3 前置）
+
+P4-2 之前所有任务共用内核主栈（`__stack_top`），任何时刻只有一个任务陷在内核里，
+所以"共用"没暴露问题。做 `fork/exec` 之前必须先拆开：一旦两个任务同时在内核
+（一个 sleep 阻塞、一个处理 syscall），共用栈就是定时炸弹。
+
+```
+Task.kstack_top = alloc_pages(2) + 0x2000    每任务 8 KiB
+```
+
+三处约定：
+
+1. **切栈只能在汇编里做**。`load_into` 把下一个任务的陷阱帧拷到 `kstack_top - 800`，
+   再把地址写进 `NEXT_SP`；返回路径的 `LOAD_FRAME` 头两行读 `NEXT_SP` 并 `mov sp`
+   （读后清零）。Rust 函数里直接 `msr sp_el1` 是错的——函数 epilogue 会从"新栈"
+   恢复 callee-saved 寄存器，读到垃圾立刻 EC=0。
+2. **第一次进 EL0 仍用主栈**，第一次调度 tick 时自然迁移到任务自己的栈；
+   `aster_enter_user` 不动 `SP_EL1`，它只把主栈指针存进 `ASTER_USER_CTX[0]`，
+   任务全部结束后 `aster_task_end` 用这个指针 `ret` 回 shell。
+   它还会在 `eret` 前 `msr daifset, #0xf`：这段仍在 EL1，定时器 IRQ 若打进来会走
+   "Current EL" 的兜底向量（那里只会打印内核异常），eret 按 SPSR（DAIF 全开）恢复。
+3. **阻塞态**：`State::Blocked` + `Task.wake_at`（ms）。`pick_next` 天然跳过；
+   每次 tick 先 `wake_due(now_ms)` 把到期的改回 Ready。`sched::block_current` 若
+   找不到别的 Ready 任务，就原地 spin 到 deadline（不能 `wfi`：异常入口已把 IRQ 关掉，
+   会睡死）。syscall 1000 = `sleep(ms)`。
+
+`reset()` 会把上一批任务的地址空间和内核栈一起还给页帧池，否则连敲几次 `run`
+就把池子漏光（`[MM] 页帧池 784` 断言就是盯着这个数）。
+
 ## 14. 浮点与 NEON 上下文
 
 ### 14.1 只存 x0–x30 是不够的

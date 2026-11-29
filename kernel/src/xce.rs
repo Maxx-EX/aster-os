@@ -108,7 +108,9 @@ pub fn run(b: &[u8]) -> Result<u64, &'static str> {
     crate::println!("[XCE] 装载 {} 字节，入口 {:#x}，切 EL0", body.len(), info.entry);
     timer::arm();
     mmu::activate(&sp);
-    let code = exceptions::enter_user_state(mmu::user_va::CODE, mmu::user_va::STACK_TOP);
+    let ksp: u64;
+    unsafe { core::arch::asm!("mov {}, sp", out(reg) ksp) };
+    let code = exceptions::enter_user_state(mmu::user_va::CODE, mmu::user_va::STACK_TOP, ksp);
     Ok(code)
 }
 
