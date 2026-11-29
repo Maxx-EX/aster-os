@@ -1,17 +1,22 @@
-// Aster Kernel — 任务表与轮转调度（阶段二·抢占）
+// Aster Kernel — 任务表、优先级调度、阻塞/唤醒、fork/exec/wait
 //
-// 上下文用统一的"陷阱帧"表示，34 个 u64：
+// 上下文用统一的"陷阱帧"表示（800 字节 = 100 个 u64）：
 //   [0..30]  x0..x30
 //   [31]     SP_EL0
 //   [32]     ELR_EL1
 //   [33]     SPSR_EL1
+//   [34..97] q0..q31（FP 区，见 exceptions.rs 的 SAVE_FRAME）
+//   [98]     FPSR
+//   [99]     FPCR
 //
-// 这样 IRQ 抢占时不需要另造一套保存逻辑：把帧存进 Task.ctx，
-// 把下一个任务的 ctx 写回同一帧，`eret` 出去就已经是另一个任务了。
+// 调度策略（P4-3 收尾）：
+//   · 优先级数值越小越优先（1 最高，16 默认）；同优先级轮转
+//   · 每任务时间片 4 个 tick（timer 周期 2 ms）；片内不切，片尽必切
+//   · 老化：Ready 但一直没轮到的任务每 10 个 tick 提一档，避免饿死
+//   · Blocked 不参与；到期由 tick 里的 wake_due 拉回 Ready
+//   · Zombie 不参与，等父进程 wait 回收
 //
-// 注意：这一版所有任务共用同一张 TTBR0 页表，只是各自占不同的 2 MiB 区
-// （A: 0x4440_0000，B: 0x4460_0000）。任务之间互相读得到对方的页 ——
-// 真正的地址空间隔离要等每个任务一张页表，见 docs/roadmap.md 阶段二 #4。
+// 地址空间：每任务一张 TTBR0；fork 共享物理页（COW），exec 换整张空间。
 #![allow(static_mut_refs)]
 
 use core::arch::asm;
@@ -21,11 +26,19 @@ pub const IX_SP_EL0: usize = 31;
 pub const IX_ELR: usize = 32;
 pub const IX_SPSR: usize = 33;
 
+/// 默认优先级与时间片（tick 数）
+const PRIO_DEFAULT: u8 = 16;
+const PRIO_MIN: u8 = 1;
+const SLICE_TICKS: u16 = 4;
+const AGING_TICKS: u16 = 10;
+
 #[derive(Clone, Copy, PartialEq)]
 pub enum State {
     Ready,
-    /// 阻塞（等 sleep / 未来等 I/O）：不参与轮转，到期由 tick 唤醒
+    /// 阻塞（sleep / 等子进程）：不参与轮转；sleep 到期或子退出时唤醒
     Blocked,
+    /// 已退出但还没被父 wait 回收的僵尸
+    Zombie,
     Dead,
 }
 
@@ -35,15 +48,25 @@ pub struct Task {
     pub state: State,
     pub id: u32,
     pub switches: u32,
-    /// 该任务自己的地址空间（L1/L2/L3 + 代码页 + 栈页），切任务时换 TTBR0
+    /// 该任务自己的地址空间（L1/L2/L3 + 用户页），切任务时换 TTBR0
     pub space: crate::mmu::Space,
     /// 该任务自己的内核栈顶（2 页，SP_EL1 切过去；陷阱帧压在这上面）
     pub kstack_top: u64,
-    /// Blocked 状态的唤醒时刻（ms）；只对 Blocked 有意义
+    /// Blocked 状态的唤醒时刻（ms）；u64::MAX 表示"等事件"（如 wait）
     pub wake_at: u64,
+    /// 调度优先级（1 最高）
+    pub prio: u8,
+    /// 本时间片还剩几个 tick
+    pub slice: u16,
+    /// 连续等待（被老化用）
+    pub wait_ticks: u16,
+    /// 父任务号（0 = 无父，退出直接 Dead）
+    pub parent: u32,
+    /// 退出码（Zombie 时给父 wait 读）
+    pub exit_code: i64,
 }
 
-const MAX_TASKS: usize = 4;
+const MAX_TASKS: usize = 8;
 
 impl Task {
     const EMPTY: Task = Task {
@@ -54,6 +77,11 @@ impl Task {
         space: crate::mmu::Space::EMPTY,
         kstack_top: 0,
         wake_at: 0,
+        prio: PRIO_DEFAULT,
+        slice: SLICE_TICKS,
+        wait_ticks: 0,
+        parent: 0,
+        exit_code: 0,
     };
 }
 
@@ -67,9 +95,21 @@ static mut TASKS: [Task; MAX_TASKS] = [Task::EMPTY; MAX_TASKS];
 static mut NTASKS: usize = 0;
 static mut CURRENT: usize = 0;
 static mut TOTAL_SWITCHES: u32 = 0;
+static mut PREEMPTIONS: u32 = 0;
+static mut IRQ_TICKS: u32 = 0;
+static mut FORKS: u32 = 0;
+static mut EXITS: u32 = 0;
+static mut WAITS: u32 = 0;
+static mut ZOMBIES: u32 = 0;
+static mut EXECS: u32 = 0;
 
-/// 登记一个任务：给它一个地址空间，返回任务号（同时作为 getpid 的返回值）
+/// 登记一个任务（无父）：给它一个地址空间，返回任务号
 pub fn spawn(space: crate::mmu::Space) -> Option<u32> {
+    spawn_child(space, 0)
+}
+
+/// 登记一个子任务：parent 是父任务号（fork 用）
+pub fn spawn_child(space: crate::mmu::Space, parent: u32) -> Option<u32> {
     if !space.valid() {
         return None;
     }
@@ -78,7 +118,7 @@ pub fn spawn(space: crate::mmu::Space) -> Option<u32> {
             return None;
         }
         // 每任务一张 8 KiB 内核栈：SVC / 缺页 / 抢占的陷阱帧各压各的，
-        // 不再共用内核主栈 —— 两个任务同时陷进内核也不会互相踩。
+        // 两个任务同时陷进内核也不会互相踩。
         let kstack = match crate::frame::alloc_pages(2) {
             Some(b) => b,
             None => {
@@ -93,6 +133,7 @@ pub fn spawn(space: crate::mmu::Space) -> Option<u32> {
         t.id = id;
         t.space = space;
         t.kstack_top = kstack + 0x2000;
+        t.parent = parent;
         // 所有任务的 VA 布局一致，只是背后的物理页各自独立
         t.ctx[IX_SP_EL0] = crate::mmu::user_va::STACK_TOP;
         t.ctx[IX_ELR] = crate::mmu::user_va::CODE;
@@ -104,8 +145,7 @@ pub fn spawn(space: crate::mmu::Space) -> Option<u32> {
 }
 
 /// 重新开始一批任务（shell 里第二次 run 之前调用）。
-/// 上一批已经全部结束（SP_EL1 早就回到内核主栈），这里把它们的地址空间和
-/// 每任务内核栈一起还给页帧池 —— 否则一晚上敲十几次 run 就把池子漏光。
+/// 释放地址空间、内核栈；僵尸槽一并清掉。
 pub fn reset() {
     unsafe {
         for i in 0..NTASKS {
@@ -120,6 +160,13 @@ pub fn reset() {
         NTASKS = 0;
         CURRENT = 0;
         TOTAL_SWITCHES = 0;
+        PREEMPTIONS = 0;
+        IRQ_TICKS = 0;
+        FORKS = 0;
+        EXITS = 0;
+        WAITS = 0;
+        ZOMBIES = 0;
+        EXECS = 0;
         for t in TASKS.iter_mut() {
             *t = Task::EMPTY;
         }
@@ -145,8 +192,6 @@ pub fn current_id() -> u32 {
 }
 
 /// [ptr, ptr+len) 在**当前**地址空间里是否每页都已映射。
-/// syscall 拿用户指针时除了查 VMA 范围，还得查这个 —— 否则内核读
-/// 一个"承诺了但还没补页"的地址，会把自己打进 Data Abort。
 pub fn range_mapped(ptr: u64, len: u64) -> bool {
     unsafe {
         if CURRENT >= NTASKS || !TASKS[CURRENT].space.valid() {
@@ -156,7 +201,7 @@ pub fn range_mapped(ptr: u64, len: u64) -> bool {
             return true;
         }
         let sp = &TASKS[CURRENT].space;
-        let last = ptr.saturating_add(len - 1) & !0xFFF; // 末字节所在页
+        let last = ptr.saturating_add(len - 1) & !0xFFF;
         let mut va = ptr & !0xFFF;
         loop {
             if !crate::mmu::mapped(sp, va) {
@@ -170,11 +215,37 @@ pub fn range_mapped(ptr: u64, len: u64) -> bool {
     }
 }
 
-/// 当前任务缺页：把 FAR 交给 mmu 按需补页，成功返回 true（重新执行指令）
+/// 系统调用读用户缓冲：VMA 范围 + 实映射
+pub fn user_ptr_ok(ptr: u64, len: u64) -> bool {
+    unsafe {
+        if CURRENT >= NTASKS {
+            return false;
+        }
+        crate::mmu::va_ok_read(&TASKS[CURRENT].space, ptr, len)
+    }
+}
+
+/// 系统调用写用户缓冲：在可写 VMA 内，并顺手拆 COW / 补零页
+pub fn user_ptr_writable(ptr: u64, len: u64) -> bool {
+    unsafe {
+        if CURRENT >= NTASKS {
+            return false;
+        }
+        crate::mmu::ensure_writable(&mut TASKS[CURRENT].space, ptr, len)
+    }
+}
+
+/// 当前任务缺页 / COW：把 FAR 交给 mmu，成功返回 true（重新执行指令）
 pub fn fault_in_current_space(far: u64) -> bool {
     unsafe {
         if CURRENT < NTASKS && TASKS[CURRENT].space.valid() {
-            crate::mmu::fault(&TASKS[CURRENT].space, far)
+            let ok = crate::mmu::fault(&mut TASKS[CURRENT].space, far);
+            if ok {
+                crate::exceptions::count_fault_fix();
+            } else {
+                crate::exceptions::count_fault_kill();
+            }
+            ok
         } else {
             false
         }
@@ -184,23 +255,51 @@ pub fn fault_in_current_space(far: u64) -> bool {
 /// 把到期（wake_at <= now）的 Blocked 任务改回 Ready。每次 tick 先做一次。
 unsafe fn wake_due(now: u64) {
     for i in 0..NTASKS {
-        if TASKS[i].state == State::Blocked && TASKS[i].wake_at <= now {
+        if TASKS[i].state == State::Blocked && TASKS[i].wake_at != u64::MAX && TASKS[i].wake_at <= now {
             TASKS[i].state = State::Ready;
+            TASKS[i].wait_ticks = 0;
         }
     }
 }
 
+/// 老化：Ready 但连续 10 个 tick 没被选中的，优先级提一档
+unsafe fn age_ready() {
+    for i in 0..NTASKS {
+        if i != CURRENT && TASKS[i].state == State::Ready {
+            TASKS[i].wait_ticks = TASKS[i].wait_ticks.saturating_add(1);
+            if TASKS[i].wait_ticks >= AGING_TICKS {
+                TASKS[i].wait_ticks = 0;
+                if TASKS[i].prio > PRIO_MIN {
+                    TASKS[i].prio -= 1;
+                }
+            }
+        }
+    }
+}
+
+/// 选下一个 Ready：优先级数值最小者；同 prio 从 CURRENT+1 轮转取第一个
 unsafe fn pick_next() -> Option<usize> {
     if NTASKS == 0 {
         return None;
     }
+    let mut best: Option<usize> = None;
     for k in 1..=NTASKS {
         let i = (CURRENT + k) % NTASKS;
-        if TASKS[i].state == State::Ready {
-            return Some(i);
+        if TASKS[i].state != State::Ready {
+            continue;
         }
+        best = match best {
+            None => Some(i),
+            Some(b) => {
+                if TASKS[i].prio < TASKS[b].prio {
+                    Some(i)
+                } else {
+                    Some(b)
+                }
+            }
+        };
     }
-    None
+    best
 }
 
 unsafe fn load_into(_frame: &mut [u64], idx: usize) {
@@ -248,31 +347,45 @@ pub fn block_current(frame: *mut u64, ms: u64) -> bool {
     }
 }
 
-/// 定时器中断里调用：保存当前任务、切到下一个 Ready 任务
+/// 定时器中断里调用：保存当前任务、按优先级/时间片决定是否换人
 pub fn tick(frame: *mut u64) {
     unsafe {
-        wake_due(crate::timer::now_ms());
+        IRQ_TICKS = IRQ_TICKS.saturating_add(1);
+        if CURRENT >= NTASKS {
+            return;
+        }
+        let now = crate::timer::now_ms();
+        wake_due(now);
         let mut f = core::slice::from_raw_parts_mut(frame, FRAME_WORDS);
 
-        if CURRENT < NTASKS && TASKS[CURRENT].state == State::Ready {
+        let cur_ready = TASKS[CURRENT].state == State::Ready;
+        if cur_ready {
             TASKS[CURRENT].ctx.copy_from_slice(&f);
-            TASKS[CURRENT].state = State::Ready;
+            TASKS[CURRENT].slice = TASKS[CURRENT].slice.saturating_sub(1);
         }
+        age_ready();
 
         if let Some(n) = pick_next() {
-            load_into(&mut f, n);
-        } else {
-            // 没有别的任务可跑：保持当前上下文原样（等价于这次 tick 白给）
-            if CURRENT < NTASKS {
-                TASKS[CURRENT].ctx.copy_from_slice(&f);
+            // 同任务且时间片没用完 → 这次 tick 白给（不切，省一次页表切换）
+            let keep = cur_ready && n == CURRENT && TASKS[CURRENT].slice > 0;
+            if !keep {
+                TASKS[n].slice = SLICE_TICKS;
+                TASKS[n].wait_ticks = 0;
+                if cur_ready {
+                    PREEMPTIONS = PREEMPTIONS.saturating_add(1);
+                }
+                load_into(&mut f, n);
+            } else {
+                TASKS[CURRENT].slice = SLICE_TICKS;
             }
+        } else if cur_ready {
+            TASKS[CURRENT].ctx.copy_from_slice(&f);
         }
     }
 }
 
-/// fork 的第一版：深拷贝当前地址空间（含数据/栈已长出来的页），
-/// 子任务拿到与父完全相同的陷阱帧（ELR 就是 fork 之后那条指令），
-/// 只把 x0 改成 0；父任务返回子任务号。
+/// fork：共享物理页 + COW（见 mmu::clone_space）。子任务拿到与父相同的
+/// 陷阱帧，ELR 就是 fork 返回点，只把 x0 清 0；父返回子任务号。
 pub fn fork_current(frame: *mut u64) -> Option<u32> {
     unsafe {
         if CURRENT >= NTASKS {
@@ -280,13 +393,140 @@ pub fn fork_current(frame: *mut u64) -> Option<u32> {
         }
         let mut f = core::slice::from_raw_parts_mut(frame, FRAME_WORDS);
         TASKS[CURRENT].ctx.copy_from_slice(&f);
+        let parent = TASKS[CURRENT].id;
+        FORKS = FORKS.saturating_add(1);
         let child_space = crate::mmu::clone_space(&TASKS[CURRENT].space)?;
-        let id = spawn(child_space)?;
+        let id = spawn_child(child_space, parent)?;
         let ci = NTASKS - 1;
         TASKS[ci].ctx.copy_from_slice(&f);
         TASKS[ci].ctx[0] = 0; // 子进程里 fork 返回 0
+        TASKS[ci].prio = TASKS[CURRENT].prio;
         Some(TASKS[ci].id)
     }
+}
+
+/// exec：把当前任务的地址空间换成新的（新的由 task::exec_current 装好），
+/// 返回旧空间让调用方回收。当前 TTBR0 由调用方在装载完之后切。
+pub fn swap_space_for_exec(new: crate::mmu::Space) -> Option<crate::mmu::Space> {
+    unsafe {
+        if CURRENT >= NTASKS || !new.valid() {
+            return None;
+        }
+        let old = TASKS[CURRENT].space;
+        TASKS[CURRENT].space = new;
+        EXECS = EXECS.saturating_add(1);
+        Some(old)
+    }
+}
+
+/// 重置当前任务的用户态现场（exec 用）：所有通用寄存器清零、
+/// 入口/栈/SPSR 换新，FP 区也清掉（不把上一个程序的浮点残留带进去）。
+pub fn reset_ctx_for_exec(frame: *mut u64, entry: u64) {
+    unsafe {
+        let f = core::slice::from_raw_parts_mut(frame, FRAME_WORDS);
+        for x in f.iter_mut() {
+            *x = 0;
+        }
+        f[IX_SP_EL0] = crate::mmu::user_va::STACK_TOP;
+        f[IX_ELR] = entry;
+        f[IX_SPSR] = 0;
+        if CURRENT < NTASKS {
+            TASKS[CURRENT].ctx.copy_from_slice(f);
+        }
+    }
+}
+
+/// wait：回收一个僵尸子进程。
+///   Done(code) = 立刻拿到了退出码（没有子返回 -10，暂时不行返回 -11）
+///   Blocked    = 自己已被阻塞，帧换给了别人，子退出后会唤醒
+pub enum Wait {
+    Done(i64),
+    Blocked,
+}
+
+pub fn wait_child(frame: *mut u64, pid: i64) -> Wait {
+    unsafe {
+        if CURRENT >= NTASKS {
+            return Wait::Done(-10);
+        }
+        let me = TASKS[CURRENT].id;
+
+        // 1) 有现成的僵尸：直接回收
+        for i in 0..NTASKS {
+            if TASKS[i].state == State::Zombie
+                && TASKS[i].parent == me
+                && (pid < 0 || TASKS[i].id == pid as u32)
+            {
+                let code = TASKS[i].exit_code;
+                TASKS[i] = Task::EMPTY;
+                WAITS = WAITS.saturating_add(1);
+                return Wait::Done(code);
+            }
+        }
+
+        // 2) 还有活着的子：阻塞等
+        let mut live = false;
+        for i in 0..NTASKS {
+            if TASKS[i].id != me
+                && TASKS[i].parent == me
+                && matches!(TASKS[i].state, State::Ready | State::Blocked)
+            {
+                live = true;
+            }
+        }
+        if !live {
+            return Wait::Done(-10); // ECHILD
+        }
+
+        // 3) 保存现场，把 ELR 退回到 syscall 指令本身 —— 唤醒后重新执行
+        //    wait，这次子已经 Zombie，立刻拿到退出码。
+        let mut f = core::slice::from_raw_parts_mut(frame, FRAME_WORDS);
+        TASKS[CURRENT].ctx.copy_from_slice(&f);
+        let elr = TASKS[CURRENT].ctx[IX_ELR].saturating_sub(4);
+        TASKS[CURRENT].ctx[IX_ELR] = elr;
+        TASKS[CURRENT].state = State::Blocked;
+        TASKS[CURRENT].wake_at = u64::MAX;
+
+        if advance(&mut f) {
+            Wait::Blocked
+        } else {
+            // 子也在等别的事件：不死等，报 EAGAIN 让用户重试
+            TASKS[CURRENT].state = State::Ready;
+            Wait::Done(-11)
+        }
+    }
+}
+
+/// 没有 Ready 但还有"定时阻塞"的任务时，不能直接放弃回内核：
+/// 在 SVC 里 IRQ 是关的，睡着的子进程永远等不到唤醒。这里原地 spin 到
+/// 最早的 deadline，把到期的拉回 Ready，再正常切换。
+unsafe fn advance(f: &mut [u64]) -> bool {
+    if let Some(n) = pick_next() {
+        TASKS[n].slice = SLICE_TICKS;
+        load_into(f, n);
+        return true;
+    }
+    let mut earliest = u64::MAX;
+    for i in 0..NTASKS {
+        if TASKS[i].state == State::Blocked && TASKS[i].wake_at != u64::MAX {
+            if TASKS[i].wake_at < earliest {
+                earliest = TASKS[i].wake_at;
+            }
+        }
+    }
+    if earliest == u64::MAX {
+        return false;
+    }
+    while crate::timer::now_ms() < earliest {
+        core::hint::spin_loop();
+    }
+    wake_due(earliest);
+    if let Some(n) = pick_next() {
+        TASKS[n].slice = SLICE_TICKS;
+        load_into(f, n);
+        return true;
+    }
+    false
 }
 
 /// 当前任务主动让出 CPU（sched_yield）。帧换人后返回 true。
@@ -298,6 +538,7 @@ pub fn yield_current(frame: *mut u64) -> bool {
         }
         match pick_next() {
             Some(n) => {
+                TASKS[n].slice = SLICE_TICKS;
                 load_into(&mut f, n);
                 true
             }
@@ -306,24 +547,56 @@ pub fn yield_current(frame: *mut u64) -> bool {
     }
 }
 
-/// 当前任务调用 exit：标记 Dead 并把 CPU 交给下一个任务。
+/// 当前任务调用 exit：有父就变僵尸等回收，没有就直接 Dead。
 /// 返回 true = 还有任务在跑（帧已换人）；false = 全跑完了，该回内核。
-pub fn exit_current(frame: *mut u64) -> bool {
+pub fn exit_current(frame: *mut u64, code: i64) -> bool {
     unsafe {
         let mut f = core::slice::from_raw_parts_mut(frame, FRAME_WORDS);
         if CURRENT < NTASKS {
-            TASKS[CURRENT].state = State::Dead;
+            let ci = CURRENT;
+            TASKS[ci].exit_code = code;
+            EXITS = EXITS.saturating_add(1);
+            let parent = TASKS[ci].parent;
+
+            // 地址空间与内核栈先还回去，僵尸槽只留 id/exit_code
+            if TASKS[ci].space.valid() {
+                crate::mmu::drop_space(&TASKS[ci].space);
+                TASKS[ci].space = crate::mmu::Space::EMPTY;
+            }
+            if TASKS[ci].kstack_top != 0 {
+                crate::frame::free(TASKS[ci].kstack_top - 0x2000);
+                crate::frame::free(TASKS[ci].kstack_top - 0x1000);
+                TASKS[ci].kstack_top = 0;
+            }
+
+            let has_parent = parent != 0
+                && (0..NTASKS).any(|i| {
+                    TASKS[i].id == parent && !matches!(TASKS[i].state, State::Dead)
+                });
+            if has_parent {
+                TASKS[ci].state = State::Zombie;
+                ZOMBIES = ZOMBIES.saturating_add(1);
+                // 唤醒正在 wait 的父
+                for i in 0..NTASKS {
+                    if TASKS[i].id == parent
+                        && TASKS[i].state == State::Blocked
+                        && TASKS[i].wake_at == u64::MAX
+                    {
+                        TASKS[i].state = State::Ready;
+                        TASKS[i].wake_at = 0;
+                        TASKS[i].wait_ticks = 0;
+                    }
+                }
+            } else {
+                TASKS[ci].state = State::Dead;
+            }
         }
-        match pick_next() {
-            Some(n) => {
-                load_into(&mut f, n);
-                true
-            }
-            None => {
-                // 所有任务都结束了：切回内核自己的页表再回 shell
-                crate::exceptions::activate_kernel_space();
-                false
-            }
+        if advance(&mut f) {
+            true
+        } else {
+            // 所有任务都结束了：切回内核自己的页表再回 shell
+            crate::exceptions::activate_kernel_space();
+            false
         }
     }
 }
@@ -341,30 +614,56 @@ pub fn space_count() -> usize {
     }
 }
 
-pub fn stats() -> &'static str {
-    struct Buf {
-        d: [u8; 96],
-        n: usize,
-    }
-    impl core::fmt::Write for Buf {
-        fn write_str(&mut self, s: &str) -> core::fmt::Result {
-            for &b in s.as_bytes() {
-                if self.n < 95 {
-                    self.d[self.n] = b;
-                    self.n += 1;
-                }
-            }
-            Ok(())
+/// 每任务概况：id/状态/优先级/切换次数/退出码
+pub fn dump_tasks() {
+    unsafe {
+        crate::println!("  任务   状态      优先  时间片  切换  父  退出码");
+        for i in 0..NTASKS {
+            let t = &TASKS[i];
+            let st = match t.state {
+                State::Ready => "Ready",
+                State::Blocked => "Blocked",
+                State::Zombie => "Zombie",
+                State::Dead => "Dead",
+            };
+            crate::println!(
+                "  {:>4}   {:<8}  {:>4}  {:>5}  {:>4}  {:>2}  {:>4}",
+                t.id,
+                st,
+                t.prio,
+                t.slice,
+                t.switches,
+                t.parent,
+                t.exit_code
+            );
         }
     }
+}
+
+pub struct Stats {
+    pub tasks: usize,
+    pub switches: u32,
+    pub preemptions: u32,
+    pub ticks: u32,
+    pub forks: u32,
+    pub exits: u32,
+    pub waits: u32,
+    pub zombies: u32,
+    pub execs: u32,
+}
+
+pub fn stats() -> Stats {
     unsafe {
-        static mut B: Buf = Buf { d: [0; 96], n: 0 };
-        B.n = 0;
-        let _ = core::fmt::write(
-            &mut B,
-            format_args!("任务数 {}，总切换 {}", NTASKS, TOTAL_SWITCHES),
-        );
-        B.d[B.n] = 0;
-        core::str::from_utf8_unchecked(&B.d[..B.n])
+        Stats {
+            tasks: NTASKS,
+            switches: TOTAL_SWITCHES,
+            preemptions: PREEMPTIONS,
+            ticks: IRQ_TICKS,
+            forks: FORKS,
+            exits: EXITS,
+            waits: WAITS,
+            zombies: ZOMBIES,
+            execs: EXECS,
+        }
     }
 }

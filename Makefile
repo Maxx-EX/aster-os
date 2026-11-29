@@ -63,6 +63,9 @@ UMAP_BIN  := $(B)/user/unmap.bin
 STKF_BIN  := $(B)/user/stackf.bin
 SLP_BIN   := $(B)/user/slp.bin
 FORK_BIN  := $(B)/user/fork.bin
+COW_BIN   := $(B)/user/cow.bin
+EXECD_BIN := $(B)/user/execd.bin
+WAITZ_BIN := $(B)/user/waitz.bin
 ELFD_ELF  := $(B)/user/elfdemo.elf
 ELFB_ELF  := $(B)/user/elfbig.elf
 XCE_PKG   := assets/xce/demo.xce
@@ -120,6 +123,18 @@ $(FORK_BIN): $(B)/user/fork.elf
 	$(CROSS)-objcopy -O binary $< $@
 	@echo "[BUILD] 用户程序 fork: $$(stat -c%s $@) bytes"
 
+$(COW_BIN): $(B)/user/cow.elf
+	$(CROSS)-objcopy -O binary $< $@
+	@echo "[BUILD] 用户程序 cow: $$(stat -c%s $@) bytes"
+
+$(EXECD_BIN): $(B)/user/execd.elf
+	$(CROSS)-objcopy -O binary $< $@
+	@echo "[BUILD] 用户程序 execd: $$(stat -c%s $@) bytes"
+
+$(WAITZ_BIN): $(B)/user/waitz.elf
+	$(CROSS)-objcopy -O binary $< $@
+	@echo "[BUILD] 用户程序 waitz: $$(stat -c%s $@) bytes"
+
 $(SLP_BIN): $(B)/user/slp.elf
 	$(CROSS)-objcopy -O binary $< $@
 	@echo "[BUILD] 用户程序 slp: $$(stat -c%s $@) bytes"
@@ -151,7 +166,7 @@ $(FSS_BIN): $(B)/user/fss.elf
 # ---------- 1. 内核（Rust + C） ----------
 kernel: $(KBIN)
 
-$(KBIN): FORCE $(XCE_BIN) $(USER_BIN) $(FAULT_BIN) $(BUSY_BIN) $(ISO_BIN) $(FP_BIN) $(WX_BIN) $(YL_BIN) $(FSS_BIN) $(SLP_BIN) $(FORK_BIN)
+$(KBIN): FORCE $(XCE_BIN) $(USER_BIN) $(FAULT_BIN) $(BUSY_BIN) $(ISO_BIN) $(FP_BIN) $(WX_BIN) $(YL_BIN) $(FSS_BIN) $(SLP_BIN) $(FORK_BIN) $(COW_BIN) $(EXECD_BIN) $(WAITZ_BIN)
 	@mkdir -p $(B)
 	@test -f boot/keys/boot.key || python3 tools/aster-sign.py keygen
 	@python3 tools/aster-sign.py --build-id "aster-$(BOARD)" gen-ex3
@@ -167,6 +182,9 @@ $(KBIN): FORCE $(XCE_BIN) $(USER_BIN) $(FAULT_BIN) $(BUSY_BIN) $(ISO_BIN) $(FP_B
 	    ASTER_USER_YIELD_BIN="$(CURDIR)/$(YL_BIN)" \
 	    ASTER_USER_SLP_BIN="$(CURDIR)/$(SLP_BIN)" \
 	    ASTER_USER_FORK_BIN="$(CURDIR)/$(FORK_BIN)" \
+	    ASTER_USER_COW_BIN="$(CURDIR)/$(COW_BIN)" \
+	    ASTER_USER_EXECD_BIN="$(CURDIR)/$(EXECD_BIN)" \
+	    ASTER_USER_WAITZ_BIN="$(CURDIR)/$(WAITZ_BIN)" \
 	    cargo build --release $(CARGO_FEAT)
 	$(CROSS)-objcopy -O binary $(KREL)/aster-kernel $@
 	@echo "[BUILD] kernel .ast: $$(stat -c%s $@) bytes"
@@ -203,12 +221,12 @@ run: image
 # 图形 + 远程：画面走 VNC（默认 5901），命令行走 TCP（默认 4444）
 # 磁盘镜像：AsterDisk 头 + AsterFS 根目录，顺手把用户程序打进根目录，
 # 开机后 `load hello` 直接读盘装载（不再靠内核里的 include_bytes!）
-img: $(ELFD_ELF) $(ELFB_ELF) $(DFAULT_BIN) $(UMAP_BIN) $(STKF_BIN) $(SLP_BIN) $(FORK_BIN) $(USER_BIN) $(FAULT_BIN) $(BUSY_BIN) $(ISO_BIN) $(FP_BIN) $(WX_BIN) $(YL_BIN) $(FILE_BIN) $(FSS_BIN) $(KBIN)
+img: $(ELFD_ELF) $(ELFB_ELF) $(DFAULT_BIN) $(UMAP_BIN) $(STKF_BIN) $(SLP_BIN) $(FORK_BIN) $(COW_BIN) $(EXECD_BIN) $(WAITZ_BIN) $(USER_BIN) $(FAULT_BIN) $(BUSY_BIN) $(ISO_BIN) $(FP_BIN) $(WX_BIN) $(YL_BIN) $(FILE_BIN) $(FSS_BIN) $(KBIN)
 	@mkdir -p build
 	@python3 tools/mkafs.py $(IMG) $(IMG_MB) \
 	    split:kernel=$(KBIN) manifest.txt=$(B)/manifest.txt hello=$(USER_BIN) fault=$(FAULT_BIN) busy=$(BUSY_BIN) \
 	    iso=$(ISO_BIN) fp=$(FP_BIN) wx=$(WX_BIN) yield=$(YL_BIN) \
-	    note.txt=README.md fss=$(FSS_BIN) dfault=$(DFAULT_BIN) unmap=$(UMAP_BIN) stackf=$(STKF_BIN) slp=$(SLP_BIN) fork=$(FORK_BIN) elfdemo=$(ELFD_ELF) elfbss=$(ELFB_ELF)
+	    note.txt=README.md fss=$(FSS_BIN) dfault=$(DFAULT_BIN) unmap=$(UMAP_BIN) stackf=$(STKF_BIN) slp=$(SLP_BIN) fork=$(FORK_BIN) cow=$(COW_BIN) execd=$(EXECD_BIN) waitz=$(WAITZ_BIN) elfdemo=$(ELFD_ELF) elfbss=$(ELFB_ELF)
 
 # 引导器不再内嵌内核：自己由 QEMU 的 loader 装到 0x40180000（让开 0x40000000
 # 起 1 MiB 的 DTB），内核则从盘上 kernel.0..n 读进 0x40200000。 
@@ -359,7 +377,7 @@ run-sock: image
 
 # 非交互冒烟测试：跳过 3 秒菜单，进内核跑命令，逐项断言
 test: image img
-	@printf '\nhelp\nex3\ndl\nex\ndl info\ndev\nrun\nslp\nfork\nrunp\nrunf\nsched\nhash\niso\napk2 dex\ndex hello\ndex run\ndex big\ndex str\ndex poly\nxce\nxce run\nupdate check\npkg list\npkg info git\ntz\nwifi\nwifi scan\nweb\nweb scroll down\ndhcp\ndns example.com\nwhoami\nusers\npasswd\nsu root\napp start\napp step\napp step\napp stop\nhalt\n' | timeout 60 \
+	@printf '\nhelp\nex3\ndl\nex\ndl info\ndev\nrun\nslp\nfork\ncow\nexecd\nwaitz\nrunp\nrunf\nsched\nhash\niso\napk2 dex\ndex hello\ndex run\ndex big\ndex str\ndex poly\nxce\nxce run\nupdate check\npkg list\npkg info git\ntz\nwifi\nwifi scan\nweb\nweb scroll down\ndhcp\ndns example.com\nwhoami\nusers\npasswd\nsu root\napp start\napp step\napp step\napp stop\nhalt\n' | timeout 60 \
 	    $(QEMU) -M virt -cpu cortex-a72 -m 512M -nographic -kernel $(BOOT_ELF) \
 	    | tee $(B)/test.log
 	@grep -q "Aster 内核已接管" $(B)/test.log && echo "[TEST] PASS 内核接管" || (echo "[TEST] FAIL 内核未接管" && exit 1)
@@ -414,7 +432,7 @@ test: image img
 	# 23x 字节序：AOSP 表 AA|op CC|BB（unit2 低字节 vB、高字节 vC）；数组求和 30 与 2096128 是反证
 	@grep -q "\[DEX\] 30" $(B)/test.log && grep -q "\[DEX\] 2096128" $(B)/test.log && \
 	    echo "[TEST] PASS 23x 字节序（B 低 C 高，数组 30 / 长度 2096128）" || (echo "[TEST] FAIL 23x" && exit 1)
-	@python3 -c "t=open('$(B)/test.log').read(); ok=t.count('S1')==3 and t.count('S2')==3 and t.count('让出 CPU')>=2 and t.count('PARENT-OK')==1 and t.count('CHILD-OK')==1; print('[TEST] PASS 阻塞/唤醒 + fork 私有栈' if ok else '[TEST] FAIL 阻塞或 fork 不对'); raise SystemExit(0 if ok else 1)"
+	@python3 -c "t=open('$(B)/test.log').read(); ok=t.count('S1')==3 and t.count('S2')==3 and t.count('让出 CPU')>=2 and t.count('PARENT-OK')==1 and t.count('CHILD-OK')==1 and t.count('COW-P-OK')==1 and t.count('COW-C-OK')==1 and t.count('WAIT-7-OK')==1 and t.count('EXEC-BEFORE')==1 and t.count('EXEC-FAIL')==0; print('[TEST] PASS 阻塞/唤醒 + fork/COW/exec/wait' if ok else '[TEST] FAIL 进程语义不对'); raise SystemExit(0 if ok else 1)"
 	@grep -q "页帧池 784 / 32768 页已用" $(B)/test.log && \
 	    echo "[TEST] PASS 页帧分配器" || (echo "[TEST] FAIL 页帧计数不对" && exit 1)
 	@grep -q "已打开内置起始页" $(B)/test.log && grep -q "行数: 30" $(B)/test.log && \

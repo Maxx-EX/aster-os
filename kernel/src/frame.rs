@@ -24,11 +24,18 @@ const WORDS: usize = NPAGES / 64;
 
 static mut BITMAP: [u64; WORDS] = [0; WORDS];
 static mut USED: usize = 0;
+/// 每页引用计数。COW 之后一页可能被两个地址空间同时指着：
+/// 谁是最后一个放手的，谁负责真正清零位图。0 表示不归属任何地址空间。
+/// 32 KiB 的 u8 数组，放 .bss 不占镜像。
+static mut REF: [u8; NPAGES] = [0; NPAGES];
 
 pub fn init() {
     unsafe {
         for w in BITMAP.iter_mut() {
             *w = 0;
+        }
+        for r in REF.iter_mut() {
+            *r = 0;
         }
         USED = 0;
     }
@@ -71,6 +78,7 @@ pub fn alloc() -> Option<u64> {
                 let i = w * 64 + b;
                 if !is_busy(i) {
                     set_bit(i, true);
+                    unsafe { REF[i] = 1; }
                     USED += 1;
                     let pa = po().0 + (i as u64) * PAGE_SIZE;
                     zero_page(pa);
@@ -95,6 +103,7 @@ pub fn alloc_pages(n: usize) -> Option<u64> {
                     let start = i + 1 - n;
                     for k in start..=i {
                         set_bit(k, true);
+                        unsafe { REF[k] = 1; }
                         zero_page(po().0 + (k as u64) * PAGE_SIZE);
                     }
                     USED += n;
@@ -106,16 +115,59 @@ pub fn alloc_pages(n: usize) -> Option<u64> {
     None
 }
 
+/// 释放一页：引用计数减 1，只有减到 0 才真正还回池子。
+/// 共享页（COW / 代码页）在别的地址空间还活着时，free 只是放手。
 pub fn free(pa: u64) {
     if pa < po().0 || pa >= po().1 || (pa - po().0) % PAGE_SIZE != 0 {
         return;
     }
     let i = ((pa - po().0) / PAGE_SIZE) as usize;
     unsafe {
-        if is_busy(i) {
+        if !is_busy(i) {
+            return;
+        }
+        if REF[i] > 1 {
+            REF[i] -= 1;
+        } else {
+            REF[i] = 0;
             set_bit(i, false);
             USED = USED.saturating_sub(1);
         }
+    }
+}
+
+/// 多一个地址空间开始引用这页（共享代码页 / COW 页）
+pub fn retain(pa: u64) {
+    if pa < po().0 || pa >= po().1 || (pa - po().0) % PAGE_SIZE != 0 {
+        return;
+    }
+    let i = ((pa - po().0) / PAGE_SIZE) as usize;
+    unsafe {
+        if is_busy(i) && REF[i] != 0 && REF[i] != 255 {
+            REF[i] += 1;
+        }
+    }
+}
+
+/// 这页现在被几个地址空间引用（调试/断言用）
+pub fn refcount(pa: u64) -> u8 {
+    if pa < po().0 || pa >= po().1 || (pa - po().0) % PAGE_SIZE != 0 {
+        return 0;
+    }
+    let i = ((pa - po().0) / PAGE_SIZE) as usize;
+    unsafe { REF[i] }
+}
+
+/// 被共享（引用计数 > 1）的页数 —— 用来验证 COW 真的在共享而不是急着拷贝
+pub fn shared_pages() -> usize {
+    unsafe {
+        let mut n = 0;
+        for i in 0..NPAGES {
+            if is_busy(i) && REF[i] > 1 {
+                n += 1;
+            }
+        }
+        n
     }
 }
 

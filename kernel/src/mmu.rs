@@ -38,6 +38,64 @@ const AP_ALL_RW: u64 = 0b01;
 /// 是"EL1 只读 + EL0 完全不可访问"，不是"EL0 只读"。这里要的是 0b11。
 const AP_RO_ALL: u64 = 0b11;
 
+const PA_MASK: u64 = 0x0000_FFFF_FFFF_F000;
+const ATTR_MASK: u64 = 0xFFFF_0000_0000_0FFF;
+/// 软件位 bit55：这页是"共享的写时复制页"（AP=只读，谁写谁拆）。
+/// AArch64 把 4 KiB 页描述符的 bit 55:52 留给实现/软件用，硬件会忽略。
+const COW_BIT: u64 = 1 << 55;
+const HI_ATTR: u64 = 0xFFFF_0000_0000_0000;
+
+/// 改一个页描述符的 AP 位 / COW 标记，**必须完整保留物理页号（bit47:12）**。
+/// 之前写成 `d & ATTR_MASK` 把 PA 抹成 0 —— 页表仍然"有效"，EL0 写去打
+/// 0x0 的设备窗口，父子的值互相看不见，表象就是"COW 不隔离"。
+#[inline]
+fn repack_pte(d: u64, ap: u64, cow: bool) -> u64 {
+    let lo = ((d & 0xFFF) & !(0b11 << 6)) | (ap << 6);
+    (d & PA_MASK) | lo | (d & HI_ATTR) | if cow { COW_BIT } else { 0 }
+}
+
+pub const VMA_R: u8 = 1;
+pub const VMA_W: u8 = 2;
+pub const VMA_X: u8 = 4;
+
+/// 一段虚拟地址区间。permission 由 flags 决定；grow 描述按需增长方向：
+///   0 = 固定；+1 = 向上长（数据段，end 向 limit 推进）；
+///   -1 = 向下长（栈，start 向 limit 压）。
+#[derive(Clone, Copy)]
+pub struct Vma {
+    pub start: u64,
+    pub end: u64,
+    /// 可增长到的极限：向上长是上限，向下长是下限，固定则等于 end
+    pub limit: u64,
+    pub flags: u8,
+    pub grow: i8,
+}
+
+impl Vma {
+    pub const EMPTY: Vma = Vma { start: 0, end: 0, limit: 0, flags: 0, grow: 0 };
+
+    /// va 是否落在这段的可访问范围（对向下长的栈，含 VMA 下限到当前已映射上界）
+    pub fn covers(&self, va: u64) -> bool {
+        if self.grow < 0 {
+            va >= self.limit && va < self.end
+        } else if self.grow > 0 {
+            va >= self.start && va < self.limit
+        } else {
+            va >= self.start && va < self.end
+        }
+    }
+
+    pub fn writable(&self) -> bool {
+        self.flags & VMA_W != 0
+    }
+
+    pub fn executable(&self) -> bool {
+        self.flags & VMA_X != 0
+    }
+}
+
+pub const VMA_MAX: usize = 6;
+
 /// 用户段布局（虚拟地址 = 物理地址，恒等映射）
 /// 任务 A 占第一个 2 MiB 块，任务 B 占第二个 —— 目前共用一张 TTBR0 页表，
 /// 靠不同虚拟区间分开，真正的地址空间隔离留到"每任务一张页表"。
@@ -190,28 +248,7 @@ pub fn enabled() -> bool {
 /// 用户指针合法性检查：只允许落在用户代码页或用户栈页内，
 /// 且整段不跨页越界。目的是让 syscall 的 buf/len 参数不能反手打穿内核。
 pub fn user_ptr_ok(ptr: u64, len: u64) -> bool {
-    if len == 0 {
-        return true;
-    }
-    let pages = [
-        (user_va::CODE, user_va::CODE + user_va::CODE_SIZE),
-        (user_va::DATA, user_va::DATA_MAX),
-        (user_va::STACK_VMA_LOW, user_va::STACK_TOP),
-        (slot_b::CODE, slot_b::CODE + 0x1000),
-        (slot_b::STACK_BASE, slot_b::STACK_TOP),
-    ];
-    for (lo, hi) in pages {
-        if ptr >= lo && ptr < hi {
-            // 允许恰好到页尾
-            if ptr.saturating_add(len) > hi {
-                return false;
-            }
-            // 落在 VMA 还不够：P4-2 的 VMA 是"承诺"，页可能还没被缺页补上。
-            // 没映射就让内核去解引用，会变成内核态 Data Abort（EC=0x21）直接崩。
-            return crate::sched::range_mapped(ptr, len);
-        }
-    }
-    false
+    crate::sched::user_ptr_ok(ptr, len)
 }
 
 /// 某个 VA 在当前地址空间里是否真的映射了（查 L3 页描述符）
@@ -253,6 +290,9 @@ pub struct Space {
     pub data_end: u64,
     /// 栈 VMA 已映射到的下界（向下增长后由 fault() 下压）
     pub stack_low: u64,
+    /// 这个地址空间的 VMA 表（代码 / 数据 / 栈；exec 之后重装）
+    pub vmas: [Vma; VMA_MAX],
+    pub nvma: usize,
 }
 
 impl Space {
@@ -265,6 +305,8 @@ impl Space {
         stack: 0,
         data_end: 0,
         stack_low: 0,
+        vmas: [Vma::EMPTY; VMA_MAX],
+        nvma: 0,
     };
 
     pub fn valid(&self) -> bool {
@@ -311,6 +353,29 @@ pub fn new_space() -> Option<Space> {
     let st = ((user_va::STACK_BASE - user_va::CODE) >> 12) as usize; // 0xEF
     nl3[st] = desc(stack, 0b11, ATTR_NORMAL, AP_ALL_RW, 1, 1); // 栈：可写不可执行
 
+    let mut vmas = [Vma::EMPTY; VMA_MAX];
+    vmas[0] = Vma {
+        start: user_va::CODE,
+        end: user_va::CODE + user_va::CODE_SIZE,
+        limit: user_va::CODE + user_va::CODE_SIZE,
+        flags: VMA_R | VMA_X,
+        grow: 0,
+    };
+    vmas[1] = Vma {
+        start: user_va::DATA,
+        end: user_va::DATA + user_va::DATA_SIZE,
+        limit: user_va::DATA_MAX,
+        flags: VMA_R | VMA_W,
+        grow: 1,
+    };
+    vmas[2] = Vma {
+        start: user_va::STACK_BASE,
+        end: user_va::STACK_TOP,
+        limit: user_va::STACK_VMA_LOW,
+        flags: VMA_R | VMA_W,
+        grow: -1,
+    };
+
     Some(Space {
         l1,
         l2,
@@ -320,47 +385,61 @@ pub fn new_space() -> Option<Space> {
         stack,
         data_end: user_va::DATA + user_va::DATA_SIZE,
         stack_low: user_va::STACK_BASE,
+        vmas,
+        nvma: 3,
     })
 }
 
-/// 深拷贝一个地址空间（fork 的第一版：不做 COW，直接把每个已映射页复制一份）。
-/// 页表属性原样保留，只换物理页号；数据/栈按需长出来的页也会被一并复制。
+/// fork：**共享页 + 写时复制**。不再整页 memcpy，而是把父的每个用户页
+/// 引用计数 +1，父子两边的 L3 都指向同一物理页；可写页在两边都降级成
+/// 只读并打上 COW 标记，谁先写谁在 fault 里复制一页。
+/// 只有三张页表是新分配的；用户页一页都不复制 —— fork 立刻变便宜。
 pub fn clone_space(sp: &Space) -> Option<Space> {
     if !sp.valid() {
         return None;
     }
-    let n = new_space()?;
+    let mut n = new_space()?;
     unsafe {
-        core::ptr::copy_nonoverlapping(sp.code as *const u8, n.code as *mut u8, 0x1000);
-        core::ptr::copy_nonoverlapping(sp.data as *const u8, n.data as *mut u8, 0x1000);
-        core::ptr::copy_nonoverlapping(sp.stack as *const u8, n.stack as *mut u8, 0x1000);
+        // new_space 预分配的 code/data/stack 三页在共享方案里用不上，先还回去
+        crate::frame::free(n.code);
+        crate::frame::free(n.data);
+        crate::frame::free(n.stack);
+
         let src = pt_at(sp.l3);
         let dst = pt_at(n.l3);
         for i in 0..512usize {
             let d = src[i];
             if d & 0b11 != 0b11 {
+                dst[i] = 0;
                 continue;
             }
-            let pa = d & 0x0000_FFFF_FFFF_F000;
-            // code/data/stack 三个固定页已经拷过，跳过（否则会把新页覆盖丢失）
-            if pa == sp.code || pa == sp.data || pa == sp.stack {
-                continue;
+            let pa = d & PA_MASK;
+            crate::frame::retain(pa);
+            let ap = (d >> 6) & 0b11;
+            if ap == AP_ALL_RW {
+                // 可写页 → 两边都只读 + COW（PA 必须原样保留）
+                let cow = repack_pte(d, AP_RO_ALL, true);
+                dst[i] = cow;
+                src[i] = cow;
+            } else {
+                // 只读页（代码）直接共享
+                dst[i] = d;
             }
-            let np = match crate::frame::alloc() {
-                Some(x) => x,
-                None => return None,
-            };
-            core::ptr::copy_nonoverlapping(pa as *const u8, np as *mut u8, 0x1000);
-            // 高位是属性（AF/AP/UXN…），低位是有效位与页属性；只换中间的物理页号
-            dst[i] = (d & 0xFFFF_0000_0000_0FFF) | np;
         }
         asm!("dsb sy");
+        asm!("tlbi vmalle1is");
+        asm!("dsb sy");
+        asm!("isb");
     }
-    Some(Space {
-        data_end: sp.data_end,
-        stack_low: sp.stack_low,
-        ..n
-    })
+    n.vmas = sp.vmas;
+    n.nvma = sp.nvma;
+    n.data_end = sp.data_end;
+    n.stack_low = sp.stack_low;
+    // 共享之后固定页字段没有单页含义了，指向父的页只为调试可读
+    n.code = sp.code;
+    n.data = sp.data;
+    n.stack = sp.stack;
+    Some(n)
 }
 
 /// 释放一个地址空间的所有页：先扫 L3 释放全部用户页（含按需增长的），
@@ -386,41 +465,181 @@ pub fn drop_space(sp: &Space) {
     }
 }
 
-/// 用户态缺页（P4-2）：FAR 落在数据 VMA 或栈 VMA 且该页尚未映射时，
-/// 现场补一页零页并写进 L3，返回 true 表示"已修好，重新执行那条指令"。
-/// 超出 VMA（真越界）返回 false，交给原来的故障处理把任务杀掉。
-pub fn fault(sp: &Space, far: u64) -> bool {
-    if !sp.valid() {
-        return false;
-    }
-    let base = user_va::CODE;
-    // L3 只覆盖 [base, base+2MiB)
-    if far < base || far >= base + 0x20_0000 {
-        return false;
-    }
-    let idx = ((far - base) >> 12) as usize;
-    if pt_at(sp.l3)[idx] != 0 {
-        return false; // 已映射：不是缺页，是权限/对齐问题，别掩盖
-    }
-    let va = base + ((idx as u64) << 12);
-    let in_data = va >= user_va::DATA && va < user_va::DATA_MAX;
-    let in_stack = va >= user_va::STACK_VMA_LOW && va < user_va::STACK_TOP;
-    if !in_data && !in_stack {
-        return false;
-    }
-    let pa = match crate::frame::alloc() {
-        Some(p) => p,
-        None => return false,
-    };
+fn tlb_flush() {
     unsafe {
-        core::ptr::write_bytes(pa as *mut u8, 0, 0x1000);
-        pt_at(sp.l3)[idx] = desc(pa, 0b11, ATTR_NORMAL, AP_ALL_RW, 1, 1);
         asm!("dsb sy");
         asm!("tlbi vmalle1is");
         asm!("dsb sy");
         asm!("isb");
     }
+}
+
+/// 在 VMA 内补一张匿名零页，推进 VMA 的实际边界
+unsafe fn map_anon(sp: &mut Space, vi: usize, idx: usize, va: u64) -> bool {
+    let pa = match crate::frame::alloc() {
+        Some(p) => p,
+        None => return false,
+    };
+    pt_at(sp.l3)[idx] = desc(pa, 0b11, ATTR_NORMAL, AP_ALL_RW, 1, 1);
+    let v = &mut sp.vmas[vi];
+    if v.grow > 0 {
+        if va + 0x1000 > v.end {
+            v.end = va + 0x1000;
+        }
+        sp.data_end = v.end;
+    } else if v.grow < 0 {
+        if va < v.start {
+            v.start = va;
+        }
+        sp.stack_low = v.start;
+    }
+    tlb_flush();
     true
+}
+
+/// 拆一页 COW：引用计数为 1 时原地把只读改回可写，否则复制一页。
+unsafe fn break_cow(sp: &mut Space, idx: usize, d: u64) -> bool {
+    let old = d & PA_MASK;
+    if crate::frame::refcount(old) <= 1 {
+        pt_at(sp.l3)[idx] = repack_pte(d, AP_ALL_RW, false);
+        tlb_flush();
+        return true;
+    }
+    let np = match crate::frame::alloc() {
+        Some(p) => p,
+        None => return false,
+    };
+    unsafe {
+        core::ptr::copy_nonoverlapping(old as *const u8, np as *mut u8, 0x1000);
+    }
+    pt_at(sp.l3)[idx] = desc(np, 0b11, ATTR_NORMAL, AP_ALL_RW, 1, 1);
+    crate::frame::free(old); // 放手父/子共享的那一份
+    tlb_flush();
+    true
+}
+
+/// 用户态缺页 / 写时复制。返回 true = 已修好，重新执行出错那条指令。
+///
+/// 三种情况：
+///   1. 页在 VMA 里但还没映射 → 补一张零页（数据/栈按需增长）
+///   2. 页已映射、带 COW 标记、VMA 可写 → 拆 COW（复制或原地解锁）
+///   3. 其它（guard 页、VMA 外、只读页被写）→ false，交给故障处理杀任务
+pub fn fault(sp: &mut Space, far: u64) -> bool {
+    if !sp.valid() {
+        return false;
+    }
+    let va = far & !0xFFF;
+    if va < user_va::CODE || va >= user_va::CODE + 0x20_0000 {
+        return false;
+    }
+    let idx = ((va - user_va::CODE) >> 12) as usize;
+    let mut vi = None;
+    for i in 0..sp.nvma {
+        if sp.vmas[i].covers(va) {
+            vi = Some(i);
+            break;
+        }
+    }
+    let vi = match vi {
+        Some(i) => i,
+        None => return false,
+    };
+    let v = sp.vmas[vi];
+    let d = pt_at(sp.l3)[idx];
+    if d & 0b11 == 0b11 {
+        if d & COW_BIT != 0 && v.writable() {
+            unsafe { return break_cow(sp, idx, d); }
+        }
+        return false;
+    }
+    if !v.writable() && !v.executable() {
+        return false;
+    }
+    if v.executable() && !v.writable() {
+        return false; // 代码页固定映射，不存在"缺页增长"
+    }
+    unsafe { map_anon(sp, vi, idx, va) }
+}
+
+/// 只读访问检查：落在 VMA 内且每页都真的映射了
+pub fn va_ok_read(sp: &Space, ptr: u64, len: u64) -> bool {
+    if len == 0 {
+        return true;
+    }
+    if !sp.valid() {
+        return false;
+    }
+    let last = ptr.saturating_add(len - 1);
+    let mut va = ptr & !0xFFF;
+    loop {
+        if !vma_covers_any(sp, va) || !mapped(sp, va) {
+            return false;
+        }
+        if va >= (last & !0xFFF) {
+            return true;
+        }
+        va = va.saturating_add(0x1000);
+    }
+}
+
+fn vma_covers_any(sp: &Space, va: u64) -> bool {
+    for i in 0..sp.nvma {
+        if sp.vmas[i].covers(va) {
+            return true;
+        }
+    }
+    false
+}
+
+/// 写访问检查 + 自动拆 COW：内核要把数据写进用户缓冲区之前必须调它。
+/// 不做这一步，fork 出来的子进程缓冲区还是只读共享页，内核一写就
+/// 变成 EL1 Data Abort（EC=0x25）整个停机。
+pub fn ensure_writable(sp: &mut Space, ptr: u64, len: u64) -> bool {
+    if len == 0 {
+        return true;
+    }
+    if !sp.valid() {
+        return false;
+    }
+    let last = ptr.saturating_add(len - 1);
+    let mut va = ptr & !0xFFF;
+    loop {
+        let mut vi = None;
+        for i in 0..sp.nvma {
+            if sp.vmas[i].covers(va) {
+                vi = Some(i);
+                break;
+            }
+        }
+        let vi = match vi {
+            Some(i) => i,
+            None => return false,
+        };
+        if !sp.vmas[vi].writable() {
+            return false;
+        }
+        if va < user_va::CODE || va >= user_va::CODE + 0x20_0000 {
+            return false;
+        }
+        let idx = ((va - user_va::CODE) >> 12) as usize;
+        let d = pt_at(sp.l3)[idx];
+        if d & 0b11 != 0b11 {
+            // 还没补页：直接补一张可写零页
+            if unsafe { !map_anon(sp, vi, idx, va) } {
+                return false;
+            }
+        } else if d & COW_BIT != 0 {
+            if unsafe { !break_cow(sp, idx, d) } {
+                return false;
+            }
+        } else if (d >> 6) & 0b11 != AP_ALL_RW {
+            return false; // 只读页（代码）不能当写缓冲
+        }
+        if va >= (last & !0xFFF) {
+            return true;
+        }
+        va = va.saturating_add(0x1000);
+    }
 }
 
 /// 把扁平用户程序装进该空间的代码页
@@ -450,7 +669,7 @@ pub fn load_image(sp: &Space, bytes: &[u8]) -> Result<(), &'static str> {
 /// P4-2 起：代码段仍限 1 页（W^X 的 X，避免和 guard 抢位置），
 /// 数据段可以是 VMA 内任意多页（按页分配、bss 清零），栈 1 页起步、
 /// 之后缺页向下长 —— 这两块由 `fault()` 现场补页。
-pub fn load_elf(sp: &Space, bytes: &[u8]) -> Result<u64, &'static str> {
+pub fn load_elf(sp: &mut Space, bytes: &[u8]) -> Result<u64, &'static str> {
     if !sp.valid() {
         return Err("地址空间无效");
     }
@@ -543,12 +762,13 @@ pub fn load_elf(sp: &Space, bytes: &[u8]) -> Result<u64, &'static str> {
                 }
             }
         }
-        unsafe {
-            asm!("dsb sy");
-            asm!("tlbi vmalle1is");
-            asm!("dsb sy");
-            asm!("isb");
+        /* 数据段铺开后，VMA 的实际上界要跟着推进（fork/COW 都按 VMA 判断） */
+        let seg_end = sg.vaddr + sg.memsz;
+        if seg_end > sp.vmas[1].end {
+            sp.vmas[1].end = seg_end;
         }
+        sp.data_end = sp.vmas[1].end;
+        tlb_flush();
     }
 
     if !have_code {

@@ -587,6 +587,51 @@ pa    = d & 0x0000_FFFF_FFFF_F000;
 new   = (d & 0xFFFF_0000_0000_0FFF) | np;
 ```
 
+## 13.7 COW：共享页 + 引用计数（P4-3）
+
+fork 不再整页 memcpy。`mmu::clone_space` 只新分配三张页表：
+
+```
+父的每个有效 L3 项:
+  只读页（代码）   → 子表项直接指向同一 PA，frame::retain(pa)
+  可写页（数据/栈）→ 两边 PTE 都改成 AP=只读 + bit55(COW)，frame::retain(pa)
+```
+
+物理页分配器从"位图"升级成"位图 + 每页引用计数"（`REF: [u8; 32768]`）：
+`free()` 只在计数减到 0 时才真正清位图。`[MM] 页帧池` 的断言因此仍然稳定，
+fork 之后 `frame::shared_pages()` 立刻能看到被共享的页。
+
+EL0 写只读页 → Data Abort（EC=0x24, permission fault）→ `mmu::fault`：
+
+1. 引用计数 == 1：这页已经独享，原地把 PTE 改回可写、清 COW（不复制）
+2. 引用计数 > 1：分配新页、复制 4 KiB、PTE 指向新页、`free(old)` 放掉共享的那一份
+
+**坑（这次 FAR 没报错，反而更隐蔽）**：改 PTE 属性时不能写 `d & ATTR_MASK`。
+ATTR_MASK 只保留 bit63:48 与 bit11:0，**把物理页号 bit47:12 抹成 0**；页表仍然
+"有效"，于是 EL0 写落到 0x0 的设备窗口，父子读回的值互相看不见，表象像
+"COW 没生效"。正确做法是 `repack_pte()`：`(d & PA_MASK) | 低位属性 | 高位属性 | COW`。
+
+## 13.8 优先级调度与时间片
+
+`Task.prio`（1 最高，16 默认）+ `Task.slice`（4 tick，timer 2 ms）：
+
+- 每个 tick 减 1；同任务、片未用完且没有更高优先级的 Ready → 本轮不切（省一次 TTBR0 切换）
+- 片用完或出现更小 prio 的 Ready → 立刻抢占
+- 老化：Ready 但连续 10 个 tick 没被选中的任务 prio 提一档，避免低优先饿死
+- `Blocked` 不参与；`wake_due` 每个 tick 扫一遍到期任务
+- `Zombie` 不参与，等父 `wait` 回收
+
+调度器同时维护计数器：总切换、抢占、tick、fork/exec/exit/wait/僵尸数，`sched` 命令一次打印。
+
+## 13.9 异常同步
+
+单核系统的"同步"不是加锁，而是明确三件事：
+
+1. **关键区关中断**：`exceptions::irq_save()` / `irq_restore(flags)`（读 DAIF，`msr daifset,#2`）。页表改写与任务表变更期间不允许 tick 插进来。
+2. **异常计数**：SVC / IRQ / 补页成功 / 故障杀任务 / 内核崩溃各一个计数器，`sched` 命令直接看。排查先看计数，再翻串口。
+3. **区分可修与不可修**：缺页与 COW 属于"可修"，处理完重执行指令；VMA 外、guard 页、只读页被写属于"不可修"，只杀当前任务，内核继续。
+4. **SVC 里 IRQ 是关的**：所以"没有 Ready 但有人睡到未来"时不能直接回内核，`advance()` 会原地 spin 到最早的 deadline 再唤醒 —— 否则 `exit` 之后睡着的子进程永远不会跑。
+
 ## 14. 浮点与 NEON 上下文
 
 ### 14.1 只存 x0–x30 是不够的

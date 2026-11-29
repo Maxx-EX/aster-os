@@ -189,8 +189,8 @@ pub fn run_elf(bytes: &[u8]) -> Result<u64, &'static str> {
         return Err("文件是空的");
     }
     sched::reset();
-    let sp = mmu::new_space().ok_or("页帧分配器耗尽（池 128 MiB）")?;
-    let entry = mmu::load_elf(&sp, bytes)?;
+    let mut sp = mmu::new_space().ok_or("页帧分配器耗尽（池 128 MiB）")?;
+    let entry = mmu::load_elf(&mut sp, bytes)?;
     if sched::spawn(sp).is_none() {
         return Err("任务表已满");
     }
@@ -219,6 +219,109 @@ pub fn run_fork() -> Result<u64, &'static str> {
         return Err("任务表已满");
     }
     crate::println!("[FORK] 父进程先跑，fork 后父子各在自己的栈上写值");
+    timer::arm();
+    mmu::activate(&sa);
+    let code = go_user(mmu::user_va::CODE);
+    Ok(code)
+}
+
+/// execve：把当前任务的地址空间整体换成按名字读到的程序。
+/// 不创建新任务、不换 pid —— 就是"这个进程自己变成了另一个程序"。
+/// 内嵌用户程序按名字查表（盘没带/读不到时的后备）
+fn embed_lookup(name: &str) -> Option<&'static [u8]> {
+    let pair: (&'static [u8], usize) = match name {
+        "hello" => (USER_HELLO, USER_HELLO_SIZE),
+        "fork" => (USER_FORK, USER_FORK_SIZE),
+        "cow" => (USER_COW, USER_COW_SIZE),
+        "slp" => (USER_SLP, USER_SLP_SIZE),
+        "execd" => (USER_EXECD, USER_EXECD_SIZE),
+        "waitz" => (USER_WAITZ, USER_WAITZ_SIZE),
+        "fault" => (USER_FAULT, USER_FAULT_SIZE),
+        "busy" => (USER_BUSY, USER_BUSY_SIZE),
+        "fp" => (USER_FP, USER_FP_SIZE),
+        "wx" => (USER_WX, USER_WX_SIZE),
+        _ => return None,
+    };
+    if pair.1 == 0 {
+        None
+    } else {
+        Some(pair.0)
+    }
+}
+
+pub fn exec_current(frame: *mut u64, name: &str) -> Result<(), &'static str> {
+    if name.is_empty() {
+        return Err("路径为空");
+    }
+    let buf = unsafe { &mut *PBUF.0.get() };
+    let n = match crate::afs::read_file(name, buf) {
+        Ok(n) if n > 0 => n,
+        _ => {
+            let emb = embed_lookup(name).ok_or("文件不存在，内嵌表里也没有")?;
+            buf[..emb.len()].copy_from_slice(emb);
+            emb.len()
+        }
+    };
+    let bytes = &buf[..n];
+    let is_elf = bytes.len() >= 4
+        && u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]) == 0x464C_457F;
+    let mut sp = mmu::new_space().ok_or("页帧分配器耗尽")?;
+    let entry = if is_elf {
+        mmu::load_elf(&mut sp, bytes)?
+    } else {
+        mmu::load_image(&sp, bytes)?;
+        mmu::user_va::CODE
+    };
+    let old = crate::sched::swap_space_for_exec(sp).ok_or("任务表异常")?;
+    crate::mmu::drop_space(&old);
+    crate::mmu::activate(&sp);
+    crate::sched::reset_ctx_for_exec(frame, entry);
+    crate::println!(
+        "[EXEC] 任务 {} → {}（{} 字节，entry {:#x}）",
+        crate::sched::current_id(),
+        name,
+        n,
+        entry
+    );
+    Ok(())
+}
+
+/// COW 验证：fork 后父子共享栈页，父写触发复制，子的视图保持 fork 时的旧值
+pub fn run_cow() -> Result<u64, &'static str> {
+    sched::reset();
+    let sa = { let (b, n) = pick("cow", USER_COW, USER_COW_SIZE); make_space(b, n)? };
+    if sched::spawn(sa).is_none() {
+        return Err("任务表已满");
+    }
+    crate::println!("[COW] fork 共享页；父写栈 → 只复制一页，子仍见旧值");
+    timer::arm();
+    mmu::activate(&sa);
+    let code = go_user(mmu::user_va::CODE);
+    Ok(code)
+}
+
+/// exec 验证：当前任务从 execd 换成 hello
+pub fn run_exec() -> Result<u64, &'static str> {
+    sched::reset();
+    let sa = { let (b, n) = pick("execd", USER_EXECD, USER_EXECD_SIZE); make_space(b, n)? };
+    if sched::spawn(sa).is_none() {
+        return Err("任务表已满");
+    }
+    crate::println!("[EXEC] execd 先打印一行，然后 execve(\"hello\") 原地换程序");
+    timer::arm();
+    mmu::activate(&sa);
+    let code = go_user(mmu::user_va::CODE);
+    Ok(code)
+}
+
+/// wait 验证：子睡 5 ms 后 exit(7)，父 wait 拿到 7
+pub fn run_wait() -> Result<u64, &'static str> {
+    sched::reset();
+    let sa = { let (b, n) = pick("waitz", USER_WAITZ, USER_WAITZ_SIZE); make_space(b, n)? };
+    if sched::spawn(sa).is_none() {
+        return Err("任务表已满");
+    }
+    crate::println!("[WAIT] 子进程 sleep 5ms 后 exit(7)，父进程 wait 等僵尸");
     timer::arm();
     mmu::activate(&sa);
     let code = go_user(mmu::user_va::CODE);

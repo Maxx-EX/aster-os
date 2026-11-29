@@ -18,6 +18,58 @@
 use crate::{gic, mmu, println, sched, timer};
 use core::arch::{asm, global_asm};
 
+// ---------------- 异常计数与中断屏蔽 ----------------
+//
+// 单核体系里"异常同步"主要做三件事：
+//   1. 关键区关中断（页表改写、任务表变更不能被 tick 打断）
+//   2. 统计各类异常的发生次数，出问题先看计数而不是翻全量串口
+//   3. 区分"能修好的缺页/COW"与"真故障"，后者只杀任务不杀内核
+static mut EXC_SVC: u32 = 0;
+static mut EXC_IRQ: u32 = 0;
+static mut EXC_FAULT_FIX: u32 = 0;
+static mut EXC_FAULT_KILL: u32 = 0;
+static mut EXC_CRASH: u32 = 0;
+static mut IN_HANDLER: u32 = 0;
+
+pub fn count_svc() {
+    unsafe { EXC_SVC = EXC_SVC.saturating_add(1) };
+}
+pub fn count_irq() {
+    unsafe { EXC_IRQ = EXC_IRQ.saturating_add(1) };
+}
+pub fn count_fault_fix() {
+    unsafe { EXC_FAULT_FIX = EXC_FAULT_FIX.saturating_add(1) };
+}
+pub fn count_fault_kill() {
+    unsafe { EXC_FAULT_KILL = EXC_FAULT_KILL.saturating_add(1) };
+}
+pub fn count_crash() {
+    unsafe { EXC_CRASH = EXC_CRASH.saturating_add(1) };
+}
+
+/// (SVC, IRQ, 补页成功, 故障杀任务, 内核崩溃)
+pub fn exc_stats() -> (u32, u32, u32, u32, u32) {
+    unsafe { (EXC_SVC, EXC_IRQ, EXC_FAULT_FIX, EXC_FAULT_KILL, EXC_CRASH) }
+}
+
+/// 保存并关闭 IRQ，返回旧的 DAIF（IRQ 位在 bit 7；I=bit7 是 IRQ mask）
+#[inline]
+pub fn irq_save() -> u64 {
+    let flags: u64;
+    unsafe {
+        asm!("mrs {}, daif", out(reg) flags, options(nomem, nostack));
+        asm!("msr daifset, #2", options(nomem, nostack));
+    }
+    flags
+}
+
+#[inline]
+pub fn irq_restore(flags: u64) {
+    unsafe {
+        asm!("msr daif, {}", in(reg) flags, options(nomem, nostack));
+    }
+}
+
 /// 进入 EL0 前的内核上下文（全部任务结束后用来 ret 回 shell）
 ///   [0] 内核 SP | [1..12] x19..x30 | [13] 最后的退出码
 #[no_mangle]
@@ -253,6 +305,7 @@ pub fn init() {
 
 #[no_mangle]
 pub extern "C" fn exception_report(esr: u64, elr: u64, far: u64) -> ! {
+    count_crash();
     println!();
     println!("!!! ASTER 内核异常 !!!");
     println!("  ESR_EL1 = {:#018x}", esr);
@@ -277,6 +330,7 @@ pub extern "C" fn exception_report(esr: u64, elr: u64, far: u64) -> ! {
 /// 定时器中断：清掉本次、装下一次，然后让调度器在帧上换人
 #[no_mangle]
 pub extern "C" fn irq_handler(frame: *mut u64) {
+    count_irq();
     let id = gic::ack();
     if id == 1023 {
         return; // spurious，不写 EOIR
@@ -292,6 +346,7 @@ pub extern "C" fn irq_handler(frame: *mut u64) {
 /// 返回 0 = 继续（帧可能已被换成另一个任务）；1 = 没有任务了，回内核
 #[no_mangle]
 pub extern "C" fn svc_handler(esr: u64, frame: *mut u64) -> u64 {
+    count_svc();
     let ec = (esr >> 26) & 0x3F;
 
     // P4-2：EL0 数据/指令缺页先试"按需补页"。合法增长（数据 VMA / 栈 VMA）
@@ -316,7 +371,7 @@ pub extern "C" fn svc_handler(esr: u64, frame: *mut u64) -> u64 {
         println!("  ESR     = {:#018x}", esr);
         println!("  → 任务 {} 被终止", sched::current_id());
         set_return_code(1);
-        return kill_current(frame);
+        return kill_current(frame, 1);
     }
 
     unsafe {
@@ -330,13 +385,44 @@ pub extern "C" fn svc_handler(esr: u64, frame: *mut u64) -> u64 {
             // fork：深拷贝地址空间，父返回子 pid，子返回 0
             220 => match crate::sched::fork_current(frame) {
                 Some(pid) => {
-                    println!("[SVC] fork → 子任务 {}", pid);
+                    println!("[SVC] fork → 子任务 {}（共享页 + COW，没拷一页）", pid);
                     pid as i64
                 }
                 None => {
                     println!("[SVC] fork → 失败（页帧不足或任务表满）");
                     -12
                 }
+            },
+            // execve(path)：按名字从盘上（或内嵌）重新装载当前任务
+            221 => {
+                let mut pb = [0u8; 64];
+                if !sched::user_ptr_ok(a0, 1) {
+                    println!("[SVC] execve(path={:#x}) → EFAULT", a0);
+                    -14
+                } else {
+                    match user_cstr(a0, &mut pb) {
+                        None => -14,
+                        Some(0) => -22,
+                        Some(len) => {
+                            let name = core::str::from_utf8(&pb[..len]).unwrap_or("");
+                            match crate::task::exec_current(frame, name) {
+                                Ok(()) => 0,
+                                Err(e) => {
+                                    println!("[SVC] execve(\"{}\") → {}", name, e);
+                                    -8
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            // wait(pid)：回收僵尸子进程，返回它的退出码
+            260 => match crate::sched::wait_child(frame, a0 as i64) {
+                crate::sched::Wait::Done(code) => {
+                    println!("[SVC] wait({}) → 子退出码 {}", a0 as i64, code);
+                    code
+                }
+                crate::sched::Wait::Blocked => 0,
             },
             // Aster 自定义（1000 起，避开 Linux 编号）：sleep(ms)
             1000 => {
@@ -350,7 +436,7 @@ pub extern "C" fn svc_handler(esr: u64, frame: *mut u64) -> u64 {
             }
             56 => {
                 let mut pb = [0u8; 64];
-                if !mmu::user_ptr_ok(a1, 1) {
+                if !sched::user_ptr_ok(a1, 1) {
                     println!("[SVC] openat(path={:#x}) → EFAULT", a1);
                     -14
                 } else {
@@ -385,7 +471,7 @@ pub extern "C" fn svc_handler(esr: u64, frame: *mut u64) -> u64 {
             }
             61 => {
                 // readdir（getdents64 的简版布局：每项 32 字节 ino/typ/namelen/name[24]）
-                if !mmu::user_ptr_ok(a1, a2) {
+                if !sched::user_ptr_writable(a1, a2) {
                     println!("[SVC] readdir(buf={:#x}) → EFAULT", a1);
                     -14
                 } else {
@@ -408,7 +494,7 @@ pub extern "C" fn svc_handler(esr: u64, frame: *mut u64) -> u64 {
             }
             80 => {
                 // fstat：64 字节，8 个 u64（size/ino/mode/typ/uid/gid/mtime/首块）
-                if !mmu::user_ptr_ok(a1, 64) {
+                if !sched::user_ptr_writable(a1, 64) {
                     println!("[SVC] fstat(wbuf={:#x}) → EFAULT", a1);
                     -14
                 } else {
@@ -449,7 +535,7 @@ pub extern "C" fn svc_handler(esr: u64, frame: *mut u64) -> u64 {
             63 => {
                 if a0 == 0 {
                     0
-                } else if !mmu::user_ptr_ok(a1, a2) {
+                } else if !sched::user_ptr_writable(a1, a2) {
                     println!("[SVC] read(fd={}, buf={:#x}) → EFAULT", a0, a1);
                     -14
                 } else {
@@ -462,7 +548,7 @@ pub extern "C" fn svc_handler(esr: u64, frame: *mut u64) -> u64 {
             64 => {
                 let fd = a0;
                 if fd >= 3 {
-                    if !mmu::user_ptr_ok(a1, a2) {
+                    if !sched::user_ptr_ok(a1, a2) {
                         -14
                     } else {
                         let s = core::slice::from_raw_parts(a1 as *const u8, a2 as usize);
@@ -471,7 +557,7 @@ pub extern "C" fn svc_handler(esr: u64, frame: *mut u64) -> u64 {
                 } else if fd != 1 && fd != 2 {
                     println!("[SVC] write(fd={}) → EBADF", fd);
                     -9
-                } else if !mmu::user_ptr_ok(a1, a2) {
+                } else if !sched::user_ptr_ok(a1, a2) {
                     println!(
                         "[SVC] write(fd={}, buf={:#x}, len={}) → EFAULT（指针不可用：越界或尚未映射）",
                         fd, a1, a2
@@ -493,7 +579,7 @@ pub extern "C" fn svc_handler(esr: u64, frame: *mut u64) -> u64 {
             93 => {
                 println!("[SVC] exit({})  ← 任务 {}", a0 as i64, sched::current_id());
                 set_return_code(a0);
-                return kill_current(frame);
+                return kill_current(frame, a0 as i64);
             }
             124 => {
                 // sched_yield：主动让出，帧可能已经被换成别的任务
@@ -512,8 +598,8 @@ pub extern "C" fn svc_handler(esr: u64, frame: *mut u64) -> u64 {
 }
 
 /// 杀掉当前任务：还有别的任务就把帧换成下一个（返回 0），全没了返回 1
-fn kill_current(frame: *mut u64) -> u64 {
-    if sched::exit_current(frame) {
+fn kill_current(frame: *mut u64, code: i64) -> u64 {
+    if sched::exit_current(frame, code) {
         0
     } else {
         timer::disarm();
@@ -556,7 +642,7 @@ fn ec_name(ec: u64) -> &'static str {
 unsafe fn user_cstr(ptr: u64, out: &mut [u8; 64]) -> Option<usize> {
     let mut i = 0usize;
     while i < 64 {
-        if !mmu::user_ptr_ok(ptr + i as u64, 1) {
+        if !sched::user_ptr_ok(ptr + i as u64, 1) {
             return None;
         }
         let b = core::ptr::read_volatile((ptr + i as u64) as *const u8);

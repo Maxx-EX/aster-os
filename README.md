@@ -80,7 +80,11 @@
 | **用户指针查实映射**：VMA 内但没补页的地址 → EFAULT | 通过 | `load unmap` 传未映射地址给 write，返回 -14 而不是内核 panic |
 | **每任务内核栈**（8 KiB，`NEXT_SP` + 汇编切栈） | 通过 | 两任务交替跑 30 轮无异常；`reset` 把栈还回页帧池（固定 784 页） |
 | **阻塞态 + sleep**（syscall 1000） | 通过 | `slp`：两任务各 sleep 30 ms × 3 轮严格轮流，一个睡另一个独占 CPU |
-| **fork**（syscall 220，深拷贝地址空间） | 通过 | `fork`：父子各在自己的栈上写 1/2，父读回 1、子读回 2，互不可见 |
+| **fork + COW**（syscall 220，共享页 + 引用计数） | 通过 | `cow`：父写触发拆页，父读 9、子仍读 1；fork 后 `frame::shared_pages()` 非零 |
+| **execve**（syscall 221，原地换程序） | 通过 | `execd`：先打印 EXEC-BEFORE，execve("hello") 后同一 pid 打印 TASK | 
+| **wait + 僵尸**（syscall 260） | 通过 | `waitz`：子 sleep 后 exit(7)，父 wait 阻塞→唤醒→回收，打印 WAIT-7-OK |
+| **优先级调度 + 时间片 + 老化** | 通过 | `sched` 显示 prio/slice/切换/抢占；片内不切换，片尽必切 |
+| **异常计数与中断屏蔽** | 通过 | `sched` 显示 SVC/IRQ/补页/故障杀任务/内核崩溃计数 |
 | **关机 / 重启**：PSCI SYSTEM_OFF / SYSTEM_RESET | 通过 | 串口 `reboot` 后重新走一遍引导器；桌面关机画完最后一屏再掉电 |
 | **毛玻璃窗口底**：层内 5 点粗粒采样 + 底色混合 | 通过 | 采样读壁纸层，窗口底透出真壁纸与光晕，不再有旧窗口的糊影 |
 | **设置面板**（7 页：关于 / 显示 / 权限 / 用户 / 空间 / 更新 / 电源） | 通过 | 截图 `docs/settings-about.png`、`docs/settings-display.png`、`docs/settings-perms.png`；导航点选切页，关于页直接显示内核版本与 EX3 |

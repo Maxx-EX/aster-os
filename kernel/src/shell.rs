@@ -748,7 +748,13 @@ fn cmd_help() {
     println!("  run       切到 EL0 执行内嵌用户程序（演示系统调用）");
     println!("  runf      从 EL0 越权读内核内存（验证页表隔离）");
     println!("  runp      抢占验证（纯计算任务 vs 打印任务）");
-    println!("  sched     任务调度统计");
+    println!("  sched     调度器/异常统计一览（切换/抢占/补页/故障）");
+    println!("  tasks     任务表（状态/优先级/时间片/父/退出码）");
+    println!("  slp       阻塞与唤醒（两任务各 sleep 3 轮）");
+    println!("  fork      fork：共享页 + COW，父子栈互不可见");
+    println!("  cow       写时复制：父写拆一页，子保持 fork 时的旧值");
+    println!("  execd     execve：当前任务原地换成 hello");
+    println!("  waitz     wait：子 exit(7) → 父回收僵尸拿到 7");
     println!("  gfx       重绘图形界面（ramfb / VNC 远程可见）");
     println!("  net       网络状态（virtio-net / IP / DNS / 收发计数）");
     println!("  wifi     无线状态（后端 / SDHCI / SDIO），wifi scan 扫 AP");
@@ -841,6 +847,28 @@ fn cmd_mem() {
     println!("  0x0000_0000 - 0x3FFF_FFFF  Device / 外设");
     println!("  0x4000_0000 - 0x5FFF_FFFF  RAM（内核在 0x4020_0000）");
     println!("  0x4410_0000 - ...          AFP 刷写暂存区");
+    let (used, total, bytes) = crate::frame::stats();
+    println!(
+        "  页帧池：{}/{} 页（{} KiB），共享页 {}",
+        used,
+        total,
+        bytes / 1024,
+        crate::frame::shared_pages()
+    );
+    println!("  地址空间 {} 个（每任务一张 TTBR0）", crate::sched::space_count());
+}
+
+/// 调度器 / 异常合在一张表里：切换、抢占、补页、故障都能一眼看到
+fn cmd_sched() {
+    let st = crate::sched::stats();
+    let (svc, irq, fix, kill, crash) = crate::exceptions::exc_stats();
+    println!("  任务 {} 个 | 总切换 {} | 抢占 {} | tick {}", st.tasks, st.switches, st.preemptions, st.ticks);
+    println!(
+        "  fork {} | exec {} | exit {} | wait {} | 僵尸 {}",
+        st.forks, st.execs, st.exits, st.waits, st.zombies
+    );
+    println!("  SVC {} | IRQ {} | 补页成功 {} | 故障杀任务 {} | 内核崩溃 {}", svc, irq, fix, kill, crash);
+    crate::sched::dump_tasks();
 }
 
 fn cmd_hash() {
@@ -1349,7 +1377,20 @@ pub fn run() -> ! {
                 Ok(code) => println!("[TASK] 全部任务结束，最后退出码 = {}", code),
                 Err(e) => println!("[TASK] 无法运行: {}", e),
             },
-            "sched" => println!("  {}", crate::sched::stats()),
+            "sched" => cmd_sched(),
+            "cow" => match crate::task::run_cow() {
+                Ok(c) => println!("[COW] 任务结束，最后退出码 {}", c),
+                Err(e) => println!("[COW] {}", e),
+            },
+            "execd" => match crate::task::run_exec() {
+                Ok(c) => println!("[EXEC] 任务结束，最后退出码 {}", c),
+                Err(e) => println!("[EXEC] {}", e),
+            },
+            "waitz" => match crate::task::run_wait() {
+                Ok(c) => println!("[WAIT] 任务结束，最后退出码 {}", c),
+                Err(e) => println!("[WAIT] {}", e),
+            },
+            "tasks" => crate::sched::dump_tasks(),
             "gfx" => {
                 // 显式重绘才回一行提示；界面自动刷新时不能打印，
                 // 否则打印会再次把终端弄脏，形成无限重绘
