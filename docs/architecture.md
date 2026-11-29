@@ -668,6 +668,36 @@ Task {
 **坑 2**：代码页是 `R|X` 只读，全局计数器不能放 `.data`（它和 `.rodata` 挤在同一页），
 写到代码页是 permission fault —— 共享计数值放在主线程栈页。
 
+## 13.11 AsterLibc：在"一页代码"里做 C 库（P4-5）
+
+内核给用户态的预算很硬：代码 `0x44400000` 只有 **一页 4 KiB**（`R|X`），
+数据 `0x44402000` 到 `0x44422000`（128 KiB，缺页自动补零页）。
+所以 AsterLibc 的目标不是"功能全"，而是**塞得进去且不撒谎**。
+
+**链接布局**（`libc/aster_user.ld`）：
+
+```
+0x44400000  .text + .rodata      → 第一个 PT_LOAD（R|X）
+0x44402000  .data + .bss + 堆    → 第二个 PT_LOAD（R|W）
+__heap_start = ALIGN(16)          → malloc 的 bump 起点
+```
+
+必须 `-z max-page-size=0x1000`，否则 ld 按 64 KiB 对齐，第二段直接落到 VMA 外，
+`load_elf` 会报"段不在代码页或数据 VMA 内"。实测 text 3593 B、data 648 B，还剩 ~500 B。
+
+**malloc**：八档固定大小（16/32/64/128/256/512/1024/2048）+ 一条大块 first-fit 链。
+块头 16 字节 `{class, size}`，数据区因此 16 对齐；`free` 按块头回链，大块也回链
+（不合并、不切分）。arena 就是 `__heap_start` 的 bump 指针，超出 `DATA_MAX` 返回 0 ——
+中间缺页由内核 data VMA 补零，库这边不需要 `brk`。
+
+**printf**：`%d` 必须按 **int** 取变参。AArch64 传 `int` 只写 `w` 寄存器，
+按 `long` 读会拿到零扩展的 `0xFFFFFFD6`（demo 第一版就打印出 `4294967254`）。
+
+**pthread**：`clone(entry, arg, sp, tls)` 的 `sp` 从 `malloc(16 KiB)` 来，属于 **data VMA**
+而不是内核默认的栈 VMA —— 所以 `clone_thread` 的校验必须是"任意可写 VMA 内 + 16 对齐"，
+不能写死 `grow < 0`。TCB 指针同时当 TLS 写进 `TPIDR_EL0`，`pthread_self()` 一条 `mrs` 拿到。
+`join` 就是 `wait(tid)`；线程栈与 TCB 在 join 后由库自己 `free`。
+
 ## 14. 浮点与 NEON 上下文
 
 ### 14.1 只存 x0–x30 是不够的

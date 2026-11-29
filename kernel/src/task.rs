@@ -184,6 +184,14 @@ pub fn run_file() -> Result<u64, &'static str> {
 }
 
 /// 从内存里的 ELF 起一个任务（`elf <名字>` 用它，P4-1）
+/// AsterLibc 冒烟：内嵌的 libcdemo ELF（盘上没有也能跑）
+pub fn run_libcdemo() -> Result<u64, &'static str> {
+    if USER_LIBCDEMO_SIZE == 0 {
+        return Err("内核构建时没有内嵌 libcdemo（先 make build/user/libcdemo.elf）");
+    }
+    run_elf(USER_LIBCDEMO)
+}
+
 pub fn run_elf(bytes: &[u8]) -> Result<u64, &'static str> {
     if bytes.is_empty() {
         return Err("文件是空的");

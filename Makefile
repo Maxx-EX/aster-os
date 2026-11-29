@@ -140,6 +140,56 @@ $(WAITZ_BIN): $(B)/user/waitz.elf
 	$(CROSS)-objcopy -O binary $< $@
 	@echo "[BUILD] 用户程序 waitz: $$(stat -c%s $@) bytes"
 
+# ---- AsterLibc（P4-5）：静态库 + 用 C 写的 demo（真 ELF，走 load_elf）----
+LIBC_DIR    := libc
+LIBC_INC    := $(LIBC_DIR)/include
+LIBC_OBJS   := $(patsubst $(LIBC_DIR)/src/%.c,$(B)/libc/%.o,$(wildcard $(LIBC_DIR)/src/*.c))
+LIBC_A      := $(B)/libc/libasterlibc.a
+LIBC_START  := $(B)/libc/start.o
+LIBCDEMO_ELF := $(B)/user/libcdemo.elf
+
+$(B)/libc/%.o: $(LIBC_DIR)/src/%.c
+	@mkdir -p $(B)/libc
+	$(CROSS)-gcc -c -Os -mgeneral-regs-only -ffreestanding -nostdlib \
+	    -Wall -Wextra -I$(LIBC_INC) $< -o $@
+
+$(LIBC_START): $(LIBC_DIR)/src/start.S
+	@mkdir -p $(B)/libc
+	$(CROSS)-gcc -c -mgeneral-regs-only -ffreestanding -nostdlib $< -o $@
+
+$(LIBC_A): $(LIBC_OBJS)
+	$(CROSS)-ar rcs $@ $^
+	@echo "[BUILD] AsterLibc: $$(stat -c%s $@) bytes"
+
+$(B)/uobj/libcdemo.o: user/libcdemo.c
+	@mkdir -p $(B)/uobj
+	$(CROSS)-gcc -c -Os -mgeneral-regs-only -ffreestanding -nostdlib \
+	    -Wall -Wextra -I$(LIBC_INC) $< -o $@
+
+# 用 ELF 而不是扁平 bin：libc 程序的 .data/.bss 必须落在数据 VMA（代码页只读）
+$(LIBCDEMO_ELF): $(B)/uobj/libcdemo.o $(LIBC_START) $(LIBC_A) $(LIBC_DIR)/aster_user.ld
+	$(CROSS)-ld -T $(LIBC_DIR)/aster_user.ld -z max-page-size=0x1000 -o $@ \
+	    $(B)/uobj/libcdemo.o $(LIBC_START) $(LIBC_A)
+	@echo "[BUILD] libc demo ELF: $$(stat -c%s $@) bytes"
+
+# 打包 AsterLibc 给外部用：头文件 + 源码 + 预编译 .a + 示例 + 构建脚本
+LIBC_VER := 0.1.0
+dist-libc: $(LIBC_A)
+	@rm -rf dist/asterlibc-$(LIBC_VER)
+	@mkdir -p dist/asterlibc-$(LIBC_VER)/include dist/asterlibc-$(LIBC_VER)/lib \
+	    dist/asterlibc-$(LIBC_VER)/src dist/asterlibc-$(LIBC_VER)/examples dist/asterlibc-$(LIBC_VER)/tools
+	@cp -r $(LIBC_DIR)/include/aster dist/asterlibc-$(LIBC_VER)/include/
+	@cp $(LIBC_DIR)/src/*.c $(LIBC_DIR)/src/*.S dist/asterlibc-$(LIBC_VER)/src/
+	@cp $(LIBC_DIR)/aster_user.ld dist/asterlibc-$(LIBC_VER)/
+	@cp $(LIBC_A) dist/asterlibc-$(LIBC_VER)/lib/
+	@cp user/libcdemo.c dist/asterlibc-$(LIBC_VER)/examples/
+	@cp $(LIBC_DIR)/tools/build.sh dist/asterlibc-$(LIBC_VER)/tools/
+	@cp $(LIBC_DIR)/README.md dist/asterlibc-$(LIBC_VER)/
+	@cp LICENSE dist/asterlibc-$(LIBC_VER)/
+	@echo "0.1.0" > dist/asterlibc-$(LIBC_VER)/VERSION
+	@cd dist && tar czf asterlibc-$(LIBC_VER).tar.gz asterlibc-$(LIBC_VER)
+	@echo "[DIST] dist/asterlibc-$(LIBC_VER).tar.gz $$(stat -c%s dist/asterlibc-$(LIBC_VER).tar.gz) bytes"
+
 $(SLP_BIN): $(B)/user/slp.elf
 	$(CROSS)-objcopy -O binary $< $@
 	@echo "[BUILD] 用户程序 slp: $$(stat -c%s $@) bytes"
@@ -171,7 +221,7 @@ $(FSS_BIN): $(B)/user/fss.elf
 # ---------- 1. 内核（Rust + C） ----------
 kernel: $(KBIN)
 
-$(KBIN): FORCE $(XCE_BIN) $(USER_BIN) $(FAULT_BIN) $(BUSY_BIN) $(ISO_BIN) $(FP_BIN) $(WX_BIN) $(YL_BIN) $(FSS_BIN) $(SLP_BIN) $(FORK_BIN) $(COW_BIN) $(EXECD_BIN) $(WAITZ_BIN) $(THRD_BIN)
+$(KBIN): FORCE $(XCE_BIN) $(USER_BIN) $(FAULT_BIN) $(BUSY_BIN) $(ISO_BIN) $(FP_BIN) $(WX_BIN) $(YL_BIN) $(FSS_BIN) $(SLP_BIN) $(FORK_BIN) $(COW_BIN) $(EXECD_BIN) $(WAITZ_BIN) $(THRD_BIN) $(LIBCDEMO_ELF)
 	@mkdir -p $(B)
 	@test -f boot/keys/boot.key || python3 tools/aster-sign.py keygen
 	@python3 tools/aster-sign.py --build-id "aster-$(BOARD)" gen-ex3
@@ -191,6 +241,7 @@ $(KBIN): FORCE $(XCE_BIN) $(USER_BIN) $(FAULT_BIN) $(BUSY_BIN) $(ISO_BIN) $(FP_B
 	    ASTER_USER_EXECD_BIN="$(CURDIR)/$(EXECD_BIN)" \
 	    ASTER_USER_WAITZ_BIN="$(CURDIR)/$(WAITZ_BIN)" \
 	    ASTER_USER_THRD_BIN="$(CURDIR)/$(THRD_BIN)" \
+	    ASTER_LIBCDEMO_ELF="$(CURDIR)/$(LIBCDEMO_ELF)" \
 	    cargo build --release $(CARGO_FEAT)
 	$(CROSS)-objcopy -O binary $(KREL)/aster-kernel $@
 	@echo "[BUILD] kernel .ast: $$(stat -c%s $@) bytes"
@@ -227,12 +278,12 @@ run: image
 # 图形 + 远程：画面走 VNC（默认 5901），命令行走 TCP（默认 4444）
 # 磁盘镜像：AsterDisk 头 + AsterFS 根目录，顺手把用户程序打进根目录，
 # 开机后 `load hello` 直接读盘装载（不再靠内核里的 include_bytes!）
-img: $(ELFD_ELF) $(ELFB_ELF) $(DFAULT_BIN) $(UMAP_BIN) $(STKF_BIN) $(SLP_BIN) $(FORK_BIN) $(COW_BIN) $(EXECD_BIN) $(WAITZ_BIN) $(THRD_BIN) $(USER_BIN) $(FAULT_BIN) $(BUSY_BIN) $(ISO_BIN) $(FP_BIN) $(WX_BIN) $(YL_BIN) $(FILE_BIN) $(FSS_BIN) $(KBIN)
+img: $(LIBCDEMO_ELF) $(ELFD_ELF) $(ELFB_ELF) $(DFAULT_BIN) $(UMAP_BIN) $(STKF_BIN) $(SLP_BIN) $(FORK_BIN) $(COW_BIN) $(EXECD_BIN) $(WAITZ_BIN) $(THRD_BIN) $(USER_BIN) $(FAULT_BIN) $(BUSY_BIN) $(ISO_BIN) $(FP_BIN) $(WX_BIN) $(YL_BIN) $(FILE_BIN) $(FSS_BIN) $(KBIN)
 	@mkdir -p build
 	@python3 tools/mkafs.py $(IMG) $(IMG_MB) \
 	    split:kernel=$(KBIN) manifest.txt=$(B)/manifest.txt hello=$(USER_BIN) fault=$(FAULT_BIN) busy=$(BUSY_BIN) \
 	    iso=$(ISO_BIN) fp=$(FP_BIN) wx=$(WX_BIN) yield=$(YL_BIN) \
-	    note.txt=README.md fss=$(FSS_BIN) dfault=$(DFAULT_BIN) unmap=$(UMAP_BIN) stackf=$(STKF_BIN) slp=$(SLP_BIN) fork=$(FORK_BIN) cow=$(COW_BIN) execd=$(EXECD_BIN) waitz=$(WAITZ_BIN) thrd=$(THRD_BIN) elfdemo=$(ELFD_ELF) elfbss=$(ELFB_ELF)
+	    note.txt=README.md fss=$(FSS_BIN) dfault=$(DFAULT_BIN) unmap=$(UMAP_BIN) stackf=$(STKF_BIN) slp=$(SLP_BIN) fork=$(FORK_BIN) cow=$(COW_BIN) execd=$(EXECD_BIN) waitz=$(WAITZ_BIN) thrd=$(THRD_BIN) elfdemo=$(ELFD_ELF) libcdemo=$(LIBCDEMO_ELF) elfbss=$(ELFB_ELF)
 
 # 引导器不再内嵌内核：自己由 QEMU 的 loader 装到 0x40180000（让开 0x40000000
 # 起 1 MiB 的 DTB），内核则从盘上 kernel.0..n 读进 0x40200000。 
@@ -383,7 +434,7 @@ run-sock: image
 
 # 非交互冒烟测试：跳过 3 秒菜单，进内核跑命令，逐项断言
 test: image img
-	@printf '\nhelp\nex3\ndl\nex\ndl info\ndev\nrun\nslp\nfork\ncow\nexecd\nwaitz\nthrd\nrunp\nrunf\nsched\nhash\niso\napk2 dex\ndex hello\ndex run\ndex big\ndex str\ndex poly\nxce\nxce run\nupdate check\npkg list\npkg info git\ntz\nwifi\nwifi scan\nweb\nweb scroll down\ndhcp\ndns example.com\nwhoami\nusers\npasswd\nsu root\napp start\napp step\napp step\napp stop\nhalt\n' | timeout 60 \
+	@printf '\nhelp\nex3\ndl\nex\ndl info\ndev\nrun\nslp\nfork\ncow\nexecd\nwaitz\nthrd\nlibc\nrunp\nrunf\nsched\nhash\niso\napk2 dex\ndex hello\ndex run\ndex big\ndex str\ndex poly\nxce\nxce run\nupdate check\npkg list\npkg info git\ntz\nwifi\nwifi scan\nweb\nweb scroll down\ndhcp\ndns example.com\nwhoami\nusers\npasswd\nsu root\napp start\napp step\napp step\napp stop\nhalt\n' | timeout 60 \
 	    $(QEMU) -M virt -cpu cortex-a72 -m 512M -nographic -kernel $(BOOT_ELF) \
 	    | tee $(B)/test.log
 	@grep -q "Aster 内核已接管" $(B)/test.log && echo "[TEST] PASS 内核接管" || (echo "[TEST] FAIL 内核未接管" && exit 1)
@@ -438,7 +489,7 @@ test: image img
 	# 23x 字节序：AOSP 表 AA|op CC|BB（unit2 低字节 vB、高字节 vC）；数组求和 30 与 2096128 是反证
 	@grep -q "\[DEX\] 30" $(B)/test.log && grep -q "\[DEX\] 2096128" $(B)/test.log && \
 	    echo "[TEST] PASS 23x 字节序（B 低 C 高，数组 30 / 长度 2096128）" || (echo "[TEST] FAIL 23x" && exit 1)
-	@python3 -c "t=open('$(B)/test.log').read(); ok=t.count('S1')==3 and t.count('S2')==3 and t.count('让出 CPU')>=2 and t.count('PARENT-OK')==1 and t.count('CHILD-OK')==1 and t.count('COW-P-OK')==1 and t.count('COW-C-OK')==1 and t.count('WAIT-7-OK')==1 and t.count('EXEC-BEFORE')==1 and t.count('EXEC-FAIL')==0 and t.count('THREADS-2-OK')==1 and t.count('SHARED-MEM-OK')==1 and t.count('THREAD-A')==1 and t.count('THREAD-B')==1 and t.count('THREAD-X-BAD')==0; print('[TEST] PASS 阻塞/唤醒 + fork/COW/exec/wait/线程' if ok else '[TEST] FAIL 进程语义不对'); raise SystemExit(0 if ok else 1)"
+	@python3 -c "t=open('$(B)/test.log').read(); ok=t.count('S1')==3 and t.count('S2')==3 and t.count('让出 CPU')>=2 and t.count('PARENT-OK')==1 and t.count('CHILD-OK')==1 and t.count('COW-P-OK')==1 and t.count('COW-C-OK')==1 and t.count('WAIT-7-OK')==1 and t.count('EXEC-BEFORE')==1 and t.count('EXEC-FAIL')==0 and t.count('THREADS-2-OK')==1 and t.count('SHARED-MEM-OK')==1 and t.count('THREAD-A')>=1 and t.count('THREAD-B')>=1 and t.count('THREAD-X-BAD')==0 and t.count('PRINTF-OK -42 beef 00001234 str Z')==1 and t.count('HEAP-OK')==1 and t.count('STR-OK')==1 and t.count('PTHREAD-OK')==1 and t.count('LIBC-OK')==1 and t.count('LIBC-BAD')==0; print('[TEST] PASS 阻塞/唤醒 + fork/COW/exec/wait/线程/libc' if ok else '[TEST] FAIL 进程语义不对'); raise SystemExit(0 if ok else 1)"
 	@grep -q "页帧池 784 / 32768 页已用" $(B)/test.log && \
 	    echo "[TEST] PASS 页帧分配器" || (echo "[TEST] FAIL 页帧计数不对" && exit 1)
 	@grep -q "已打开内置起始页" $(B)/test.log && grep -q "行数: 30" $(B)/test.log && \

@@ -68,6 +68,7 @@ fn main() {
         ("ASTER_USER_EXECD_BIN", "USER_EXECD", "../build/user/execd.bin"),
         ("ASTER_USER_WAITZ_BIN", "USER_WAITZ", "../build/user/waitz.bin"),
         ("ASTER_USER_THRD_BIN",  "USER_THRD",  "../build/user/thrd.bin"),
+        ("ASTER_LIBCDEMO_ELF",   "USER_LIBCDEMO", "../build/user/libcdemo.elf"),
     ] {
         let path = env::var(env_key).map(PathBuf::from).unwrap_or_else(|_| manifest.join(default));
         let size_name = format!("{}_SIZE", static_name);

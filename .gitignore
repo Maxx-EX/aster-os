@@ -12,6 +12,9 @@ boot/keys/boot.key
 boot/keys/ex3.nonce
 *.key
 
+# 打包产物（make dist-libc 生成）
+dist/
+
 # 临时
 *.o
 *.elf

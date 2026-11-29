@@ -756,6 +756,7 @@ fn cmd_help() {
     println!("  execd     execve：当前任务原地换成 hello");
     println!("  waitz     wait：子 exit(7) → 父回收僵尸拿到 7");
     println!("  thrd      clone：两线程共享页表、独立栈、各自 TLS，join 收 3");
+    println!("  libc      AsterLibc 冒烟（printf/malloc/string/pthread，ELF 载入）");
     println!("  gfx       重绘图形界面（ramfb / VNC 远程可见）");
     println!("  net       网络状态（virtio-net / IP / DNS / 收发计数）");
     println!("  wifi     无线状态（后端 / SDHCI / SDIO），wifi scan 扫 AP");
@@ -1333,6 +1334,10 @@ pub fn run() -> ! {
             "file" => match crate::task::run_file() {
                 Ok(code) => println!("[VFS] 任务结束，退出码 {}", code),
                 Err(e) => println!("[TASK] 无法运行: {}", e),
+            },
+            "libc" => match crate::task::run_libcdemo() {
+                Ok(c) => println!("[LIBC] AsterLibc demo 结束，退出码 {}", c),
+                Err(e) => println!("[LIBC] {}", e),
             },
             "elf" => cmd_elf("elfdemo"),
             e2 if e2.starts_with("elf ") => cmd_elf(e2[4..].trim()),

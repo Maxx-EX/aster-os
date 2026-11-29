@@ -454,7 +454,8 @@ pub fn clone_thread(entry: u64, arg: u64, sp: u64, tls: u64) -> Result<u32, i64>
         if !spc.valid() {
             return Err(-22);
         }
-        // 入口必须落在可执行 VMA；栈必须在可写 VMA 内且 16 字节对齐
+        // 入口必须落在可执行 VMA；栈必须落在**任意可写 VMA** 内且 16 字节对齐
+        // （栈 VMA 只是主线程的默认区；pthread 的栈从堆里 malloc，属于 data VMA）
         let mut code_ok = false;
         for v in spc.vmas[..spc.nvma].iter() {
             if v.executable() && v.covers(entry) {
@@ -466,7 +467,7 @@ pub fn clone_thread(entry: u64, arg: u64, sp: u64, tls: u64) -> Result<u32, i64>
         }
         let mut stack_ok = false;
         for v in spc.vmas[..spc.nvma].iter() {
-            if v.writable() && v.grow < 0 && v.covers(sp - 1) {
+            if v.writable() && v.covers(sp - 1) {
                 stack_ok = true;
             }
         }
