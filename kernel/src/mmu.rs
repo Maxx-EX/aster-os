@@ -116,15 +116,15 @@ pub mod slot_b {
 /// 这样用户程序链接地址不用变，任务之间却互不可见 —— 切换页表就够了。
 pub mod user_va {
     pub const CODE: u64 = 0x4440_0000;      // 1 页，EL0 只读可执行（W^X 的 X）
-    pub const GUARD: u64 = 0x4440_1000;     // 不映射，越界立刻 fault
-    pub const DATA: u64 = 0x4440_2000;      // 数据 VMA 起点，EL0 可读写不可执行
+    pub const CODE_SIZE: u64 = 0x4000;      // 代码 VMA 4 页（P4-6 放开，给 C 程序和链接器用）
+    pub const GUARD: u64 = 0x4440_4000;     // 不映射，越界立刻 fault
+    pub const DATA: u64 = 0x4440_5000;      // 数据 VMA 起点，EL0 可读写不可执行
     pub const DATA_SIZE: u64 = 0x1000;      // 初始映射 1 页，其余按需增长
     pub const DATA_LIMIT: u64 = 0x2_0000;   // 数据 VMA 上限 128 KiB（32 页）
     pub const DATA_MAX: u64 = DATA + DATA_LIMIT;
     pub const STACK_VMA_LOW: u64 = 0x444E_0000; // 栈 VMA 下限（最多长到 64 KiB）
     pub const STACK_BASE: u64 = 0x444E_F000;    // 初始只映射栈顶 1 页
     pub const STACK_TOP: u64 = 0x444F_0000;
-    pub const CODE_SIZE: u64 = 0x1000;      // 代码段仍是单页（P4-2 只放开数据/栈）
 }
 
 pub const USER_CODE: u64 = slot_a::CODE;
@@ -348,8 +348,10 @@ pub fn new_space() -> Option<Space> {
     // 走的是内核自己那张表的 2 MiB 块映射（EL1 RW），照样写得进去。
     // 这样用户程序改不了自己的代码 —— W^X 的 X 那一半。
     nl3[0] = desc(code, 0b11, ATTR_NORMAL, AP_RO_ALL, 1, 0);
-    nl3[1] = 0; // guard：不映射，越界立刻 fault
-    nl3[2] = desc(data, 0b11, ATTR_NORMAL, AP_ALL_RW, 1, 1); // 数据：可写不可执行
+    let g = ((user_va::GUARD - user_va::CODE) >> 12) as usize;
+    nl3[g] = 0; // guard：不映射，越界立刻 fault
+    let d = ((user_va::DATA - user_va::CODE) >> 12) as usize;
+    nl3[d] = desc(data, 0b11, ATTR_NORMAL, AP_ALL_RW, 1, 1); // 数据：可写不可执行
     let st = ((user_va::STACK_BASE - user_va::CODE) >> 12) as usize; // 0xEF
     nl3[st] = desc(stack, 0b11, ATTR_NORMAL, AP_ALL_RW, 1, 1); // 栈：可写不可执行
 
@@ -650,14 +652,37 @@ pub fn load_image(sp: &Space, bytes: &[u8]) -> Result<(), &'static str> {
     if bytes.is_empty() {
         return Err("内核构建时没有内嵌该用户程序（先 make user）");
     }
-    if bytes.len() > 0x1000 {
-        return Err("用户程序大于一页（4 KiB），拒绝装载");
+    if bytes.len() as u64 > user_va::CODE_SIZE {
+        return Err("用户程序超过代码 VMA（16 KiB），拒绝装载");
+    }
+    let pages = (bytes.len() + 0xFFF) >> 12;
+    for p in 0..pages {
+        let va = user_va::CODE + (p as u64) * 0x1000;
+        let pa = if p == 0 {
+            sp.code
+        } else {
+            match crate::frame::alloc() {
+                Some(x) => x,
+                None => return Err("页帧池空了，装不下程序"),
+            }
+        };
+        let start = p * 0x1000;
+        let n = (bytes.len() - start).min(0x1000);
+        unsafe {
+            core::ptr::copy_nonoverlapping(bytes.as_ptr().add(start), pa as *mut u8, n);
+            if n < 0x1000 {
+                core::ptr::write_bytes((pa as *mut u8).add(n), 0, 0x1000 - n);
+            }
+            asm!("dc cvau, {}", in(reg) pa);
+            asm!("dsb ish");
+            if p != 0 {
+                let idx = ((va - user_va::CODE) >> 12) as usize;
+                pt_at(sp.l3)[idx] = desc(pa, 0b11, ATTR_NORMAL, AP_RO_ALL, 1, 0);
+            }
+            asm!("ic ivau, {}", in(reg) va);
+        }
     }
     unsafe {
-        core::ptr::copy_nonoverlapping(bytes.as_ptr(), sp.code as *mut u8, bytes.len());
-        asm!("dc cvau, {}", in(reg) sp.code);
-        asm!("dsb ish");
-        asm!("ic ivau, {}", in(reg) sp.code);
         asm!("dsb ish");
         asm!("isb");
     }
@@ -690,7 +715,7 @@ pub fn load_elf(sp: &mut Space, bytes: &[u8]) -> Result<u64, &'static str> {
             && sg.vaddr % 0x1000 == 0
             && sg.vaddr.saturating_add(sg.memsz) <= user_va::DATA_MAX;
         if !is_code && !in_data_vma {
-            return Err("PT_LOAD 段不在代码页或数据 VMA（0x44402000..0x44422000）内");
+            return Err("PT_LOAD 段不在代码页或数据 VMA（0x44405000..0x44425000）内");
         }
         if is_code && (sg.vaddr % 0x1000 != 0) {
             return Err("代码段地址没页对齐");
@@ -707,21 +732,44 @@ pub fn load_elf(sp: &mut Space, bytes: &[u8]) -> Result<u64, &'static str> {
                 return Err("代码段没有 PF_X（和只读可执行页对不上）");
             }
             if sg.memsz > user_va::CODE_SIZE {
-                return Err("代码段大于一页（4 KiB）—— P4-2 暂未放开代码多页");
+                return Err("代码段超过 CODE_SIZE（16 KiB），再大就得改链接脚本");
             }
             have_code = true;
             code_end = sg.vaddr + sg.memsz;
+            let pages = ((sg.memsz + 0xFFF) >> 12) as usize;
+            for p in 0..pages {
+                let va = sg.vaddr + (p as u64) * 0x1000;
+                // 第 0 页复用 new_space 预分配的代码页，其余现分配现映射（R|X）
+                let pa = if va == user_va::CODE {
+                    sp.code
+                } else {
+                    match crate::frame::alloc() {
+                        Some(x) => x,
+                        None => return Err("页帧池空了，装不下代码段"),
+                    }
+                };
+                let start = (p as u64) * 0x1000;
+                let file_len = sg.filesz.saturating_sub(start).min(0x1000) as usize;
+                let zero_len = sg.memsz.saturating_sub(start).min(0x1000) as usize - file_len;
+                unsafe {
+                    if file_len > 0 {
+                        core::ptr::copy_nonoverlapping(
+                            bytes.as_ptr().add(sg.off as usize + start as usize),
+                            pa as *mut u8,
+                            file_len,
+                        );
+                    }
+                    core::ptr::write_bytes((pa as *mut u8).add(file_len), 0, zero_len);
+                    asm!("dc cvau, {}", in(reg) pa);
+                    asm!("dsb ish");
+                    if va != user_va::CODE {
+                        let idx = ((va - user_va::CODE) >> 12) as usize;
+                        pt_at(sp.l3)[idx] = desc(pa, 0b11, ATTR_NORMAL, AP_RO_ALL, 1, 0);
+                    }
+                    asm!("ic ivau, {}", in(reg) va);
+                }
+            }
             unsafe {
-                let dst = sp.code as *mut u8;
-                core::ptr::copy_nonoverlapping(
-                    bytes.as_ptr().add(sg.off as usize),
-                    dst,
-                    sg.filesz as usize,
-                );
-                core::ptr::write_bytes(dst.add(sg.filesz as usize), 0, (sg.memsz - sg.filesz) as usize);
-                asm!("dc cvau, {}", in(reg) sp.code);
-                asm!("dsb ish");
-                asm!("ic ivau, {}", in(reg) sp.code);
                 asm!("dsb ish");
                 asm!("isb");
             }

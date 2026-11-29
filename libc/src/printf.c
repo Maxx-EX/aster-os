@@ -63,6 +63,11 @@ int printf(const char *fmt, ...) {
         p++;
         char padc = ' ';
         int width = 0;
+        int left = 0;
+        if (*p == '-') {
+            left = 1;
+            p++;
+        }
         if (*p == '0') {
             padc = '0';
             p++;
@@ -101,9 +106,14 @@ int printf(const char *fmt, ...) {
         case 's': {
             const char *s = __builtin_va_arg(ap, const char *);
             int n = (int)strlen(s);
-            pad(' ', width - n);
+            if (!left) {
+                pad(' ', width - n);
+            }
             while (*s) {
                 emit(*s++);
+            }
+            if (left) {
+                pad(' ', width - n);
             }
             break;
         }

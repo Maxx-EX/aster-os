@@ -954,8 +954,26 @@ pub fn run() -> ! {
             cmd_poke(a);
             continue;
         }
+        // P4-9：ls / cat / echo 优先交给用户态真程序（AsterLibc 编），跑不起来才回退内核实现
+        if line == "ls" || line.starts_with("ls ") {
+            let a = if line.len() > 3 { line[3..].trim() } else { "" };
+            if let Err(e) = crate::task::run_named("ls", a) {
+                println!("  [LS] 用户态 ls 起不来：{}", e);
+                cmd_ls(if a == "-l" { "-l" } else { "" });
+            }
+            continue;
+        }
         if let Some(a) = line.strip_prefix("cat ") {
-            cmd_cat(a);
+            if crate::task::run_named("cat", a.trim()).is_err() {
+                cmd_cat(a);
+            }
+            continue;
+        }
+        if line == "echo" || line.starts_with("echo ") {
+            let a = if line.len() > 5 { line[5..].trim() } else { "" };
+            if let Err(e) = crate::task::run_named("echo", a) {
+                println!("  [ECHO] {}", e);
+            }
             continue;
         }
         if let Some(a) = line.strip_prefix("wr ") {
@@ -1194,7 +1212,29 @@ pub fn run() -> ! {
             "chown" => println!("  用法: chown <用户|uid> <文件>"),
             "fmt" => cmd_fmt(),
             "mkfs" => cmd_mkfs(),
-            "ls" => cmd_ls(""),
+            "ls" => {
+                // P4-9：优先跑用户态 /ls（AsterLibc 编的真命令），跑不起来再回退内核态列表
+                match crate::task::run_named("ls", "") {
+                    Ok(_) => {}
+                    Err(e) => {
+                        println!("  [LS] 用户态 ls 没跑起来（{}），用内核列表", e);
+                        cmd_ls("");
+                    }
+                }
+            }
+            l if l.starts_with("cat ") => {
+                let a = l[4..].trim();
+                if let Err(e) = crate::task::run_named("cat", a) {
+                    println!("  [CAT] 用户态 cat 没跑起来（{}），用内核实现", e);
+                    cmd_cat(a);
+                }
+            }
+            l if l == "echo" || l.starts_with("echo ") => {
+                let a = if l.len() > 5 { l[5..].trim() } else { "" };
+                if let Err(e) = crate::task::run_named("echo", a) {
+                    println!("  [ECHO] 用户态 echo 没跑起来（{}）", e);
+                }
+            }
             l if l.starts_with("stat ") => {
                 let name = l[5..].trim();
                 match crate::afs::raw_inode(name) {
@@ -1507,7 +1547,15 @@ pub fn run() -> ! {
             },
             "" => {}
             other => {
-                println!("未知命令: {}", other);
+                // P4-9 兜底：不是内置命令就当成盘上/内嵌的用户程序跑（ls / cat / echo ...）
+                let mut it = other.split_whitespace();
+                let name = it.next().unwrap_or("");
+                let rest = other[name.len()..].trim();
+                if !name.is_empty() {
+                    if let Err(e) = crate::task::run_named(name, rest) {
+                        println!("未知命令: {}（{}）", other, e);
+                    }
+                }
             }
         }
     }

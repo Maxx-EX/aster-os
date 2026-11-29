@@ -36,6 +36,20 @@ static inline long ast_sys2(long n, long a, long b) { return ast_sys4(n, a, b, 0
 static inline long ast_sys1(long n, long a) { return ast_sys4(n, a, 0, 0, 0); }
 static inline long ast_sys0(long n) { return ast_sys4(n, 0, 0, 0, 0); }
 
+#define SYS_OPEN 56
+#define SYS_CLOSE 57
+#define SYS_READDIR 61
+#define SYS_READ 63
+
+static inline long ast_open(const char *path, int wr) { return ast_sys4(SYS_OPEN, 0, (long)path, wr, 0); }
+static inline long ast_close(int fd) { return ast_sys1(SYS_CLOSE, fd); }
+static inline long ast_read(int fd, void *buf, unsigned long len) {
+    return ast_sys3(SYS_READ, fd, (long)buf, (long)len);
+}
+static inline long ast_readdir(int fd, void *buf, unsigned long len) {
+    return ast_sys3(SYS_READDIR, fd, (long)buf, (long)len);
+}
+
 static inline long ast_write(int fd, const void *buf, unsigned long len) {
     return ast_sys3(SYS_WRITE, fd, (long)buf, (long)len);
 }

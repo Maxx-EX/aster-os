@@ -14,9 +14,9 @@ use core::sync::atomic::{AtomicBool, Ordering};
 /// 盘不在/文件没了才退回内核里那份内嵌副本 —— 这样 QEMU 不带盘也照样能跑测试。
 static FROM_DISK: AtomicBool = AtomicBool::new(false);
 
-struct PBuf(core::cell::UnsafeCell<[u8; 4096]>);
+struct PBuf(core::cell::UnsafeCell<[u8; 32768]>);
 unsafe impl Sync for PBuf {}
-static PBUF: PBuf = PBuf(core::cell::UnsafeCell::new([0u8; 4096]));
+static PBUF: PBuf = PBuf(core::cell::UnsafeCell::new([0u8; 32768]));
 
 fn pick(disk: &str, emb: &'static [u8], emb_size: usize) -> (&'static [u8], usize) {
     let buf = unsafe { &mut *PBUF.0.get() };
@@ -213,6 +213,12 @@ pub fn run_elf(bytes: &[u8]) -> Result<u64, &'static str> {
 /// 与 run_xxx 的区别只有一个：字节从文件系统来，不再来自 include_bytes!。
 /// 进 EL0 的统一入口：先记下内核主栈，再把 SP_EL1 切到本任务自己的内核栈。
 /// 任务全部结束时 `aster_task_end` 用这份主栈指针 ret 回 shell。
+fn go_user_args(entry: u64, args: u64, len: u64) -> u64 {
+    let ksp: u64;
+    unsafe { core::arch::asm!("mov {}, sp", out(reg) ksp) };
+    exceptions::enter_user_state_args(entry, mmu::user_va::STACK_TOP, ksp, args, len)
+}
+
 fn go_user(entry: u64) -> u64 {
     let ksp: u64;
     unsafe { core::arch::asm!("mov {}, sp", out(reg) ksp) };
@@ -249,6 +255,9 @@ fn embed_lookup(name: &str) -> Option<&'static [u8]> {
         "busy" => (USER_BUSY, USER_BUSY_SIZE),
         "fp" => (USER_FP, USER_FP_SIZE),
         "wx" => (USER_WX, USER_WX_SIZE),
+        "ls" => (USER_LS, USER_LS_SIZE),
+        "cat" => (USER_CAT, USER_CAT_SIZE),
+        "echo" => (USER_ECHO, USER_ECHO_SIZE),
         _ => return None,
     };
     if pair.1 == 0 {
@@ -293,6 +302,53 @@ pub fn exec_current(frame: *mut u64, name: &str) -> Result<(), &'static str> {
         entry
     );
     Ok(())
+}
+
+/// P4-9：把盘上/内嵌的同名 ELF 当命令跑起来，参数串写到新栈顶下方
+pub fn run_named(name: &str, args: &str) -> Result<u64, &'static str> {
+    let buf = unsafe { &mut *PBUF.0.get() };
+    let n = match crate::afs::read_file(name, buf) {
+        Ok(n) if n > 0 && n <= buf.len() => n,
+        _ => {
+            let emb = embed_lookup(name).ok_or("找不到这个命令")?;
+            let m = emb.len().min(buf.len());
+            buf[..m].copy_from_slice(&emb[..m]);
+            m
+        }
+    };
+    let bytes = &buf[..n];
+    let is_elf = bytes.len() >= 4
+        && u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]) == 0x464C_457F;
+    let mut sp = mmu::new_space().ok_or("页帧分配器耗尽")?;
+    let entry = if is_elf {
+        mmu::load_elf(&mut sp, bytes)?
+    } else {
+        mmu::load_image(&sp, bytes)?;
+        mmu::user_va::CODE
+    };
+    // 先把 TTBR0 切到新空间，再按用户虚拟地址写参数（否则断的是旧任务页表）
+    crate::mmu::activate(&sp);
+    // 参数串放在数据段空闲页（栈页做 argv 在这版内核的 user_ptr_ok 检查里不稳）
+    let argva = mmu::user_va::DATA + 0x200;
+    if !args.is_empty() {
+        if !mmu::ensure_writable(&mut sp, argva, (args.len() + 1) as u64) {
+            return Err("参数写不进栈页");
+        }
+        unsafe {
+            let p = argva as *mut u8;
+            for (i, b) in args.as_bytes().iter().enumerate() {
+                p.add(i).write(*b);
+            }
+            p.add(args.len()).write(0);
+        }
+    }
+    crate::println!("[EXEC] {}{}{}（entry {:#x}）", name, if args.is_empty() { "" } else { " " }, args, entry);
+    if sched::spawn(sp).is_none() {
+        return Err("任务表已满");
+    }
+    timer::arm();
+    let a = if args.is_empty() { 0 } else { argva };
+    Ok(go_user_args(entry, a, args.len() as u64))
 }
 
 /// 线程验证：clone 共享页表、独立栈、每任务 TPIDR_EL0，join 拿退出码

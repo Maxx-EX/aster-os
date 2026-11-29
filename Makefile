@@ -172,6 +172,21 @@ $(LIBCDEMO_ELF): $(B)/uobj/libcdemo.o $(LIBC_START) $(LIBC_A) $(LIBC_DIR)/aster_
 	    $(B)/uobj/libcdemo.o $(LIBC_START) $(LIBC_A)
 	@echo "[BUILD] libc demo ELF: $$(stat -c%s $@) bytes"
 
+# ---- P4-9 用户态工具：ls / cat / echo（真 ELF，走 AsterLibc）----
+TOOL_NAMES := ls cat echo
+TOOL_ELFS  := $(patsubst %,$(B)/tools/%.elf,$(TOOL_NAMES))
+
+$(B)/uobj/tool-%.o: user/tools.c
+	@mkdir -p $(B)/uobj
+	$(CROSS)-gcc -c -Os -mgeneral-regs-only -ffreestanding -nostdlib \
+	    -Wall -Wextra -I$(LIBC_INC) -DTOOL_$(shell echo $* | tr a-z A-Z) $< -o $@
+
+$(B)/tools/%.elf: $(B)/uobj/tool-%.o $(LIBC_START) $(LIBC_A) $(LIBC_DIR)/aster_user.ld
+	@mkdir -p $(B)/tools
+	$(CROSS)-ld -T $(LIBC_DIR)/aster_user.ld -z max-page-size=0x1000 -o $@ \
+	    $(B)/uobj/tool-$*.o $(LIBC_START) $(LIBC_A)
+	@echo "[BUILD] 工具 $*: $$(stat -c%s $@) bytes"
+
 # 一键出两个发行镜像：ISO + 烧卡 IMG（含最新内核与 AsterLibc）
 dist-image:
 	@sh tools/mkdist.sh $(or $(VER),0.9.0)
@@ -225,7 +240,7 @@ $(FSS_BIN): $(B)/user/fss.elf
 # ---------- 1. 内核（Rust + C） ----------
 kernel: $(KBIN)
 
-$(KBIN): FORCE $(XCE_BIN) $(USER_BIN) $(FAULT_BIN) $(BUSY_BIN) $(ISO_BIN) $(FP_BIN) $(WX_BIN) $(YL_BIN) $(FSS_BIN) $(SLP_BIN) $(FORK_BIN) $(COW_BIN) $(EXECD_BIN) $(WAITZ_BIN) $(THRD_BIN) $(LIBCDEMO_ELF)
+$(KBIN): $(XCE_BIN) $(USER_BIN) $(FAULT_BIN) $(BUSY_BIN) $(ISO_BIN) $(FP_BIN) $(WX_BIN) $(YL_BIN) $(FSS_BIN) $(SLP_BIN) $(FORK_BIN) $(COW_BIN) $(EXECD_BIN) $(WAITZ_BIN) $(THRD_BIN) $(LIBCDEMO_ELF) $(TOOL_ELFS)
 	@mkdir -p $(B)
 	@test -f boot/keys/boot.key || python3 tools/aster-sign.py keygen
 	@python3 tools/aster-sign.py --build-id "aster-$(BOARD)" gen-ex3
@@ -246,6 +261,9 @@ $(KBIN): FORCE $(XCE_BIN) $(USER_BIN) $(FAULT_BIN) $(BUSY_BIN) $(ISO_BIN) $(FP_B
 	    ASTER_USER_WAITZ_BIN="$(CURDIR)/$(WAITZ_BIN)" \
 	    ASTER_USER_THRD_BIN="$(CURDIR)/$(THRD_BIN)" \
 	    ASTER_LIBCDEMO_ELF="$(CURDIR)/$(LIBCDEMO_ELF)" \
+	    ASTER_USER_LS_ELF="$(CURDIR)/$(B)/tools/ls.elf" \
+	    ASTER_USER_CAT_ELF="$(CURDIR)/$(B)/tools/cat.elf" \
+	    ASTER_USER_ECHO_ELF="$(CURDIR)/$(B)/tools/echo.elf" \
 	    cargo build --release $(CARGO_FEAT)
 	$(CROSS)-objcopy -O binary $(KREL)/aster-kernel $@
 	@echo "[BUILD] kernel .ast: $$(stat -c%s $@) bytes"
@@ -282,12 +300,13 @@ run: image
 # 图形 + 远程：画面走 VNC（默认 5901），命令行走 TCP（默认 4444）
 # 磁盘镜像：AsterDisk 头 + AsterFS 根目录，顺手把用户程序打进根目录，
 # 开机后 `load hello` 直接读盘装载（不再靠内核里的 include_bytes!）
-img: $(LIBCDEMO_ELF) $(ELFD_ELF) $(ELFB_ELF) $(DFAULT_BIN) $(UMAP_BIN) $(STKF_BIN) $(SLP_BIN) $(FORK_BIN) $(COW_BIN) $(EXECD_BIN) $(WAITZ_BIN) $(THRD_BIN) $(USER_BIN) $(FAULT_BIN) $(BUSY_BIN) $(ISO_BIN) $(FP_BIN) $(WX_BIN) $(YL_BIN) $(FILE_BIN) $(FSS_BIN) $(KBIN)
+img: sign $(LIBCDEMO_ELF) $(ELFD_ELF) $(ELFB_ELF) $(DFAULT_BIN) $(UMAP_BIN) $(STKF_BIN) $(SLP_BIN) $(FORK_BIN) $(COW_BIN) $(EXECD_BIN) $(WAITZ_BIN) $(THRD_BIN) $(USER_BIN) $(FAULT_BIN) $(BUSY_BIN) $(ISO_BIN) $(FP_BIN) $(WX_BIN) $(YL_BIN) $(FILE_BIN) $(FSS_BIN) $(KBIN)
 	@mkdir -p build
 	@python3 tools/mkafs.py $(IMG) $(IMG_MB) \
 	    split:kernel=$(KBIN) manifest.txt=$(B)/manifest.txt hello=$(USER_BIN) fault=$(FAULT_BIN) busy=$(BUSY_BIN) \
 	    iso=$(ISO_BIN) fp=$(FP_BIN) wx=$(WX_BIN) yield=$(YL_BIN) \
-	    note.txt=README.md fss=$(FSS_BIN) dfault=$(DFAULT_BIN) unmap=$(UMAP_BIN) stackf=$(STKF_BIN) slp=$(SLP_BIN) fork=$(FORK_BIN) cow=$(COW_BIN) execd=$(EXECD_BIN) waitz=$(WAITZ_BIN) thrd=$(THRD_BIN) elfdemo=$(ELFD_ELF) libcdemo=$(LIBCDEMO_ELF) elfbss=$(ELFB_ELF)
+	    note.txt=README.md fss=$(FSS_BIN) dfault=$(DFAULT_BIN) unmap=$(UMAP_BIN) stackf=$(STKF_BIN) slp=$(SLP_BIN) fork=$(FORK_BIN) cow=$(COW_BIN) execd=$(EXECD_BIN) waitz=$(WAITZ_BIN) thrd=$(THRD_BIN) elfdemo=$(ELFD_ELF) libcdemo=$(LIBCDEMO_ELF) elfbss=$(ELFB_ELF) \
+	    ls=$(B)/tools/ls.elf cat=$(B)/tools/cat.elf echo=$(B)/tools/echo.elf
 
 # 引导器不再内嵌内核：自己由 QEMU 的 loader 装到 0x40180000（让开 0x40000000
 # 起 1 MiB 的 DTB），内核则从盘上 kernel.0..n 读进 0x40200000。 
@@ -356,7 +375,7 @@ test-diskboot: image img boot-disk
 	@echo "[TEST] 盘上启动 / 篡改拒绝 全过"
 
 # 缺页冒烟（P4-2）：每个任务的数据区只初始映射第一页，栈只映射栈顶一页。
-# `load dfault` 故意写 0x44403000 / 0x44407000 —— 两次 EL0 Data Abort 都必须
+# `load dfault` 故意写 0x44406000 / 0x4440A000 —— 两次 EL0 Data Abort 都必须
 # 被 fault() 现场补页化解，程序自己无感，最后打印 DATA-PAGE: OK。
 test-fault: image img
 	@{ sleep 6; printf 'load dfault\nload stackf\nload unmap\nhalt\n'; } | timeout 50 $(QEMU) -M virt -cpu cortex-a72 -m 512M -nographic \

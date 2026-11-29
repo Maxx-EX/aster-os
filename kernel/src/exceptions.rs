@@ -74,6 +74,13 @@ pub fn irq_restore(flags: u64) {
 ///   [0] 内核 SP | [1..12] x19..x30 | [13] 最后的退出码
 #[no_mangle]
 pub static mut ASTER_USER_CTX: [u64; 14] = [0; 14];
+/// 首次进 EL0 时要塞进 x0/x1 的参数串指针与长度（ctx 已被 callee-saved 占满）
+#[used]
+#[no_mangle]
+pub static mut ASTER_USER_ARGS: u64 = 0;
+#[used]
+#[no_mangle]
+pub static mut ASTER_USER_ARGS_LEN: u64 = 0;
 
 global_asm!(
     r#"
@@ -257,6 +264,34 @@ aster_task_end:
     ldr     x0, [x0, #104]
     ret
 
+    /* ---------- 进入第一个任务并带参数：x0=入口 x1=栈顶 x2=内核栈 x3=参数串 x4=长度 ---------- */
+    .global aster_enter_user_args
+aster_enter_user_args:
+    msr     daifset, #0xf
+    adr     x5, ASTER_USER_ARGS
+    str     x3, [x5]
+    str     x4, [x5, #8]
+    mov     x3, x2
+    adr     x2, ASTER_USER_CTX
+    str     x3, [x2, #0]
+    stp     x19, x20, [x2, #8]
+    stp     x21, x22, [x2, #24]
+    stp     x23, x24, [x2, #40]
+    stp     x25, x26, [x2, #56]
+    stp     x27, x28, [x2, #72]
+    stp     x29, x30, [x2, #88]
+    msr     sp_el0, x1
+    msr     elr_el1, x0
+    msr     spsr_el1, xzr
+    isb
+    .irp r, 0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30
+    mov     x\r, xzr
+    .endr
+    adr     x9, ASTER_USER_ARGS
+    ldr     x0, [x9]
+    ldr     x1, [x9, #8]
+    eret
+
     /* ---------- 进入第一个任务：x0 = 入口，x1 = 用户栈顶 ---------- */
     .global aster_enter_user
 aster_enter_user:
@@ -269,6 +304,9 @@ aster_enter_user:
     msr     daifset, #0xf
     mov     x3, x2
     adr     x2, ASTER_USER_CTX
+    adr     x5, ASTER_USER_ARGS
+    str     xzr, [x5]
+    str     xzr, [x5, #8]
     str     x3, [x2, #0]
     stp     x19, x20, [x2, #8]
     stp     x21, x22, [x2, #24]
@@ -286,6 +324,9 @@ aster_enter_user:
     .irp r, 0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30
     mov     x\r, xzr
     .endr
+    adr     x9, ASTER_USER_CTX
+    ldr     x0, [x9, #104]
+    ldr     x1, [x9, #112]
     eret
     "#
 );
@@ -293,6 +334,13 @@ aster_enter_user:
 extern "C" {
     static vector_table: u8;
     fn aster_enter_user(entry: u64, user_sp: u64, kernel_sp: u64) -> u64;
+    fn aster_enter_user_args(
+        entry: u64,
+        user_sp: u64,
+        kernel_sp: u64,
+        args: u64,
+        len: u64,
+    ) -> u64;
 }
 
 pub fn init() {
@@ -569,7 +617,7 @@ pub extern "C" fn svc_handler(esr: u64, frame: *mut u64) -> u64 {
                 } else if fd != 1 && fd != 2 {
                     println!("[SVC] write(fd={}) → EBADF", fd);
                     -9
-                } else if !sched::user_ptr_ok(a1, a2) {
+                } else if !sched::user_ptr_ok(a1, a2) && !sched::user_ptr_writable(a1, a2) {
                     println!(
                         "[SVC] write(fd={}, buf={:#x}, len={}) → EFAULT（指针不可用：越界或尚未映射）",
                         fd, a1, a2
@@ -632,6 +680,10 @@ pub fn activate_kernel_space() {
 
 /// 进 EL0。kernel_sp 是"任务结束后要回到的内核栈"—— 调用前已经把 SP_EL1
 /// 切到任务自己的内核栈，所以这里必须由调用方先把主栈指针读出来传进来。
+pub fn enter_user_state_args(entry: u64, user_sp: u64, kernel_sp: u64, args: u64, len: u64) -> u64 {
+    unsafe { aster_enter_user_args(entry, user_sp, kernel_sp, args, len) }
+}
+
 pub fn enter_user_state(entry: u64, user_sp: u64, kernel_sp: u64) -> u64 {
     unsafe { aster_enter_user(entry, user_sp, kernel_sp) }
 }
