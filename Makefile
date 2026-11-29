@@ -172,6 +172,10 @@ $(LIBCDEMO_ELF): $(B)/uobj/libcdemo.o $(LIBC_START) $(LIBC_A) $(LIBC_DIR)/aster_
 	    $(B)/uobj/libcdemo.o $(LIBC_START) $(LIBC_A)
 	@echo "[BUILD] libc demo ELF: $$(stat -c%s $@) bytes"
 
+# 一键出两个发行镜像：ISO + 烧卡 IMG（含最新内核与 AsterLibc）
+dist-image:
+	@sh tools/mkdist.sh $(or $(VER),0.9.0)
+
 # 打包 AsterLibc 给外部用：头文件 + 源码 + 预编译 .a + 示例 + 构建脚本
 LIBC_VER := 0.1.0
 dist-libc: $(LIBC_A)
