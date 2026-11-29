@@ -5,13 +5,13 @@
 // 想加一项设置，就在 PAGES 后面加一条、在 draw_page/hit 里各补一个分支。
 use crate::fb;
 
-pub const PAGES: usize = 7;
+pub const PAGES: usize = 8;
 pub const WALLS: usize = 5;
 
 static mut PAGE: usize = 0;
 static mut WALL: usize = 0;
 
-pub const NAV: [&str; PAGES] = ["关于", "显示", "权限", "用户", "空间", "更新", "电源"];
+pub const NAV: [&str; PAGES] = ["关于", "显示", "权限", "用户", "空间", "更新", "电源", "控件"];
 
 pub fn page() -> usize {
     unsafe { PAGE }
@@ -183,6 +183,7 @@ pub fn draw(w: fb::Win) {
         4 => draw_storage(w, x, &mut y),
         5 => draw_update(w, x, &mut y),
         6 => draw_power(w, x, &mut y),
+        7 => crate::uilab::draw(w),
         _ => {}
     }
 }

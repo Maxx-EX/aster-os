@@ -1590,6 +1590,16 @@ pub fn run() -> ! {
             }
             "uptime" => println!("  已运行 {} ms", uptime_ms()),
             "date" => cmd_date(),
+            "lab" | "widgets" => {
+                // 终端先收进 dock，别挡着面板（dock 上点"终端"格子就回来）
+                crate::fb::minimize_win(0);
+                crate::fb::show_win(1);
+                crate::fb::raise(1);
+                crate::settings::set_page(7);
+                crate::fb::layer_invalidate(1);
+                crate::ui::redraw();
+                println!("  控件页已打开（设置 → 控件）：按钮 / 输入框 / 列表 / 滚动条 / 对话框");
+            }
 
             "perf" => cmd_perf(),
             "mem" => cmd_mem(),

@@ -191,10 +191,10 @@ A 只碰内核，出错最多是"读不出来"，回退一行代码就能恢复�
 
 | # | 任务 | 要点 |
 |---|---|---|
-| P5-1 | virtio-mouse | DeviceID 18 第二个实例，`EV_REL` 位移 + `EV_KEY` 左键，软件光标 + 加速曲线 |
-| P5-2 | 窗口管理 | 窗口树、Z 序、拖拽、焦点、最小化/最大化/关闭、Alt-Tab |
-| P5-3 | 合成器 | 双缓冲 + 脏矩形，替代整屏重画 |
-| P5-4 | 控件库 | 按钮、输入框、列表、滚动条、对话框，统一主题 token |
+| P5-1 ✅ | virtio-mouse | DeviceID 18 第二个实例，`EV_REL` 位移 + `EV_KEY` 左键，软件光标独立图层 + 加速曲线；tablet 绝对坐标（EV_ABS 0..32767）也认，能力位 + 名字兜底判定 |
+| P5-2 ✅ | 窗口管理 | 四窗口 Z 序（`ZORD`/`FOCUS`）、标题栏拖拽、红黄绿三键（关/收起/最大化）、dock 格子唤回与最小化、点窗抬升；`raise`/`minimize_win`/`toggle_max` 一套 API |
+| P5-3 ✅ | 合成器 | virtio-gpu 2D 双缓冲（画完 `present` 一次推帧）+ 三层 `layer_*` 缓存（壁纸/窗口/光标），光标单独图层只搬自己那块像素；窗口区域 `layer_invalidate` 局部重绘 |
+| P5-4 ✅ | 控件库 | `kernel/src/widgets.rs`：主题 token（BG/CARD/LINE/TEXT/DIM/ACCENT/OK/WARN/R/PAD/ROW/LH）+ `button`（Idle/Hover/Down/Focus/Disabled 五态）、`toggle` 药丸开关、`input`（聚焦描边 + 闪烁光标）、`list`（选中条 + 行悬停 + 内嵌细滚动条）、`scrollbar`、`dialog`（阴影卡片 + 取消/确定）；落地页 = 设置第 8 页「控件」（`kernel/src/uilab.rs`，`lab` 命令直达）：点按钮计数、点输入框打字（`ui::handle_lab_keys` 路由键盘）、点行切换选中并带滚动、点轨道跳位、开关、模态对话框 |
 | P5-5 | 应用框架 | `aster-app`：事件循环、窗口创建、绘制上下文；一个 app 一个 ELF |
 | P5-6 | 内置应用 | 终端（真 shell）、文件管理器、文本编辑器、系统监视、设置（**设置面板 v0.9 已先行落地，见下**） |
 | P5-7 | 字体与图标 | 灰度抗锯齿、图标集、中文字库按需加载（不塞进内核） |

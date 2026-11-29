@@ -47,6 +47,18 @@ pub fn tick() {
 
     let mut want = handle_mouse();
 
+    // 控件页的悬停高亮 + 键盘输入（输入框聚焦时字符先被它吃掉，不进终端）
+    if crate::settings::page() == 7 && fb::win_state(1) == 1 {
+        let w = fb::win(1);
+        let (mx, my) = input::mouse_pos();
+        if crate::uilab::set_hover(crate::uilab::hover_at(w, mx, my)) {
+            want = true;
+        }
+        if handle_lab_keys() {
+            want = true;
+        }
+    }
+
     // APK 帧回调：30ms 一拍，交给 dex 跑 Main.frame()V，跑完就重绘
     if crate::shell::app_active() {
         let now = timer::now_ms();
@@ -70,6 +82,24 @@ pub fn tick() {
         redraw();
     }
     crate::cursor::update();
+}
+
+/// 控件页的键盘：只在设置窗口聚焦、无前台任务时把字符交给 uilab
+fn handle_lab_keys() -> bool {
+    if fb::focus() != 1 || crate::tty::fg() != 0 {
+        return false;
+    }
+    let mut want = false;
+    while let Some(c) = input::read_char() {
+        if crate::uilab::key(c) {
+            want = true;
+        } else {
+            // 输入框没聚焦时打回字符环，让终端/内核 shell 照常收
+            input::push_char(c);
+            break;
+        }
+    }
+    want
 }
 
 pub fn redraw() {
@@ -213,6 +243,21 @@ fn handle_mouse() -> bool {
                     crate::cursor::invalidate();
                     want = true;
                     continue;
+                }
+                // "控件"页（设置第 8 页）先吃点击：按钮 / 输入框 / 列表 / 滚动条 / 对话框
+                if i == 1 && crate::settings::page() == 7 {
+                    let hv = crate::uilab::hover_at(w0, x, y);
+                    crate::uilab::set_hover(hv);
+                    if let Some(a) = crate::uilab::hit(w0, x, y) {
+                        crate::uilab::act(a);
+                        want = true;
+                        continue;
+                    }
+                    if crate::uilab::dialog_open() {
+                        // 对话框开着时点空白也吞掉，避免误拖窗口
+                        want = true;
+                        continue;
+                    }
                 }
                 // 设置面板：导航、壁纸色卡、用户行、电源按钮
                 if i == 1 {

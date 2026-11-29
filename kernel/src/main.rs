@@ -11,6 +11,8 @@ mod ex3;
 mod elf;
 mod power;
 mod settings;
+mod widgets;
+mod uilab;
 mod fb;
 mod frame;
 mod font;
