@@ -94,7 +94,7 @@ impl Vma {
     }
 }
 
-pub const VMA_MAX: usize = 6;
+pub const VMA_MAX: usize = 8;
 
 /// 用户段布局（虚拟地址 = 物理地址，恒等映射）
 /// 任务 A 占第一个 2 MiB 块，任务 B 占第二个 —— 目前共用一张 TTBR0 页表，
@@ -130,6 +130,14 @@ pub mod user_va {
     pub const LIB_TEXT_SIZE: u64 = 0x3000;   // 最多 12 KiB
     pub const LIB_DATA: u64 = 0x4442_8000;   // .so 的数据段起点（EL0 可读写）
     pub const LIB_DATA_MAX: u64 = 0x4443_0000; // 数据段上限 32 KiB
+    /// 库槽数量：每槽 12 KiB 代码 + 32 KiB 数据，相邻槽间隔 0xB000
+    pub const LIB_SLOTS: usize = 2;
+    pub const LIB_SLOT_STRIDE: u64 = 0xB000;
+    /// 第 slot 个库槽的（代码起点, 数据起点）；库按链接地址 0x4442_5000 装进槽需平移
+    pub const fn lib_slot(slot: usize) -> (u64, u64) {
+        let t = LIB_TEXT + (slot as u64) * LIB_SLOT_STRIDE;
+        (t, t + LIB_TEXT_SIZE)
+    }
 }
 
 pub const USER_CODE: u64 = slot_a::CODE;
@@ -375,6 +383,22 @@ pub fn new_space() -> Option<Space> {
         flags: VMA_R | VMA_W,
         grow: 0,
     };
+    // 第二个库槽（vmas[5] 代码 / vmas[6] 数据）：同一任务可同时装两个 .so
+    let (t1, d1) = user_va::lib_slot(1);
+    vmas[5] = Vma {
+        start: t1,
+        end: t1,
+        limit: t1 + user_va::LIB_TEXT_SIZE,
+        flags: VMA_R | VMA_X,
+        grow: 0,
+    };
+    vmas[6] = Vma {
+        start: d1,
+        end: d1,
+        limit: d1 + (user_va::LIB_DATA_MAX - user_va::LIB_DATA),
+        flags: VMA_R | VMA_W,
+        grow: 0,
+    };
     vmas[0] = Vma {
         start: user_va::CODE,
         end: user_va::CODE + user_va::CODE_SIZE,
@@ -407,7 +431,7 @@ pub fn new_space() -> Option<Space> {
         data_end: user_va::DATA + user_va::DATA_SIZE,
         stack_low: user_va::STACK_BASE,
         vmas,
-        nvma: 5,
+        nvma: 7,
     })
 }
 

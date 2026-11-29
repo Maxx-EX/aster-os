@@ -15,3 +15,9 @@ int demo_add(int a, int b) {
 }
 
 int demo_magic(void) { return *demo_ptr; }
+
+/* 外部符号：定义在 libm.so 里，本库只声明 —— 链接时产生一条 JUMP_SLOT，
+ * 装库时由内核从另一个库槽的导出表解析（跨库重定位）。
+ */
+extern int mul2(int x);
+int demo_sq(int x) { return mul2(x); }

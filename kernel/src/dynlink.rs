@@ -108,14 +108,33 @@ pub struct SoLoad {
     pub pages: u32,
     pub text_end: u64,
     pub data_end: u64,
+    /// 链接基址到实际槽基址的平移量（槽 0 时为 0）
+    pub delta: u64,
 }
 
-pub fn load_so(sp: &mut Space, bytes: &[u8]) -> Result<SoLoad, &'static str> {
+pub fn load_so(sp: &mut Space, bytes: &[u8], slot: usize) -> Result<SoLoad, &'static str> {
+    if slot >= mmu::user_va::LIB_SLOTS {
+        return Err("库槽号越界");
+    }
     let mut ps = [Phdr { typ: 0, off: 0, vaddr: 0, filesz: 0, memsz: 0, flags: 0 }; 8];
     let n = phdrs(bytes, &mut ps)?;
+    // 链接基址：最小可执行 PT_LOAD 的 vaddr（库脚本里是 0x4442_5000）
+    let mut link_base = u64::MAX;
+    for p in &ps[..n] {
+        if p.typ == PT_LOAD && p.memsz != 0 && p.flags & PF_X != 0 && p.vaddr != 0 {
+            link_base = link_base.min(p.vaddr);
+        }
+    }
+    if link_base == u64::MAX {
+        return Err("库没有可执行段（链接时要 -shared）");
+    }
+    let (slot_text, slot_data) = mmu::user_va::lib_slot(slot);
+    let delta = slot_text.wrapping_sub(link_base);
+    let slot_end = slot_data + (mmu::user_va::LIB_DATA_MAX - mmu::user_va::LIB_DATA);
+
     let mut pages = 0u32;
-    let mut text_end = mmu::user_va::LIB_TEXT;
-    let mut data_end = mmu::user_va::LIB_DATA;
+    let mut text_end = slot_text;
+    let mut data_end = slot_data;
     let mut have_dyn = false;
 
     for p in &ps[..n] {
@@ -129,15 +148,14 @@ pub fn load_so(sp: &mut Space, bytes: &[u8]) -> Result<SoLoad, &'static str> {
         if p.vaddr == 0 && p.filesz <= 0x1000 {
             continue;
         }
-        let exec = p.flags & PF_X != 0;
-        if p.vaddr < mmu::user_va::LIB_TEXT
-            || p.vaddr + p.memsz > mmu::user_va::LIB_DATA_MAX
-        {
-            return Err("库段不在库区 0x44425000..0x44430000 内（链接脚本要固定地址）");
+        let va0 = p.vaddr.wrapping_add(delta);
+        if va0 < slot_text || va0.saturating_add(p.memsz) > slot_end {
+            return Err("库段放不进本槽（槽 0 0x44425000 / 槽 1 0x44430000，各 44 KiB）");
         }
+        let exec = p.flags & PF_X != 0;
         let np = ((p.memsz + 0xFFF) >> 12) as u64;
         for i in 0..np {
-            let va = p.vaddr + i * 0x1000;
+            let va = va0 + i * 0x1000;
             let pa = mmu::map_lib_page(sp, va, exec).ok_or("库区页帧耗尽")?;
             let start = i * 0x1000;
             let flen = p.filesz.saturating_sub(start).min(0x1000) as usize;
@@ -157,20 +175,20 @@ pub fn load_so(sp: &mut Space, bytes: &[u8]) -> Result<SoLoad, &'static str> {
             pages += 1;
         }
         if exec {
-            text_end = text_end.max(p.vaddr + p.memsz);
+            text_end = text_end.max(va0 + p.memsz);
         } else {
-            data_end = data_end.max(p.vaddr + p.memsz);
+            data_end = data_end.max(va0 + p.memsz);
         }
     }
     if !have_dyn {
         return Err("库没有 PT_DYNAMIC（链接时要 -shared）");
     }
-    mmu::grow_lib_vma(sp, 3, text_end);
-    mmu::grow_lib_vma(sp, 4, data_end);
+    mmu::grow_lib_vma(sp, 3 + slot * 2, text_end);
+    mmu::grow_lib_vma(sp, 4 + slot * 2, data_end);
     unsafe {
         core::arch::asm!("dsb ish", "isb");
     }
-    Ok(SoLoad { pages, text_end, data_end })
+    Ok(SoLoad { pages, text_end, data_end, delta })
 }
 
 // ------------------------------ 解析 .dynamic ------------------------------
@@ -348,6 +366,127 @@ pub fn lookup(bytes: &[u8], name: &str) -> Option<u64> {
     lookup_in(&[bytes], name)
 }
 
+// ---------------------- 跨库导出表（GLOB_DAT / JUMP_SLOT 解析用） ----------------------
+// 每个装进来的库把 STB_GLOBAL 的 FUNC/OBJECT 记进这张表，后装的库就能
+// 解析到先装库里的符号 —— 这就是"两个 .so 同时驻留 + 互相调用"的基础。
+
+const EXPORT_MAX: usize = 96;
+static mut EXPORT_NAME: [&'static str; EXPORT_MAX] = [""; EXPORT_MAX];
+static mut EXPORT_ADDR: [u64; EXPORT_MAX] = [0; EXPORT_MAX];
+static mut EXPORT_SLOT: [u8; EXPORT_MAX] = [0; EXPORT_MAX];
+static mut EXPORT_N: usize = 0;
+
+/// 地址空间换了（新任务 / exec）就整表清空，免得把上一个任务的库地址带过来
+pub fn clear_exports() {
+    unsafe {
+        EXPORT_N = 0;
+    }
+}
+
+/// 卸载/覆盖某个槽时，把该槽的导出项作废
+pub fn drop_slot_exports(slot: u8) {
+    unsafe {
+        let mut i = 0;
+        while i < EXPORT_N {
+            if EXPORT_SLOT[i] == slot {
+                EXPORT_NAME[i] = "";
+                EXPORT_ADDR[i] = 0;
+            }
+            i += 1;
+        }
+    }
+}
+
+pub fn export_count() -> usize {
+    unsafe { EXPORT_N }
+}
+
+fn push_export(name: &'static str, addr: u64, slot: u8) {
+    if name.is_empty() || addr == 0 {
+        return;
+    }
+    unsafe {
+        let mut i = 0;
+        while i < EXPORT_N {
+            if EXPORT_NAME[i] == name && EXPORT_SLOT[i] == slot {
+                EXPORT_ADDR[i] = addr;
+                return;
+            }
+            i += 1;
+        }
+        if EXPORT_N < EXPORT_MAX {
+            let k = EXPORT_N;
+            EXPORT_NAME[k] = name;
+            EXPORT_ADDR[k] = addr;
+            EXPORT_SLOT[k] = slot;
+            EXPORT_N = k + 1;
+        }
+    }
+}
+
+/// 遍历 .dynsym，把有值的全局符号记进导出表（地址已按槽平移）
+pub fn register_exports(bytes: &[u8], delta: u64, slot: u8) -> usize {
+    let mut ps = [Phdr { typ: 0, off: 0, vaddr: 0, filesz: 0, memsz: 0, flags: 0 }; 8];
+    let n = match phdrs(bytes, &mut ps) {
+        Ok(n) => n,
+        Err(_) => return 0,
+    };
+    let (info, _) = match dynamic(bytes, &ps, n) {
+        Ok(Some(x)) => x,
+        _ => return 0,
+    };
+    let cnt = sym_count(bytes, &ps, n, &info);
+    let limit = if cnt > 0 && cnt < 4096 { cnt } else { 256 };
+    let mut added = 0usize;
+    for i in 1..limit {
+        let nm = sym_name(bytes, &ps, n, &info, i);
+        if nm.is_empty() {
+            continue;
+        }
+        if let Some(v) = sym_value(bytes, &ps, n, &info, i) {
+            if v != 0 {
+                push_export(nm, v.wrapping_add(delta), slot);
+                added += 1;
+            }
+        }
+    }
+    added
+}
+
+/// 按名字在某个槽的导出里查
+pub fn find_in_slot(slot: u8, name: &str) -> Option<u64> {
+    if name.is_empty() {
+        return None;
+    }
+    unsafe {
+        let mut i = 0;
+        while i < EXPORT_N {
+            if EXPORT_SLOT[i] == slot && EXPORT_ADDR[i] != 0 && EXPORT_NAME[i] == name {
+                return Some(EXPORT_ADDR[i]);
+            }
+            i += 1;
+        }
+    }
+    None
+}
+
+/// 跨所有已装库查（后装的优先看自己的槽，这里按登记顺序先到先得）
+pub fn find_any(name: &str) -> Option<u64> {
+    if name.is_empty() {
+        return None;
+    }
+    unsafe {
+        let mut i = 0;
+        while i < EXPORT_N {
+            if EXPORT_ADDR[i] != 0 && EXPORT_NAME[i] == name {
+                return Some(EXPORT_ADDR[i]);
+            }
+            i += 1;
+        }
+    }
+    None
+}
+
 #[derive(Default, Clone, Copy)]
 pub struct LinkStats {
     pub rel_relative: u32,
@@ -372,6 +511,7 @@ fn apply_rela(
     va: u64,
     size: u64,
     libs: &[&[u8]],
+    delta: u64,
     st: &mut LinkStats,
 ) -> Result<(), &'static str> {
     if va == 0 || size == 0 {
@@ -393,20 +533,26 @@ fn apply_rela(
         let sym = (r_info >> 32) as usize;
         match typ {
             R_AARCH64_RELATIVE => {
-                write_u64(sp, r_off, add)?;
+                // 装进非零槽时，写入目标与 addend 都要按槽基址平移
+                write_u64(sp, r_off.wrapping_add(delta), add.wrapping_add(delta))?;
                 st.rel_relative += 1;
             }
             R_AARCH64_GLOB_DAT | R_AARCH64_JUMP_SLOT => {
                 let name = sym_name(bytes, ps, n, info, sym);
-                let v = if let Some(v) = lookup_in(libs, name) {
+                // 查找顺序：已装载库的导出表（跨库）→ 附加模块 → 本库自身
+                let v = if let Some(v) = find_any(name) {
+                    v
+                } else if let Some(v) = lookup_in(libs, name) {
                     v
                 } else {
-                    sym_value(bytes, ps, n, info, sym).unwrap_or(0)
+                    sym_value(bytes, ps, n, info, sym).map_or(0, |x| x.wrapping_add(delta))
                 };
                 if v == 0 {
-                    return Err("GLOB_DAT/JUMP_SLOT 的符号所有库里都没有");
+                    // 没装依赖库时先跳过（装齐后重打一遍就能接上），不整库失败
+                    st.skipped += 1;
+                    continue;
                 }
-                write_u64(sp, r_off, v)?;
+                write_u64(sp, r_off.wrapping_add(delta), v)?;
                 if typ == R_AARCH64_JUMP_SLOT {
                     st.rel_jump += 1;
                 } else {
@@ -414,8 +560,10 @@ fn apply_rela(
                 }
             }
             R_AARCH64_ABS64 => {
-                let v = sym_value(bytes, ps, n, info, sym).unwrap_or(0) + add;
-                write_u64(sp, r_off, v)?;
+                let v = sym_value(bytes, ps, n, info, sym)
+                    .map_or(0, |x| x.wrapping_add(delta))
+                    .wrapping_add(add);
+                write_u64(sp, r_off.wrapping_add(delta), v)?;
                 st.rel_glob += 1;
             }
             _ => st.skipped += 1,
@@ -426,7 +574,12 @@ fn apply_rela(
 
 /// 主入口：给一个已装好的镜像（库或主程序）打重定位。
 /// libs 是可用来解析 GLOB_DAT/JUMP_SLOT 的其它模块（按顺序查符号）。
-pub fn relocate(sp: &mut Space, bytes: &[u8], libs: &[&[u8]]) -> Result<LinkStats, &'static str> {
+pub fn relocate(
+    sp: &mut Space,
+    bytes: &[u8],
+    libs: &[&[u8]],
+    delta: u64,
+) -> Result<LinkStats, &'static str> {
     let mut ps = [Phdr { typ: 0, off: 0, vaddr: 0, filesz: 0, memsz: 0, flags: 0 }; 8];
     let n = phdrs(bytes, &mut ps)?;
     let (info, _) = match dynamic(bytes, &ps, n)? {
@@ -434,11 +587,11 @@ pub fn relocate(sp: &mut Space, bytes: &[u8], libs: &[&[u8]]) -> Result<LinkStat
         None => return Ok(LinkStats::default()),
     };
     let mut st = LinkStats::default();
-    apply_rela(sp, bytes, &ps, n, &info, info.rela, info.relasz, libs, &mut st)?;
+    apply_rela(sp, bytes, &ps, n, &info, info.rela, info.relasz, libs, delta, &mut st)?;
     if info.jmprel != 0 && info.pltrelsz != 0 {
         // PLT 重定位：PLTREL=DT_RELA(7) 才按 Rela 处理；DT_REL(17) 不支持
         if info.pltrel_kind == 7 || info.pltrel_kind == 0 {
-            apply_rela(sp, bytes, &ps, n, &info, info.jmprel, info.pltrelsz, libs, &mut st)?;
+            apply_rela(sp, bytes, &ps, n, &info, info.jmprel, info.pltrelsz, libs, delta, &mut st)?;
         }
     }
     unsafe {

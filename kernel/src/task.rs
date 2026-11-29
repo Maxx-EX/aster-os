@@ -19,10 +19,36 @@ unsafe impl Sync for PBuf {}
 static PBUF: PBuf = PBuf(core::cell::UnsafeCell::new([0u8; 32768]));
 
 /// 已装载共享库的原始字节（dlsym 要按 .dynsym 查符号，不能只留页）
+/// 两个槽 = 同一任务可以同时驻留两个 .so（槽 0 库区 0x4442_5000、槽 1 0x4443_0000）
 struct SoBuf(core::cell::UnsafeCell<[u8; 32768]>);
 unsafe impl Sync for SoBuf {}
-static SO_BUF: SoBuf = SoBuf(core::cell::UnsafeCell::new([0u8; 32768]));
-static SO_LEN: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
+static SO_BUF0: SoBuf = SoBuf(core::cell::UnsafeCell::new([0u8; 32768]));
+static SO_BUF1: SoBuf = SoBuf(core::cell::UnsafeCell::new([0u8; 32768]));
+static SO_LEN: [core::sync::atomic::AtomicUsize; 2] = [
+    core::sync::atomic::AtomicUsize::new(0),
+    core::sync::atomic::AtomicUsize::new(0),
+];
+static SO_USED: [core::sync::atomic::AtomicBool; 2] = [
+    core::sync::atomic::AtomicBool::new(false),
+    core::sync::atomic::AtomicBool::new(false),
+];
+/// 上一次 dlopen 看到的一级页表物理地址；变了说明换了任务/exec，库表要重来
+static LAST_SPHYS: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+
+fn so_buf(slot: usize) -> &'static mut [u8] {
+    unsafe {
+        let p = if slot == 0 { SO_BUF0.0.get() } else { SO_BUF1.0.get() };
+        &mut *p
+    }
+}
+
+fn reset_libs() {
+    crate::dynlink::clear_exports();
+    for i in 0..2 {
+        SO_USED[i].store(false, Ordering::SeqCst);
+        SO_LEN[i].store(0, Ordering::SeqCst);
+    }
+}
 
 fn pick(disk: &str, emb: &'static [u8], emb_size: usize) -> (&'static [u8], usize) {
     let buf = unsafe { &mut *PBUF.0.get() };
@@ -352,7 +378,17 @@ pub fn run_named(name: &str, args: &str) -> Result<u64, &'static str> {
             p.add(args.len()).write(0);
         }
     }
-    crate::println!("[EXEC] {}{}{}（entry {:#x}）", name, if args.is_empty() { "" } else { " " }, args, entry);
+    crate::println!(
+        "[EXEC] {}{}{}（entry {:#x}）mapped_data={} mapped_code={} nvma={} l3={:#x}",
+        name,
+        if args.is_empty() { "" } else { " " },
+        args,
+        entry,
+        mmu::mapped(&sp, mmu::user_va::DATA),
+        mmu::mapped(&sp, mmu::user_va::CODE),
+        sp.nvma,
+        sp.l3
+    );
     if sched::spawn(sp).is_none() {
         return Err("任务表已满");
     }
@@ -361,9 +397,18 @@ pub fn run_named(name: &str, args: &str) -> Result<u64, &'static str> {
     Ok(go_user_args(entry, a, args.len() as u64))
 }
 
-/// P4-6：把盘上的 .so 装到当前任务的库区并打重定位（RELATIVE / GLOB_DAT / JUMP_SLOT）
+/// P4-6：把 .so 装进当前任务的空闲库槽并打重定位（RELATIVE / GLOB_DAT / JUMP_SLOT）
+/// 返回 handle（1 = 槽 0，2 = 槽 1）；同一任务最多同时驻留两个库。
 pub fn dlopen(path: &str) -> Result<i32, &'static str> {
-    let buf = unsafe { &mut *SO_BUF.0.get() };
+    let sp = sched::current_space().ok_or("当前任务没有地址空间")?;
+    let l1 = sp.l1;
+    if LAST_SPHYS.swap(l1, Ordering::SeqCst) != l1 {
+        reset_libs();
+    }
+    let slot = (0..2)
+        .find(|&i| !SO_USED[i].load(Ordering::SeqCst))
+        .ok_or("两个库槽都满了（同一任务最多同时装 2 个 .so）")?;
+    let buf = so_buf(slot);
     let n = match crate::afs::read_file(path, buf) {
         Ok(n) if n > 0 && n <= buf.len() => n,
         _ => {
@@ -373,35 +418,47 @@ pub fn dlopen(path: &str) -> Result<i32, &'static str> {
             m
         }
     };
+    crate::dynlink::drop_slot_exports(slot as u8);
     let bytes = &buf[..n];
-    let sp = sched::current_space().ok_or("当前任务没有地址空间")?;
-    let so = crate::dynlink::load_so(sp, bytes)?;
-    let st = crate::dynlink::relocate(sp, bytes, &[])?;
-    SO_LEN.store(n, core::sync::atomic::Ordering::SeqCst);
+    let so = crate::dynlink::load_so(sp, bytes, slot)?;
+    let st = crate::dynlink::relocate(sp, bytes, &[], so.delta)?;
+    let ex = crate::dynlink::register_exports(bytes, so.delta, slot as u8);
+    SO_LEN[slot].store(n, Ordering::SeqCst);
+    SO_USED[slot].store(true, Ordering::SeqCst);
     crate::println!(
-        "[SO] 装载 {}：{} 页  代码结束 {:#x}  数据结束 {:#x}；重定位 RELATIVE {} / GLOB_DAT {} / JUMP_SLOT {} / 跳过 {}",
+        "[SO] 装载 {} → 槽 {}：{} 页  代码 {:#x} 数据 {:#x} 平移 {:#x}；RELATIVE {} / GLOB_DAT {} / JUMP_SLOT {} / 跳过 {}；导出 {} 个",
         path,
+        slot,
         so.pages,
         so.text_end,
         so.data_end,
+        so.delta,
         st.rel_relative,
         st.rel_glob,
         st.rel_jump,
-        st.skipped
+        st.skipped,
+        ex
     );
-    Ok(1)
+    Ok(slot as i32 + 1)
 }
 
-/// P4-6：在刚装载的那个库里按名字取导出符号地址（等价 dlsym）
+/// P4-6：在指定库里按名字取导出符号地址（等价 dlsym）
 pub fn dlsym(handle: i32, name: &str) -> i64 {
-    if handle != 1 || name.is_empty() {
+    if !(1..=2).contains(&handle) || name.is_empty() {
         return -1;
     }
-    let n = SO_LEN.load(core::sync::atomic::Ordering::SeqCst);
+    let slot = (handle - 1) as usize;
+    if !SO_USED[slot].load(Ordering::SeqCst) {
+        return -1;
+    }
+    if let Some(v) = crate::dynlink::find_in_slot(slot as u8, name) {
+        return v as i64;
+    }
+    let n = SO_LEN[slot].load(Ordering::SeqCst);
     if n == 0 {
         return -1;
     }
-    let buf = unsafe { &*SO_BUF.0.get() };
+    let buf = so_buf(slot);
     match crate::dynlink::lookup(&buf[..n], name) {
         Some(v) => v as i64,
         None => -1,

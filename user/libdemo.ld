@@ -4,12 +4,12 @@
 SECTIONS
 {
   . = 0x44425000 ;
-  .text : { *(.text .text.*) }
+  .text : { *(.text .text.*) *(.plt .plt.*) }
   . = ALIGN(8) ;
   .rodata : { *(.rodata .rodata.*) }
 
   . = 0x44428000 ;
-  .data : { *(.data .data.*) *(.got .got.*) }
+  .data : { *(.data .data.*) *(.got .got.*) *(.got.plt .got.plt.*) }
   .bss : { *(.bss .bss.*) *(COMMON) }
   .dynamic : { *(.dynamic) }
 
