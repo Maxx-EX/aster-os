@@ -187,6 +187,30 @@ $(LIBDEMO_SO): $(B)/uobj/libdemo.o user/libdemo.ld
 		-T user/libdemo.ld -o $@ $<
 	@echo "[BUILD] 共享库 libdemo.so: $$(stat -c%s $@) bytes"
 
+LDASTER_SO := $(B)/lib/ld-aster.so
+LDSO_ELF   := $(B)/user/ldso.elf
+
+$(B)/uobj/ldaster.o: user/ldaster.c
+	@mkdir -p $(B)/uobj
+	$(CROSS)-gcc -c -Os -fno-pic -mgeneral-regs-only -ffreestanding -nostdlib \
+	    -Wall -Wextra $< -o $@
+
+$(LDASTER_SO): $(B)/uobj/ldaster.o user/libdemo.ld
+	@mkdir -p $(B)/lib
+	$(CROSS)-ld -shared -z notext -z max-page-size=0x1000 \
+		-T user/libdemo.ld -o $@ $<
+	@echo "[BUILD] ld-aster.so: $$(stat -c%s $@) bytes"
+
+$(B)/uobj/ldso.o: user/ldso.c
+	@mkdir -p $(B)/uobj
+	$(CROSS)-gcc -c -Os -mgeneral-regs-only -ffreestanding -nostdlib \
+	    -Wall -Wextra -I$(LIBC_INC) $< -o $@
+
+$(LDSO_ELF): $(B)/uobj/ldso.o $(LIBC_START) $(LIBC_A) $(LIBC_DIR)/aster_user.ld
+	$(CROSS)-ld -T $(LIBC_DIR)/aster_user.ld -z max-page-size=0x1000 -o $@ \
+	    $(B)/uobj/ldso.o $(LIBC_START) $(LIBC_A)
+	@echo "[BUILD] ld-aster 自检 ELF: $$(stat -c%s $@) bytes"
+
 $(B)/uobj/sotest.o: user/sotest.c
 	@mkdir -p $(B)/uobj
 	$(CROSS)-gcc -c -Os -mgeneral-regs-only -ffreestanding -nostdlib \
@@ -289,7 +313,7 @@ $(FSS_BIN): $(B)/user/fss.elf
 # ---------- 1. 内核（Rust + C） ----------
 kernel: $(KBIN)
 
-$(KBIN): $(XCE_BIN) $(B)/tools/libast.so $(B)/tools/dlmain.elf $(USER_BIN) $(FAULT_BIN) $(BUSY_BIN) $(ISO_BIN) $(FP_BIN) $(WX_BIN) $(YL_BIN) $(FSS_BIN) $(SLP_BIN) $(FORK_BIN) $(COW_BIN) $(EXECD_BIN) $(WAITZ_BIN) $(THRD_BIN) $(LIBCDEMO_ELF) $(TOOL_ELFS) $(LIBDEMO_SO) $(SOTEST_ELF)
+$(KBIN): $(XCE_BIN) $(B)/tools/libast.so $(B)/tools/dlmain.elf $(USER_BIN) $(FAULT_BIN) $(BUSY_BIN) $(ISO_BIN) $(FP_BIN) $(WX_BIN) $(YL_BIN) $(FSS_BIN) $(SLP_BIN) $(FORK_BIN) $(COW_BIN) $(EXECD_BIN) $(WAITZ_BIN) $(THRD_BIN) $(LIBCDEMO_ELF) $(TOOL_ELFS) $(LIBDEMO_SO) $(SOTEST_ELF) $(LDASTER_SO) $(LDSO_ELF)
 	@mkdir -p $(B)
 	@test -f boot/keys/boot.key || python3 tools/aster-sign.py keygen
 	@python3 tools/aster-sign.py --build-id "aster-$(BOARD)" gen-ex3
@@ -315,6 +339,8 @@ $(KBIN): $(XCE_BIN) $(B)/tools/libast.so $(B)/tools/dlmain.elf $(USER_BIN) $(FAU
 	    ASTER_USER_ECHO_ELF="$(CURDIR)/$(B)/tools/echo.elf" \
 	    ASTER_LIBDEMO_SO="$(CURDIR)/$(LIBDEMO_SO)" \
 	    ASTER_SOTEST_ELF="$(CURDIR)/$(SOTEST_ELF)" \
+	    ASTER_LDASTER_SO="$(CURDIR)/$(LDASTER_SO)" \
+	    ASTER_LDSO_ELF="$(CURDIR)/$(LDSO_ELF)" \
 	    ASTER_LIBAST_SO="$(CURDIR)/$(B)/tools/libast.so" \
 	    ASTER_DLMAIN_ELF="$(CURDIR)/$(B)/tools/dlmain.elf" \
 	    cargo build --release $(CARGO_FEAT)
@@ -353,7 +379,7 @@ run: image
 # 图形 + 远程：画面走 VNC（默认 5901），命令行走 TCP（默认 4444）
 # 磁盘镜像：AsterDisk 头 + AsterFS 根目录，顺手把用户程序打进根目录，
 # 开机后 `load hello` 直接读盘装载（不再靠内核里的 include_bytes!）
-img: sign $(LIBCDEMO_ELF) $(LIBDEMO_SO) $(SOTEST_ELF) $(ELFD_ELF) $(ELFB_ELF) $(DFAULT_BIN) $(UMAP_BIN) $(STKF_BIN) $(SLP_BIN) $(FORK_BIN) $(COW_BIN) $(EXECD_BIN) $(WAITZ_BIN) $(THRD_BIN) $(USER_BIN) $(FAULT_BIN) $(BUSY_BIN) $(ISO_BIN) $(FP_BIN) $(WX_BIN) $(YL_BIN) $(FILE_BIN) $(FSS_BIN) $(KBIN)
+img: sign $(LIBCDEMO_ELF) $(LIBDEMO_SO) $(SOTEST_ELF) $(LDASTER_SO) $(LDSO_ELF) $(ELFD_ELF) $(ELFB_ELF) $(DFAULT_BIN) $(UMAP_BIN) $(STKF_BIN) $(SLP_BIN) $(FORK_BIN) $(COW_BIN) $(EXECD_BIN) $(WAITZ_BIN) $(THRD_BIN) $(USER_BIN) $(FAULT_BIN) $(BUSY_BIN) $(ISO_BIN) $(FP_BIN) $(WX_BIN) $(YL_BIN) $(FILE_BIN) $(FSS_BIN) $(KBIN)
 	@mkdir -p build
 	@python3 tools/mkafs.py $(IMG) $(IMG_MB) \
 	    split:kernel=$(KBIN) manifest.txt=$(B)/manifest.txt hello=$(USER_BIN) fault=$(FAULT_BIN) busy=$(BUSY_BIN) \
@@ -361,6 +387,7 @@ img: sign $(LIBCDEMO_ELF) $(LIBDEMO_SO) $(SOTEST_ELF) $(ELFD_ELF) $(ELFB_ELF) $(
 	    note.txt=README.md fss=$(FSS_BIN) dfault=$(DFAULT_BIN) unmap=$(UMAP_BIN) stackf=$(STKF_BIN) slp=$(SLP_BIN) fork=$(FORK_BIN) cow=$(COW_BIN) execd=$(EXECD_BIN) waitz=$(WAITZ_BIN) thrd=$(THRD_BIN) elfdemo=$(ELFD_ELF) libcdemo=$(LIBCDEMO_ELF) elfbss=$(ELFB_ELF) \
 	    ls=$(B)/tools/ls.elf cat=$(B)/tools/cat.elf echo=$(B)/tools/echo.elf \
 	    libdemo.so=$(LIBDEMO_SO) sotest=$(SOTEST_ELF) \
+	    ld-aster.so=$(LDASTER_SO) ldso=$(LDSO_ELF) \
 	    libast.so=$(B)/tools/libast.so dlmain=$(B)/tools/dlmain.elf
 
 # 引导器不再内嵌内核：自己由 QEMU 的 loader 装到 0x40180000（让开 0x40000000

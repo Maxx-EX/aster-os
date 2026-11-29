@@ -955,6 +955,13 @@ pub fn run() -> ! {
             continue;
         }
         // P4-6：动态链接验收（dlopen libdemo.so → dlsym → 真调用）
+        if line == "ldso" {
+            match crate::task::run_named("ldso", "") {
+                Ok(_) => {}
+                Err(e) => println!("  [LDSO] 起不来：{}", e),
+            }
+            continue;
+        }
         if line == "dyn" {
             match crate::task::run_named("sotest", "") {
                 Ok(_) => {}

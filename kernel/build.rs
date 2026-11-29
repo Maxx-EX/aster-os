@@ -74,6 +74,8 @@ fn main() {
         ("ASTER_USER_ECHO_ELF",  "USER_ECHO",  "../build/tools/echo.elf"),
         ("ASTER_LIBDEMO_SO",     "USER_LIBDEMO", "../build/lib/libdemo.so"),
         ("ASTER_SOTEST_ELF",     "USER_SOTEST", "../build/user/sotest.elf"),
+        ("ASTER_LDASTER_SO",     "USER_LDASTER", "../build/lib/ld-aster.so"),
+        ("ASTER_LDSO_ELF",       "USER_LDSO",  "../build/user/ldso.elf"),
         ("ASTER_LIBAST_SO",      "USER_LIBAST", "../build/tools/libast.so"),
         ("ASTER_DLMAIN_ELF",     "USER_DLMAIN", "../build/tools/dlmain.elf"),
     ] {

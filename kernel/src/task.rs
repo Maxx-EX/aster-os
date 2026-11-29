@@ -266,6 +266,8 @@ fn embed_lookup(name: &str) -> Option<&'static [u8]> {
         "echo" => (USER_ECHO, USER_ECHO_SIZE),
         "sotest" => (USER_SOTEST, USER_SOTEST_SIZE),
         "libdemo.so" => (USER_LIBDEMO, USER_LIBDEMO_SIZE),
+        "ld-aster.so" => (USER_LDASTER, USER_LDASTER_SIZE),
+        "ldso" => (USER_LDSO, USER_LDSO_SIZE),
         _ => return None,
     };
     if pair.1 == 0 {

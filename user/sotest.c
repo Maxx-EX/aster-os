@@ -5,6 +5,7 @@
 #include <aster/sys.h>
 
 int main(void) {
+    printf("SOTEST-ENTER\n");
     long h = ast_sys1(1060, (long)"libdemo.so");
     if (h <= 0) {
         printf("SOTEST-BAD dlopen=%ld\n", h);
