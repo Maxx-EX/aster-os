@@ -522,6 +522,16 @@ pub extern "C" fn svc_handler(esr: u64, frame: *mut u64) -> u64 {
                 println!("[SO] dlsym({}) → {:#x}", name, v);
                 v
             }
+            1062 => {
+                // dlclose：handle → 卸掉那个库槽
+                match crate::task::dlclose(a0 as i32) {
+                    Ok(n) => n as i64,
+                    Err(e) => {
+                        println!("[SO] dlclose({}) 失败：{}", a0 as i32, e);
+                        -2i64
+                    }
+                }
+            }
             1000 => {
                 let blocked = crate::sched::block_current(frame, a0);
                 println!(

@@ -94,7 +94,7 @@ impl Vma {
     }
 }
 
-pub const VMA_MAX: usize = 8;
+pub const VMA_MAX: usize = 12;
 
 /// 用户段布局（虚拟地址 = 物理地址，恒等映射）
 /// 任务 A 占第一个 2 MiB 块，任务 B 占第二个 —— 目前共用一张 TTBR0 页表，
@@ -131,7 +131,7 @@ pub mod user_va {
     pub const LIB_DATA: u64 = 0x4442_8000;   // .so 的数据段起点（EL0 可读写）
     pub const LIB_DATA_MAX: u64 = 0x4443_0000; // 数据段上限 32 KiB
     /// 库槽数量：每槽 12 KiB 代码 + 32 KiB 数据，相邻槽间隔 0xB000
-    pub const LIB_SLOTS: usize = 2;
+    pub const LIB_SLOTS: usize = 4;
     pub const LIB_SLOT_STRIDE: u64 = 0xB000;
     /// 第 slot 个库槽的（代码起点, 数据起点）；库按链接地址 0x4442_5000 装进槽需平移
     pub const fn lib_slot(slot: usize) -> (u64, u64) {
@@ -383,22 +383,25 @@ pub fn new_space() -> Option<Space> {
         flags: VMA_R | VMA_W,
         grow: 0,
     };
-    // 第二个库槽（vmas[5] 代码 / vmas[6] 数据）：同一任务可同时装两个 .so
-    let (t1, d1) = user_va::lib_slot(1);
-    vmas[5] = Vma {
-        start: t1,
-        end: t1,
-        limit: t1 + user_va::LIB_TEXT_SIZE,
-        flags: VMA_R | VMA_X,
-        grow: 0,
-    };
-    vmas[6] = Vma {
-        start: d1,
-        end: d1,
-        limit: d1 + (user_va::LIB_DATA_MAX - user_va::LIB_DATA),
-        flags: VMA_R | VMA_W,
-        grow: 0,
-    };
+    // 库槽 1..4（每槽两个 VMA：代码 3+2k / 数据 4+2k）
+    // 同一任务可以同时驻留最多 4 个 .so，dlclose 会把槽连同页一起还回来
+    for k in 1..user_va::LIB_SLOTS {
+        let (tk, dk) = user_va::lib_slot(k);
+        vmas[3 + 2 * k] = Vma {
+            start: tk,
+            end: tk,
+            limit: tk + user_va::LIB_TEXT_SIZE,
+            flags: VMA_R | VMA_X,
+            grow: 0,
+        };
+        vmas[4 + 2 * k] = Vma {
+            start: dk,
+            end: dk,
+            limit: dk + (user_va::LIB_DATA_MAX - user_va::LIB_DATA),
+            flags: VMA_R | VMA_W,
+            grow: 0,
+        };
+    }
     vmas[0] = Vma {
         start: user_va::CODE,
         end: user_va::CODE + user_va::CODE_SIZE,
@@ -431,7 +434,7 @@ pub fn new_space() -> Option<Space> {
         data_end: user_va::DATA + user_va::DATA_SIZE,
         stack_low: user_va::STACK_BASE,
         vmas,
-        nvma: 7,
+        nvma: 3 + 2 * user_va::LIB_SLOTS,
     })
 }
 
@@ -466,6 +469,44 @@ pub fn map_user_page(sp: &mut Space, va: u64, ap: u64, uxn: u64) -> Option<u64> 
     } else {
         Some(d & PA_MASK)
     }
+}
+
+/// dlclose：把一个库槽里已经映射的页全还回页帧池，并把两个 VMA 收到空。
+/// 返回还掉的页数；页表项一并清掉（否则残留项就是 use-after-free）。
+pub fn unmap_lib_slot(sp: &mut Space, slot: usize) -> u32 {
+    if slot >= user_va::LIB_SLOTS || !sp.valid() {
+        return 0;
+    }
+    let (t, d) = user_va::lib_slot(slot);
+    let end = d + (user_va::LIB_DATA_MAX - user_va::LIB_DATA);
+    let mut n = 0u32;
+    let mut va = t;
+    while va < end {
+        let idx = ((va - user_va::CODE) >> 12) as usize;
+        if idx < 512 {
+            let e = pt_at(sp.l3)[idx];
+            if e & 0b11 == 0b11 {
+                let pa = e & PA_MASK;
+                pt_at(sp.l3)[idx] = 0;
+                crate::frame::free(pa);
+                n += 1;
+            }
+        }
+        va += 0x1000;
+    }
+    let ti = 3 + 2 * slot;
+    let di = 4 + 2 * slot;
+    if ti < sp.nvma {
+        sp.vmas[ti].end = sp.vmas[ti].start;
+    }
+    if di < sp.nvma {
+        sp.vmas[di].end = sp.vmas[di].start;
+    }
+    tlb_flush();
+    unsafe {
+        core::arch::asm!("dsb ish", "isb");
+    }
+    n
 }
 
 /// 库区专用：代码页 RO+X、数据页 RW+XN

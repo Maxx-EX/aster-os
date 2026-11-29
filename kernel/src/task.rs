@@ -24,11 +24,18 @@ struct SoBuf(core::cell::UnsafeCell<[u8; 32768]>);
 unsafe impl Sync for SoBuf {}
 static SO_BUF0: SoBuf = SoBuf(core::cell::UnsafeCell::new([0u8; 32768]));
 static SO_BUF1: SoBuf = SoBuf(core::cell::UnsafeCell::new([0u8; 32768]));
-static SO_LEN: [core::sync::atomic::AtomicUsize; 2] = [
+static SO_BUF2: SoBuf = SoBuf(core::cell::UnsafeCell::new([0u8; 32768]));
+static SO_BUF3: SoBuf = SoBuf(core::cell::UnsafeCell::new([0u8; 32768]));
+const SO_SLOTS: usize = 4;
+static SO_LEN: [core::sync::atomic::AtomicUsize; SO_SLOTS] = [
+    core::sync::atomic::AtomicUsize::new(0),
+    core::sync::atomic::AtomicUsize::new(0),
     core::sync::atomic::AtomicUsize::new(0),
     core::sync::atomic::AtomicUsize::new(0),
 ];
-static SO_USED: [core::sync::atomic::AtomicBool; 2] = [
+static SO_USED: [core::sync::atomic::AtomicBool; SO_SLOTS] = [
+    core::sync::atomic::AtomicBool::new(false),
+    core::sync::atomic::AtomicBool::new(false),
     core::sync::atomic::AtomicBool::new(false),
     core::sync::atomic::AtomicBool::new(false),
 ];
@@ -36,7 +43,12 @@ static SO_USED: [core::sync::atomic::AtomicBool; 2] = [
 
 fn so_buf(slot: usize) -> &'static mut [u8] {
     unsafe {
-        let p = if slot == 0 { SO_BUF0.0.get() } else { SO_BUF1.0.get() };
+        let p = match slot {
+            0 => SO_BUF0.0.get(),
+            1 => SO_BUF1.0.get(),
+            2 => SO_BUF2.0.get(),
+            _ => SO_BUF3.0.get(),
+        };
         &mut *p
     }
 }
@@ -47,7 +59,7 @@ pub fn libs_reset() {
 
 fn reset_libs() {
     crate::dynlink::clear_exports();
-    for i in 0..2 {
+    for i in 0..SO_SLOTS {
         SO_USED[i].store(false, Ordering::SeqCst);
         SO_LEN[i].store(0, Ordering::SeqCst);
     }
@@ -299,6 +311,7 @@ fn embed_lookup(name: &str) -> Option<&'static [u8]> {
         "ldso" => (USER_LDSO, USER_LDSO_SIZE),
         "libm.so" => (USER_LIBM, USER_LIBM_SIZE),
         "sotest2" => (USER_SOTEST2, USER_SOTEST2_SIZE),
+        "sotest3" => (USER_SOTEST3, USER_SOTEST3_SIZE),
         _ => return None,
     };
     if pair.1 == 0 {
@@ -396,9 +409,9 @@ pub fn run_named(name: &str, args: &str) -> Result<u64, &'static str> {
 /// 返回 handle（1 = 槽 0，2 = 槽 1）；同一任务最多同时驻留两个库。
 pub fn dlopen(path: &str) -> Result<i32, &'static str> {
     let sp = sched::current_space().ok_or("当前任务没有地址空间")?;
-    let slot = (0..2)
+    let slot = (0..SO_SLOTS)
         .find(|&i| !SO_USED[i].load(Ordering::SeqCst))
-        .ok_or("两个库槽都满了（同一任务最多同时装 2 个 .so）")?;
+        .ok_or("四个库槽都满了（同一任务最多同时装 4 个 .so）")?;
     let buf = so_buf(slot);
     let r = crate::afs::read_file(path, buf);
     let n = match r {
@@ -441,7 +454,7 @@ pub fn dlopen(path: &str) -> Result<i32, &'static str> {
 
 /// P4-6：在指定库里按名字取导出符号地址（等价 dlsym）
 pub fn dlsym(handle: i32, name: &str) -> i64 {
-    if !(1..=2).contains(&handle) || name.is_empty() {
+    if !(1..=(SO_SLOTS as i32)).contains(&handle) || name.is_empty() {
         return -1;
     }
     let slot = (handle - 1) as usize;
@@ -460,6 +473,25 @@ pub fn dlsym(handle: i32, name: &str) -> i64 {
         Some(v) => v as i64,
         None => -1,
     }
+}
+
+/// P4-6：dlclose —— 把某个槽的库卸掉，页还回页帧池，槽重新可用。
+/// 返回还掉的页数；handle 无效返回 Err。
+pub fn dlclose(handle: i32) -> Result<u32, &'static str> {
+    if !(1..=(SO_SLOTS as i32)).contains(&handle) {
+        return Err("handle 不合法（1..4）");
+    }
+    let slot = (handle - 1) as usize;
+    if !SO_USED[slot].load(Ordering::SeqCst) {
+        return Err("这个槽本来就没装库");
+    }
+    let sp = sched::current_space().ok_or("当前任务没有地址空间")?;
+    let freed = mmu::unmap_lib_slot(sp, slot);
+    crate::dynlink::drop_slot_exports(slot as u8);
+    SO_USED[slot].store(false, Ordering::SeqCst);
+    SO_LEN[slot].store(0, Ordering::SeqCst);
+    crate::println!("[SO] dlclose(handle {}) → 槽 {} 释放 {} 页", handle, slot, freed);
+    Ok(freed)
 }
 
 /// 线程验证：clone 共享页表、独立栈、每任务 TPIDR_EL0，join 拿退出码
