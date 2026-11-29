@@ -236,6 +236,7 @@ fn embed_lookup(name: &str) -> Option<&'static [u8]> {
         "slp" => (USER_SLP, USER_SLP_SIZE),
         "execd" => (USER_EXECD, USER_EXECD_SIZE),
         "waitz" => (USER_WAITZ, USER_WAITZ_SIZE),
+        "thrd" => (USER_THRD, USER_THRD_SIZE),
         "fault" => (USER_FAULT, USER_FAULT_SIZE),
         "busy" => (USER_BUSY, USER_BUSY_SIZE),
         "fp" => (USER_FP, USER_FP_SIZE),
@@ -284,6 +285,19 @@ pub fn exec_current(frame: *mut u64, name: &str) -> Result<(), &'static str> {
         entry
     );
     Ok(())
+}
+
+/// 线程验证：clone 共享页表、独立栈、每任务 TPIDR_EL0，join 拿退出码
+pub fn run_thrd() -> Result<u64, &'static str> {
+    sched::reset();
+    let sa = { let (b, n) = pick("thrd", USER_THRD, USER_THRD_SIZE); make_space(b, n)? };
+    if sched::spawn(sa).is_none() {
+        return Err("任务表已满");
+    }
+    crate::println!("[THRD] clone：共享页表 + 独立栈 + TPIDR_EL0；主线程 join 两个线程");
+    timer::arm();
+    mmu::activate(&sa);
+    Ok(go_user(mmu::user_va::CODE))
 }
 
 /// COW 验证：fork 后父子共享栈页，父写触发复制，子的视图保持 fork 时的旧值

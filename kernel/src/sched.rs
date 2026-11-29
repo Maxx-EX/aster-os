@@ -64,6 +64,12 @@ pub struct Task {
     pub parent: u32,
     /// 退出码（Zombie 时给父 wait 读）
     pub exit_code: i64,
+    /// 线程组 id（= leader 的 id）；0 = 自己是 leader（独立进程）
+    pub tgid: u32,
+    /// 是否线程：true 时不拥有地址空间，借用 tgid 那个任务的
+    pub thread: bool,
+    /// TLS 基址（TPIDR_EL0），切换任务时写回
+    pub tls: u64,
 }
 
 const MAX_TASKS: usize = 8;
@@ -82,6 +88,9 @@ impl Task {
         wait_ticks: 0,
         parent: 0,
         exit_code: 0,
+        tgid: 0,
+        thread: false,
+        tls: 0,
     };
 }
 
@@ -90,6 +99,25 @@ impl Task {
 /// LOAD_FRAME 头两行消费掉（见 exceptions.rs）。
 #[no_mangle]
 pub static mut NEXT_SP: u64 = 0;
+
+/// 线程不拥有地址空间：它借用 tgid 对应的 leader 任务的空间。
+/// 返回 leader 在任务表里的下标（找不到就返回自己，让调用方自然失败）。
+unsafe fn leader_idx(i: usize) -> usize {
+    if !TASKS[i].thread {
+        return i;
+    }
+    let g = TASKS[i].tgid;
+    for k in 0..NTASKS {
+        if TASKS[k].id == g && !TASKS[k].thread {
+            return k;
+        }
+    }
+    i
+}
+
+unsafe fn space_of(i: usize) -> *mut crate::mmu::Space {
+    &mut TASKS[leader_idx(i)].space as *mut crate::mmu::Space
+}
 
 static mut TASKS: [Task; MAX_TASKS] = [Task::EMPTY; MAX_TASKS];
 static mut NTASKS: usize = 0;
@@ -102,6 +130,8 @@ static mut EXITS: u32 = 0;
 static mut WAITS: u32 = 0;
 static mut ZOMBIES: u32 = 0;
 static mut EXECS: u32 = 0;
+static mut THREADS: u32 = 0;
+static mut JOINS: u32 = 0;
 
 /// 登记一个任务（无父）：给它一个地址空间，返回任务号
 pub fn spawn(space: crate::mmu::Space) -> Option<u32> {
@@ -149,7 +179,7 @@ pub fn spawn_child(space: crate::mmu::Space, parent: u32) -> Option<u32> {
 pub fn reset() {
     unsafe {
         for i in 0..NTASKS {
-            if TASKS[i].space.valid() {
+            if !TASKS[i].thread && TASKS[i].space.valid() {
                 crate::mmu::drop_space(&TASKS[i].space);
             }
             if TASKS[i].kstack_top != 0 {
@@ -167,6 +197,8 @@ pub fn reset() {
         WAITS = 0;
         ZOMBIES = 0;
         EXECS = 0;
+        THREADS = 0;
+        JOINS = 0;
         for t in TASKS.iter_mut() {
             *t = Task::EMPTY;
         }
@@ -200,7 +232,7 @@ pub fn range_mapped(ptr: u64, len: u64) -> bool {
         if len == 0 {
             return true;
         }
-        let sp = &TASKS[CURRENT].space;
+        let sp = &TASKS[leader_idx(CURRENT)].space;
         let last = ptr.saturating_add(len - 1) & !0xFFF;
         let mut va = ptr & !0xFFF;
         loop {
@@ -221,7 +253,7 @@ pub fn user_ptr_ok(ptr: u64, len: u64) -> bool {
         if CURRENT >= NTASKS {
             return false;
         }
-        crate::mmu::va_ok_read(&TASKS[CURRENT].space, ptr, len)
+        crate::mmu::va_ok_read(&TASKS[leader_idx(CURRENT)].space, ptr, len)
     }
 }
 
@@ -231,15 +263,15 @@ pub fn user_ptr_writable(ptr: u64, len: u64) -> bool {
         if CURRENT >= NTASKS {
             return false;
         }
-        crate::mmu::ensure_writable(&mut TASKS[CURRENT].space, ptr, len)
+        crate::mmu::ensure_writable(&mut *space_of(CURRENT), ptr, len)
     }
 }
 
 /// 当前任务缺页 / COW：把 FAR 交给 mmu，成功返回 true（重新执行指令）
 pub fn fault_in_current_space(far: u64) -> bool {
     unsafe {
-        if CURRENT < NTASKS && TASKS[CURRENT].space.valid() {
-            let ok = crate::mmu::fault(&mut TASKS[CURRENT].space, far);
+        if CURRENT < NTASKS && TASKS[leader_idx(CURRENT)].space.valid() {
+            let ok = crate::mmu::fault(&mut *space_of(CURRENT), far);
             if ok {
                 crate::exceptions::count_fault_fix();
             } else {
@@ -303,8 +335,12 @@ unsafe fn pick_next() -> Option<usize> {
 }
 
 unsafe fn load_into(_frame: &mut [u64], idx: usize) {
-    // 先换地址空间：下一行返回用户态的指令就只能看到新任务的页
-    crate::mmu::activate(&TASKS[idx].space);
+    // 先换地址空间：下一行返回用户态的指令就只能看到新任务的页。
+    // 同组线程共用 leader 的那一张 TTBR0 —— 这正是"线程"的定义。
+    let li = leader_idx(idx);
+    crate::mmu::activate(&TASKS[li].space);
+    // TLS：TPIDR_EL0 是每任务状态，必须跟着任务切换写
+    asm!("msr tpidr_el0, {}", in(reg) TASKS[idx].tls);
     // 再把陷阱帧搬到**该任务自己的内核栈**顶端，并把 SP_EL1 切过去。
     // 返回路径上的 LOAD_FRAME 从 sp 读帧，所以这里必须 sp = top - 800。
     let top = TASKS[idx].kstack_top;
@@ -395,13 +431,76 @@ pub fn fork_current(frame: *mut u64) -> Option<u32> {
         TASKS[CURRENT].ctx.copy_from_slice(&f);
         let parent = TASKS[CURRENT].id;
         FORKS = FORKS.saturating_add(1);
-        let child_space = crate::mmu::clone_space(&TASKS[CURRENT].space)?;
+        let child_space = crate::mmu::clone_space(&TASKS[leader_idx(CURRENT)].space)?;
         let id = spawn_child(child_space, parent)?;
         let ci = NTASKS - 1;
         TASKS[ci].ctx.copy_from_slice(&f);
         TASKS[ci].ctx[0] = 0; // 子进程里 fork 返回 0
         TASKS[ci].prio = TASKS[CURRENT].prio;
         Some(TASKS[ci].id)
+    }
+}
+
+/// clone：创建一个线程 —— 共享当前线程组的地址空间（不复制页表），
+/// 给独立栈指针与 TLS 基址，从 entry(arg) 开始跑。
+/// 返回新线程的 tid（父线程拿它 wait/join）；线程自身从入口开始，不返回到调用点。
+pub fn clone_thread(entry: u64, arg: u64, sp: u64, tls: u64) -> Result<u32, i64> {
+    unsafe {
+        if CURRENT >= NTASKS {
+            return Err(-10);
+        }
+        let li = leader_idx(CURRENT);
+        let spc = &TASKS[li].space;
+        if !spc.valid() {
+            return Err(-22);
+        }
+        // 入口必须落在可执行 VMA；栈必须在可写 VMA 内且 16 字节对齐
+        let mut code_ok = false;
+        for v in spc.vmas[..spc.nvma].iter() {
+            if v.executable() && v.covers(entry) {
+                code_ok = true;
+            }
+        }
+        if !code_ok || sp & 0xF != 0 || sp < 0x1000 {
+            return Err(-22);
+        }
+        let mut stack_ok = false;
+        for v in spc.vmas[..spc.nvma].iter() {
+            if v.writable() && v.grow < 0 && v.covers(sp - 1) {
+                stack_ok = true;
+            }
+        }
+        if !stack_ok {
+            return Err(-22);
+        }
+        if NTASKS >= MAX_TASKS {
+            return Err(-11);
+        }
+        let kstack = match crate::frame::alloc_pages(2) {
+            Some(b) => b,
+            None => return Err(-12),
+        };
+        let i = NTASKS;
+        let id = (i + 1) as u32;
+        let mut t = Task::EMPTY;
+        t.state = State::Ready;
+        t.id = id;
+        t.space = crate::mmu::Space::EMPTY; // 借用 leader 的，不拥有
+        t.kstack_top = kstack + 0x2000;
+        t.parent = TASKS[CURRENT].id; // 谁 clone 的，谁 wait
+        t.tgid = TASKS[li].id;
+        t.thread = true;
+        t.tls = tls;
+        t.prio = TASKS[CURRENT].prio;
+        // 线程的"陷阱帧"就是它的初始用户态现场：x0=arg，栈/入口/TLS 各自独立
+        t.ctx[0] = arg;
+        t.ctx[IX_SP_EL0] = sp;
+        t.ctx[IX_ELR] = entry;
+        t.ctx[IX_SPSR] = 0;
+        TASKS[i] = t;
+        NTASKS += 1;
+        THREADS = THREADS.saturating_add(1);
+        Ok(id)
     }
 }
 
@@ -412,8 +511,14 @@ pub fn swap_space_for_exec(new: crate::mmu::Space) -> Option<crate::mmu::Space> 
         if CURRENT >= NTASKS || !new.valid() {
             return None;
         }
-        let old = TASKS[CURRENT].space;
-        TASKS[CURRENT].space = new;
+        // 线程 exec 没有意义（会把同组其他线程的地址空间换掉）
+        let li = leader_idx(CURRENT);
+        if li != CURRENT {
+            crate::mmu::drop_space(&new);
+            return None;
+        }
+        let old = TASKS[li].space;
+        TASKS[li].space = new;
         EXECS = EXECS.saturating_add(1);
         Some(old)
     }
@@ -458,6 +563,9 @@ pub fn wait_child(frame: *mut u64, pid: i64) -> Wait {
                 && (pid < 0 || TASKS[i].id == pid as u32)
             {
                 let code = TASKS[i].exit_code;
+                if TASKS[i].thread {
+                    JOINS = JOINS.saturating_add(1);
+                }
                 TASKS[i] = Task::EMPTY;
                 WAITS = WAITS.saturating_add(1);
                 return Wait::Done(code);
@@ -558,8 +666,25 @@ pub fn exit_current(frame: *mut u64, code: i64) -> bool {
             EXITS = EXITS.saturating_add(1);
             let parent = TASKS[ci].parent;
 
-            // 地址空间与内核栈先还回去，僵尸槽只留 id/exit_code
-            if TASKS[ci].space.valid() {
+            // 线程只还自己的内核栈；地址空间属于 leader，不能在这里释放
+            if !TASKS[ci].thread && TASKS[ci].space.valid() {
+                // leader 退出 = 整个线程组结束：把还活着的同组线程一并收掉，
+                // 否则它们会继续用一张已经被 drop 的页表（use-after-free）
+                let myid = TASKS[ci].id;
+                for k in 0..NTASKS {
+                    if k != ci
+                        && TASKS[k].thread
+                        && TASKS[k].tgid == myid
+                        && !matches!(TASKS[k].state, State::Dead)
+                    {
+                        if TASKS[k].kstack_top != 0 {
+                            crate::frame::free(TASKS[k].kstack_top - 0x2000);
+                            crate::frame::free(TASKS[k].kstack_top - 0x1000);
+                            TASKS[k].kstack_top = 0;
+                        }
+                        TASKS[k].state = State::Dead;
+                    }
+                }
                 crate::mmu::drop_space(&TASKS[ci].space);
                 TASKS[ci].space = crate::mmu::Space::EMPTY;
             }
@@ -606,7 +731,7 @@ pub fn space_count() -> usize {
     unsafe {
         let mut n = 0;
         for i in 0..NTASKS {
-            if TASKS[i].space.valid() {
+            if !TASKS[i].thread && TASKS[i].space.valid() {
                 n += 1;
             }
         }
@@ -617,7 +742,7 @@ pub fn space_count() -> usize {
 /// 每任务概况：id/状态/优先级/切换次数/退出码
 pub fn dump_tasks() {
     unsafe {
-        crate::println!("  任务   状态      优先  时间片  切换  父  退出码");
+        crate::println!("  任务   状态      优先  时间片  切换  父  退出码  组  TLS");
         for i in 0..NTASKS {
             let t = &TASKS[i];
             let st = match t.state {
@@ -627,14 +752,16 @@ pub fn dump_tasks() {
                 State::Dead => "Dead",
             };
             crate::println!(
-                "  {:>4}   {:<8}  {:>4}  {:>5}  {:>4}  {:>2}  {:>4}",
+                "  {:>4}   {:<8}  {:>4}  {:>5}  {:>4}  {:>2}  {:>4}  {:>2}  {:#x}",
                 t.id,
                 st,
                 t.prio,
                 t.slice,
                 t.switches,
                 t.parent,
-                t.exit_code
+                t.exit_code,
+                t.tgid,
+                t.tls
             );
         }
     }
@@ -650,6 +777,9 @@ pub struct Stats {
     pub waits: u32,
     pub zombies: u32,
     pub execs: u32,
+    pub threads: u32,
+    pub joins: u32,
+    pub shared: usize,
 }
 
 pub fn stats() -> Stats {
@@ -664,6 +794,9 @@ pub fn stats() -> Stats {
             waits: WAITS,
             zombies: ZOMBIES,
             execs: EXECS,
+            threads: THREADS,
+            joins: JOINS,
+            shared: crate::frame::shared_pages(),
         }
     }
 }

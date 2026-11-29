@@ -85,6 +85,7 @@
 | **wait + 僵尸**（syscall 260） | 通过 | `waitz`：子 sleep 后 exit(7)，父 wait 阻塞→唤醒→回收，打印 WAIT-7-OK |
 | **优先级调度 + 时间片 + 老化** | 通过 | `sched` 显示 prio/slice/切换/抢占；片内不切换，片尽必切 |
 | **异常计数与中断屏蔽** | 通过 | `sched` 显示 SVC/IRQ/补页/故障杀任务/内核崩溃计数 |
+| **线程 clone**（syscall 222，共享页表 + 独立栈 + TLS） | 通过 | `thrd`：两线程各写自己栈与 TPIDR_EL0，共享计数变 2，join 各拿 3 |
 | **关机 / 重启**：PSCI SYSTEM_OFF / SYSTEM_RESET | 通过 | 串口 `reboot` 后重新走一遍引导器；桌面关机画完最后一屏再掉电 |
 | **毛玻璃窗口底**：层内 5 点粗粒采样 + 底色混合 | 通过 | 采样读壁纸层，窗口底透出真壁纸与光晕，不再有旧窗口的糊影 |
 | **设置面板**（7 页：关于 / 显示 / 权限 / 用户 / 空间 / 更新 / 电源） | 通过 | 截图 `docs/settings-about.png`、`docs/settings-display.png`、`docs/settings-perms.png`；导航点选切页，关于页直接显示内核版本与 EX3 |

@@ -380,6 +380,7 @@ pub extern "C" fn svc_handler(esr: u64, frame: *mut u64) -> u64 {
         let a0 = f[0];
         let a1 = f[1];
         let a2 = f[2];
+        let a3 = f[3];
 
         let ret: i64 = match nr {
             // fork：深拷贝地址空间，父返回子 pid，子返回 0
@@ -416,6 +417,17 @@ pub extern "C" fn svc_handler(esr: u64, frame: *mut u64) -> u64 {
                     }
                 }
             }
+            // clone(entry, arg, sp, tls)：造一个同组线程（共享页表，独立栈 + TLS）
+            222 => match crate::sched::clone_thread(a0, a1, a2, a3) {
+                Ok(tid) => {
+                    println!("[SVC] clone → 线程 {}（共享地址空间，sp={:#x} tls={:#x}）", tid, a2, a3);
+                    tid as i64
+                }
+                Err(e) => {
+                    println!("[SVC] clone(entry={:#x}, sp={:#x}) → {}", a0, a2, e);
+                    e
+                }
+            },
             // wait(pid)：回收僵尸子进程，返回它的退出码
             260 => match crate::sched::wait_child(frame, a0 as i64) {
                 crate::sched::Wait::Done(code) => {

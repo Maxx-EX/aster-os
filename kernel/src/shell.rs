@@ -755,6 +755,7 @@ fn cmd_help() {
     println!("  cow       写时复制：父写拆一页，子保持 fork 时的旧值");
     println!("  execd     execve：当前任务原地换成 hello");
     println!("  waitz     wait：子 exit(7) → 父回收僵尸拿到 7");
+    println!("  thrd      clone：两线程共享页表、独立栈、各自 TLS，join 收 3");
     println!("  gfx       重绘图形界面（ramfb / VNC 远程可见）");
     println!("  net       网络状态（virtio-net / IP / DNS / 收发计数）");
     println!("  wifi     无线状态（后端 / SDHCI / SDIO），wifi scan 扫 AP");
@@ -866,6 +867,10 @@ fn cmd_sched() {
     println!(
         "  fork {} | exec {} | exit {} | wait {} | 僵尸 {}",
         st.forks, st.execs, st.exits, st.waits, st.zombies
+    );
+    println!(
+        "  线程 {} | join {} | 共享物理页 {}",
+        st.threads, st.joins, st.shared
     );
     println!("  SVC {} | IRQ {} | 补页成功 {} | 故障杀任务 {} | 内核崩溃 {}", svc, irq, fix, kill, crash);
     crate::sched::dump_tasks();
@@ -1389,6 +1394,10 @@ pub fn run() -> ! {
             "waitz" => match crate::task::run_wait() {
                 Ok(c) => println!("[WAIT] 任务结束，最后退出码 {}", c),
                 Err(e) => println!("[WAIT] {}", e),
+            },
+            "thrd" => match crate::task::run_thrd() {
+                Ok(c) => println!("[THRD] 线程组结束，最后退出码 {}", c),
+                Err(e) => println!("[THRD] {}", e),
             },
             "tasks" => crate::sched::dump_tasks(),
             "gfx" => {

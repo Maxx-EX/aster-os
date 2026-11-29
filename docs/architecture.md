@@ -632,6 +632,42 @@ ATTR_MASK 只保留 bit63:48 与 bit11:0，**把物理页号 bit47:12 抹成 0**
 3. **区分可修与不可修**：缺页与 COW 属于"可修"，处理完重执行指令；VMA 外、guard 页、只读页被写属于"不可修"，只杀当前任务，内核继续。
 4. **SVC 里 IRQ 是关的**：所以"没有 Ready 但有人睡到未来"时不能直接回内核，`advance()` 会原地 spin 到最早的 deadline 再唤醒 —— 否则 `exit` 之后睡着的子进程永远不会跑。
 
+## 13.10 线程：共享地址空间 + 每任务 TLS（P4-4）
+
+进程与线程的区别只落在两处：**页表归谁所有**、**TLS 归谁保存**。
+
+```
+Task {
+  space: Space      // 只有 leader 有效（线程放 EMPTY，不拥有）
+  thread: bool      // true = 借用 tgid 的空间
+  tgid:   u32       // leader 的 id；线程组的名字
+  tls:    u64       // TPIDR_EL0，切换任务时 msr
+}
+```
+
+`clone(entry, arg, sp, tls)`（syscall 222）只做四件事：
+
+1. 校验 `entry` 在可执行 VMA、`sp` 在可写且向下长的栈 VMA（16 字节对齐）
+2. 分配 8 KiB 内核栈，登记一个 `thread=true` 的任务，`parent` = 调用者（所以 join 就是 `wait`）
+3. 构造它的初始用户现场：`x0=arg`、`SP_EL0=sp`、`ELR=entry`，其余寄存器清零
+4. 返回 tid；线程自己从 `entry` 开始跑，不返回调用点
+
+切换时 `load_into` 先 `leader_idx()` 找到组主，`activate(leader.space)`，再
+`msr tpidr_el0, task.tls`。于是两个线程看到的虚拟地址完全一样（同一张 TTBR0），
+但栈指针与 TLS 各自独立 —— 共享变量无需任何 IPC 就能互相看见。
+
+**生命周期规则**（简单但必须严格）：
+
+- 线程 exit 只还自己的内核栈，僵尸槽留给 `wait`；绝不 `drop_space`
+- **leader exit = 整组结束**：先把同组活着的线程全部标 `Dead` 并还内核栈，
+  再 drop 地址空间。顺序反了，线程就会继续跑在一张已释放的页表上
+- `fork` 出来的子进程 `thread=false`、`tgid=0`，是新的组主
+
+**坑 1**：`ldr` 字面池必须 8 字节对齐，`.data` 里的 `.word` 至少要 4 字节对齐。
+`thrd.S` 里第一版 `lit_spa` 落在 `0x…1f2`，`ldr x2` 直接 alignment fault。
+**坑 2**：代码页是 `R|X` 只读，全局计数器不能放 `.data`（它和 `.rodata` 挤在同一页），
+写到代码页是 permission fault —— 共享计数值放在主线程栈页。
+
 ## 14. 浮点与 NEON 上下文
 
 ### 14.1 只存 x0–x30 是不够的
