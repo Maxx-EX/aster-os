@@ -137,6 +137,7 @@
 | AF-9 ✅ | boot 的 virtio-blk（C） | `boot/blk.c` 独立实现 MMIO 探测 + modern 队列（32 槽扫描、只认 version 2、QMAX 内取 8 个描述符、三段描述符 16 B 头 / 数据 / 1 B 状态），只读。串口打 `[DISK] virtio-blk 就绪 16384 扇区 / 8 MiB` |
 | AF-10 ✅ | boot 的 AsterFS 只读解析（C） | `boot/afsro.c`：磁盘头 / 分区表 / 超级块三处 CRC 校验、inode 表加载、目录遍历、整文件读。因为 AsterFS v0 单文件上限 10 个直接块（40 KiB），内核按 `kernel.0..n` 分段存放，引导器顺序读到不存在为止拼进 `0x40200000`。`mkafs.py` 新增 `split:kernel=...` 做切片 |
 | AF-11 ✅ | 信任根演进 | `aster-sign.py sign` 同时写 `boot/manifest.h`（编译期）与 `build/manifest.txt`（随镜像上盘）。引导器读盘上 `manifest.txt` 拿 `sha256 / mac / chain / size`，用 `avp_check_with()` 比对 —— `AVP L1/L2/L3` 逻辑没变，只是期望值来源从 `.rodata` 变成磁盘。盘上没有清单才退回内嵌值（老路径仍可跑） |
+| AF-13 ✅ | DL 锁 / Extreme / 测试激活 | `kernel/src/dl.rs`：DL 锁默认上锁，解锁码 `HMAC(SHA256("ASTER-DL-UNLOCK-V1"‖EX3[16]), "UNLOCK")[:8]`，由 `tools/aster-dev.py` 生成；Extreme 等同安卓 root，DL 锁定态下 `ex` 直接拒；测试模式随机 6 位编号 + 三层 HMAC 链（K1/K2/K3 各由不同标签派生，K3 绑编号），设备只收 16 位激活码 |
 | AF-12 ✅ | `make run-disk` | 新增 `boot-disk` 目标生成不内嵌内核的引导器（91 KB，`__payload_start == __payload_end`）；`run-disk` 去掉 `-kernel`，改用 `-device loader,file=build/aster-boot-disk.elf,cpu-num=0`，引导器基址换成 `0x40180000` 让开 QEMU 自带的 1 MiB DTB 区 |
 | AF-13 | 挂载校验与只读修复 | 超级块 CRC 不符 → 只读模式 + 打印差异，不自动"修复"（先保证不写坏） |
 | AF-13 | 挂载校验与只读修复 | 超级块 CRC 不符 → 只读模式 + 打印差异，不自动"修复"（先保证不写坏） |

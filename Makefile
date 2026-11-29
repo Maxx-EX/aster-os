@@ -309,7 +309,7 @@ run-sock: image
 
 # 非交互冒烟测试：跳过 3 秒菜单，进内核跑命令，逐项断言
 test: image
-	@printf '\nhelp\nex3\ndl\nrun\nrunp\nrunf\nsched\nhash\niso\napk2 dex\ndex hello\ndex run\ndex big\ndex str\ndex poly\nxce\nxce run\nupdate check\npkg list\npkg info git\ntz\nwifi\nwifi scan\nweb\nweb scroll down\ndhcp\ndns example.com\nwhoami\nusers\npasswd\nsu root\napp start\napp step\napp step\napp stop\nhalt\n' | timeout 60 \
+	@printf '\nhelp\nex3\ndl\nex\ndl info\ndev\nrun\nrunp\nrunf\nsched\nhash\niso\napk2 dex\ndex hello\ndex run\ndex big\ndex str\ndex poly\nxce\nxce run\nupdate check\npkg list\npkg info git\ntz\nwifi\nwifi scan\nweb\nweb scroll down\ndhcp\ndns example.com\nwhoami\nusers\npasswd\nsu root\napp start\napp step\napp step\napp stop\nhalt\n' | timeout 60 \
 	    $(QEMU) -M virt -cpu cortex-a72 -m 512M -nographic -kernel $(BOOT_ELF) \
 	    | tee $(B)/test.log
 	@grep -q "Aster 内核已接管" $(B)/test.log && echo "[TEST] PASS 内核接管" || (echo "[TEST] FAIL 内核未接管" && exit 1)
@@ -333,6 +333,9 @@ test: image
 	@grep -q "deflate 解压正确" $(B)/test.log && echo "[TEST] PASS inflate（deflate 条目还原）" || (echo "[TEST] FAIL deflate" && exit 1)
 	@grep -q "XCE ok: native program, EL0, Aster" $(B)/test.log && echo "[TEST] PASS XCE：原生程序装载 + EL0 执行 + SVC exit" || (echo "[TEST] FAIL XCE" && exit 1)
 	@grep -q "Device Lock 锁定" $(B)/test.log && echo "[TEST] PASS Device Lock 默认锁定" || (echo "[TEST] FAIL DL" && exit 1)
+	@grep -q "Extreme 等同安卓 root" $(B)/test.log && echo "[TEST] PASS DL 锁定挡 Extreme" || (echo "[TEST] FAIL EX 门禁" && exit 1)
+	@grep -qE "解锁码 +[0-9A-F]{16}" $(B)/test.log && echo "[TEST] PASS DL 解锁码派生" || (echo "[TEST] FAIL 解锁码" && exit 1)
+	@grep -qE "本机编号 +[1-9][0-9]{5}" $(B)/test.log && echo "[TEST] PASS 测试编号随机" || (echo "[TEST] FAIL 测试编号" && exit 1)
 	@grep -q "可以应用" $(B)/test.log && echo "[TEST] PASS 更新包校验（CRC32 + EX3 绑定）" || (echo "[TEST] FAIL AUP" && exit 1)
 	@awk '/BUSY start/{s=NR} /TASK 2/{t=NR} /BUSY end/{e=NR} END{if (s>0 && t>s && e>t) print "[TEST] PASS 抢占：纯计算期间另一任务仍在跑"; else {print "[TEST] FAIL 抢占未生效"; exit 1}}' $(B)/test.log
 	# 隔离：两个任务写同一 VA，各自读回自己写的值（打印 '.'，不是 'X'）

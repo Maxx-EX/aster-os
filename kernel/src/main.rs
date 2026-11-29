@@ -30,6 +30,7 @@ mod vfs;
 mod zip;
 mod inflate;
 mod dex;
+mod dl;
 mod apkcanvas;
 mod kb;
 mod usb;

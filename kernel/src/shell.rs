@@ -124,10 +124,11 @@ const HIST_LEN: usize = 64;
 static mut HIST: [[u8; HIST_LEN]; HIST_MAX] = [[0; HIST_LEN]; HIST_MAX];
 static mut HIST_N: usize = 0;
 static mut HIST_AT: usize = 0;
-/// Device Lock：默认锁定。锁定状态下任何"动底层"的命令都不执行，
-/// 即使进了 Extreme —— 两道锁各管一层：Extreme 管"要不要放开权限"，
-/// DL 管"这台设备现在准不准动固件/内存/磁盘"。
-static mut DL_LOCKED: bool = true;
+/// Device Lock：状态本体在 dl 模块（默认锁定），这里只做包装。
+/// 两道锁各管一层：Extreme 管"要不要放开权限"，DL 管"这台设备准不准动固件/内存/磁盘"。
+fn dl_locked() -> bool {
+    crate::dl::locked()
+}
 
 fn parse_hex(s: &str) -> Option<u64> {
     let t = s.trim();
@@ -135,14 +136,8 @@ fn parse_hex(s: &str) -> Option<u64> {
     u64::from_str_radix(t, 16).ok()
 }
 
-/// 解锁码 = 本机构建的 EX3 指纹末 8 位（顶栏那一串），大小写不敏感。
-fn dl_code() -> &'static str {
-    let t = crate::ex3::EX3_TAG;
-    &t[t.len() - 8..]
-}
-
 fn dl_unlocked() -> bool {
-    unsafe { !DL_LOCKED }
+    !crate::dl::locked()
 }
 
 /// 底层命令的统一门：Extreme 已开 且 Device Lock 已解
@@ -151,8 +146,8 @@ fn gate(what: &str) -> bool {
         println!("  需要 Extreme 权限：先输入 ex");
         return false;
     }
-    if unsafe { DL_LOCKED } {
-        println!("  Device Lock 锁定中，{} 被拒。解锁码是顶栏 EX3 的末 8 位：dl unlock <code>", what);
+    if dl_locked() {
+        println!("  Device Lock 锁定中，{} 被拒。解锁码要用 ASTER 刷机软件按本机 EX3 算：dl unlock <16 位码>", what);
         return false;
     }
     true
@@ -268,30 +263,71 @@ fn cmd_dl(a: &str) {
         "" => {
             println!(
                 "  Device Lock {}",
-                if unsafe { DL_LOCKED } { "锁定 —— 底层写操作全部拒绝" } else { "已解锁 —— 底层命令可用（仍需 Extreme）" }
+                if dl_locked() { "锁定 —— 底层写操作全部拒绝（DL 锁默认上锁）" } else { "已解锁 —— 底层命令可用（仍需 Extreme）" }
             );
-            println!("  范围      内存读写（peek/poke）、磁盘格式化（fmt/mkfs）、固件刷写");
-            println!("  解锁      dl unlock <code>   解锁码 = EX3 指纹末 8 位（{}）", dl_code());
-            println!("  重新上锁  dl lock（关机不保留，下次启动默认锁定）");
+            println!("  范围      内存读写（peek/poke）、磁盘格式化（fmt/mkfs）、固件刷写、Extreme 权限");
+            println!("  解锁      刷机软件生成 16 位码：python3 tools/aster-dev.py unlock → dl unlock <码>");
+            println!("  本机 EX3  {}（刷机软件按它派生解锁码）", crate::dl::ex3_hex());
+            println!("  重新上锁  dl lock（重启一律回到锁定）");
+        }
+        "info" => {
+            println!("  EX3       {}", crate::dl::ex3_hex());
+            println!("  解锁码    {}", crate::dl::unlock_code());
+            println!("  算法      HMAC(SHA256(标签‖EX3), UNLOCK) 取前 8 字节，标签 ASTER-DL-UNLOCK-V1");
         }
         "unlock" => {
             let code = it.next().unwrap_or("").trim();
             if code.is_empty() {
-                println!("  用法: dl unlock <code>（8 位十六进制）");
+                println!("  用法: dl unlock <16 位十六进制码>（用 ASTER 刷机软件生成）");
                 return;
             }
-            if code.len() == 8 && code.eq_ignore_ascii_case(dl_code()) {
-                unsafe { DL_LOCKED = false };
-                println!("  Device Lock 已解锁：{} 与本机构建一致", dl_code());
+            if crate::dl::check_unlock(code) {
+                crate::dl::set_locked(false);
+                println!("  DL 锁已解开：码与本机 EX3 派生值一致");
             } else {
-                println!("  解锁失败：码与 EX3 指纹末 8 位不符（尝试次数不限制，但这层不是安全边界，只防误操作）");
+                println!("  解锁失败：这串码不是本机的（刷机软件要读本机 EX3 才算得出）");
             }
         }
         "lock" => {
-            unsafe { DL_LOCKED = true };
-            println!("  Device Lock 已重新锁定");
+            crate::dl::set_locked(true);
+            unsafe { EXTREME = false };
+            println!("  DL 锁已重新上锁（Extreme 一并关闭）");
         }
-        _ => println!("  用法: dl | dl unlock <code> | dl lock"),
+        _ => println!("  用法: dl | dl info | dl unlock <码> | dl lock"),
+    }
+}
+
+fn cmd_dev(a: &str) {
+    match a.trim() {
+        "" => {
+            println!("  测试模式  {}", if crate::dl::test_mode() { "已激活" } else { "未激活" });
+            println!("  本机编号  {}（随机生成，交给开发者换激活码）", crate::dl::id_str());
+            println!("  激活      dev <16 位激活码>（三层派生值，不是编号本身）");
+            println!("  其它      dev new 换编号 / dev off 退出测试模式");
+        }
+        "new" => {
+            let id = crate::dl::new_dev_id();
+            println!("  新编号    {}", id);
+            println!("  按它算码  python3 tools/aster-dev.py devcode --id {}", id);
+        }
+        "off" => {
+            crate::dl::set_test(false);
+            println!("  测试模式已关闭");
+        }
+        "state" => {
+            println!("  测试模式  {}", if crate::dl::test_mode() { "已激活" } else { "未激活" });
+            println!("  编号      {}", crate::dl::id_str());
+            println!("  DL 锁     {}", if dl_locked() { "锁定" } else { "已解" });
+            println!("  Extreme   {}", if unsafe { EXTREME } { "开" } else { "关" });
+        }
+        _ => {
+            if crate::dl::check_dev(a.trim()) {
+                crate::dl::set_test(true);
+                println!("  测试模式已激活：编号 {} 三层校验通过", crate::dl::id_str());
+            } else {
+                println!("  激活失败：这串不是编号 {} 的激活码（三层里有一层对不上）", crate::dl::id_str());
+            }
+        }
     }
 }
 
@@ -745,7 +781,9 @@ fn cmd_help() {
     println!("  dex       DEX 头/结构；dex run 执行 Main->run()V（非零 opcode 解释器）");
     println!("  usb       DWC2 主机状态与设备描述符（树莓派键鼠走这条）");
     println!("  xce       Aster 原生程序：xce / xce info [文件] / xce run [文件]");
-    println!("  dl        Device Lock：锁定/解锁底层写（解锁码 = EX3 末 8 位）");
+    println!("  dl        DL 锁（Device Lock）：解锁码由 tools/aster-dev.py 按本机 EX3 生成
+  ex        Extreme（等同安卓 root）：DL 解锁后才能开
+  dev       测试模式：随机 6 位编号，输入开发者给的 16 位激活码");
     println!("  update    A/B 槽更新：update / check / stage / apply / rollback");
     println!("  bootanim  重播开机动画（2.4s）");
     println!("  bootframe <ms>  把动画某一时刻静态画出来（取证用）");
@@ -861,6 +899,10 @@ pub fn run() -> ! {
         }
 
         if line == "ex" || line == "ex on" {
+            if crate::dl::locked() {
+                println!("[EX] 拒绝：DL 锁还锁着。Extreme 等同安卓 root，先用刷机软件解锁：dl unlock <16 位码>");
+                continue;
+            }
             unsafe { EXTREME = true };
             println!("[EX] Extreme 已开启，提示符变为 #，输入 ex off 退出");
             continue;
@@ -902,6 +944,14 @@ pub fn run() -> ! {
         }
         if let Some(a) = line.strip_prefix("update ") {
             cmd_update(a);
+            continue;
+        }
+        if line == "dev" {
+            cmd_dev("");
+            continue;
+        }
+        if let Some(a) = line.strip_prefix("dev ") {
+            cmd_dev(a);
             continue;
         }
         if line == "dl" {

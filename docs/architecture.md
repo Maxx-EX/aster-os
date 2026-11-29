@@ -2918,3 +2918,52 @@ fetch <host[:port]/path> <磁盘上的名字>
 ### 65.5 边界
 
 SDHCI 只有骨架，没在真机上跑过时序（时钟分频、CMD 超时、DMA 都没验）；SDIO 之后的 CIS 读取、固件上传、WPA2 四步一行没写；`scan()` 恒为 0。AsterFS 仍是 10 个直接块、没有间接块，40 KiB 以上要等 v1。`fetch` 走的是 16 KiB 的 CLI 缓冲，超过 16 KiB 的响应会 `-4`。
+
+---
+
+## 66. DL 锁 / Extreme / 测试激活（SEC-4）
+
+三层的分工在 `docs/security-dl.md` 里写全了，这里只记代码落在哪、为什么这么落。
+
+### 66.1 状态只有三个布尔
+
+```rust
+// kernel/src/dl.rs
+static mut LOCKED: bool = true;    // DL 锁，上电即锁，不落盘
+static mut TEST_ON: bool = false;  // 测试模式
+static mut DEV_ID: u32 = 0;        // 本次待激活编号（6 位，随机）
+```
+
+`shell.rs` 不再自己存 `DL_LOCKED`，只包一层 `dl_locked()` 转调，`ex`、`gate`、`peek/poke`、`fmt/mkfs` 全看同一份状态。之前两处各存一份，`dl unlock` 只改了 shell 的副本，`ex` 仍按 dl 的副本拒绝——这正是这轮实测抓到的 bug。
+
+### 66.2 钥匙怎么派生
+
+`key_for(label)` = `SHA256(label ‖ EX3[..16])`。只用 EX3 公开的 16 字节（`build/manifest.txt` 的 `ex3=`、顶栏那串），这样刷机软件在构建机侧就能算出同一串码，不必把设备整段指纹抄给你。
+
+- 解锁码：`HMAC(key_for("ASTER-DL-UNLOCK-V1"), "UNLOCK")[:8]` → 16 hex
+- 测试三把钥匙：`K1/K2` 各自 `key_for`，`K3 = SHA256("ASTER-DL-TEST-K3" ‖ EX3[..16] ‖ id)`，链式 `c = HMAC(k3, HMAC(k2, HMAC(k1, id)))`
+
+三把钥匙由不同标签派生，第三把绑编号；`dev new` 换编号后旧码立即失效。
+
+### 66.3 C 侧只借算法，不借状态
+
+内核侧原本只有 `aster_c_hash_image`（整镜像摘要）。这轮在 `kernel/c/aster_c.c` 补了两个通用入口：
+
+```c
+void aster_c_sha256(const void *data, uint64_t len, uint8_t out[32]);
+void aster_c_hmac(const uint8_t *key, uint64_t klen, const void *data, uint64_t dlen, uint8_t out[32]);
+```
+
+Rust 侧 `dl.rs` 用 `extern "C"` 直接调，不复制一份 SHA-256（引导器、内核共用同一份 `sha256.c`，结果天然一致）。
+
+### 66.4 界面上的口子
+
+- `dl`：状态、范围、本机 EX3（刷机软件按它算码）
+- `dl info`：完整解锁码（现场对码）
+- `dl unlock <16 hex>` / `dl lock`
+- `ex`：DL 锁着直接拒；`dl lock` 会顺手把 Extreme 关掉
+- `dev`：显示随机编号；`dev <激活码>`；`dev new` / `dev off` / `dev state`
+
+### 66.5 边界
+
+解锁码的输入不是安全边界（串口能读 EX3，也就等于能算码），它挡的是误操作与"随手改固件"；真正要防物理攻击得等阶段九用安全分区存解锁标记。

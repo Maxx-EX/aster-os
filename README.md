@@ -55,6 +55,16 @@
 
 底是真玻璃：`frosted_rect` 在窗口层里按 6 px 一格、每格 5 点采样**壁纸层**取平均，再按 alpha 232 与窗口底色混合（采样读壁纸层而不是屏幕，才不会把窗口底下上次的旧内容糊进来），四角 `frosted_corners` 切掉回填壁纸原色。最大化后七页按新宽高重排，收起进 dock 再点回来。
 
+## DL 锁 / Extreme / 测试激活
+
+三层，各管一层（细节见 [docs/security-dl.md](docs/security-dl.md)）：
+
+![dl](docs/dl-demo.png)
+
+- **DL 锁（Device Lock）**：默认上锁。`peek / poke / fmt / mkfs / 刷写` 全拒，Extreme 也开不了。解锁码必须过刷机软件：`python3 tools/aster-dev.py unlock` 算出 16 位码 → `dl unlock <码>`；重启一律回到锁定。
+- **Extreme**：等同安卓 root，提示符 `$`→`#`，能读写内核内存、刷固件。DL 解锁后 `ex` 开，`ex off` 或 `dl lock` 收回（`dl lock` 顺手把 Extreme 关掉）。
+- **测试模式**：`dev` 给一个随机 6 位编号（每次换 `dev new`），开发者用 `tools/aster-dev.py devcode --id <编号>` 换 16 位激活码，设备 `dev <码>` 激活。三把钥匙分别由 `ASTER-DL-TEST-K1 / K2 / K3` 派生，第三把还绑编号——输进来的是三层加密值，不是编号本身。
+
 已经验证能跑的部分
 
 | 能力 | 状态 | 验证方式 |
@@ -72,6 +82,9 @@
 | **壁纸五套即时切换**（深空 / 暮紫 / 松林 / 石墨 / 星芒金） | 通过 | 显示页点色卡，静态层重缓存 + 整桌重贴，顶栏与 dock 一起换色 |
 | **窗口最大化 / 收起 / 还原** | 通过 | 标题栏三圆点；最大化后内容按新宽高重排，点 dock 格可还原 |
 | **从小窗口点进设置改用户**（`auth::su`） | 通过 | 用户页点 guest 卡，标"当前"随之移动 |
+| **DL 锁**（Device Lock，默认上锁） | 通过 | `dl` 显示锁定；`dl unlock <刷机软件码>` 后 `ex` 才可用；`dl lock` 重新上锁 |
+| **Extreme 等同安卓 root** | 通过 | 锁定态 `ex` 被拒；解锁后 `peek 0x40200000` 读到内核首条指令 `0x9100003f580001c1` |
+| **测试模式三层激活** | 通过 | `dev` 随机编号 → `tools/aster-dev.py devcode` → `dev <码>` 激活；`dev new` 换号后旧码失效 |
 | 底层模式 Recovery Shell | 通过 | 3 秒窗口按 `B` 进入 |
 | AFP 串口刷写（长度 + MAC + 数据） | 通过 | 刷写后 `FLASH OK trusted=1`，可从暂存区启动 |
 | 内核接管、banner、命令行 | 通过 | `aster>` 提示符，`help/info/hash/mmu` 可用 |
