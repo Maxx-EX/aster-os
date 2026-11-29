@@ -60,11 +60,12 @@ XCE_BIN   := $(B)/user/xce.bin
 FSS_BIN   := $(B)/user/fss.bin
 DFAULT_BIN := $(B)/user/dfault.bin
 UMAP_BIN  := $(B)/user/unmap.bin
+STKF_BIN  := $(B)/user/stackf.bin
 ELFD_ELF  := $(B)/user/elfdemo.elf
 ELFB_ELF  := $(B)/user/elfbig.elf
 XCE_PKG   := assets/xce/demo.xce
 
-user: $(USER_BIN) $(FAULT_BIN) $(BUSY_BIN) $(ISO_BIN) $(FP_BIN) $(WX_BIN) $(YL_BIN) $(FILE_BIN) $(XCE_BIN) $(FSS_BIN) $(DFAULT_BIN) $(UMAP_BIN) $(ELFD_ELF) $(ELFB_ELF)
+user: $(USER_BIN) $(FAULT_BIN) $(BUSY_BIN) $(ISO_BIN) $(FP_BIN) $(WX_BIN) $(YL_BIN) $(FILE_BIN) $(XCE_BIN) $(FSS_BIN) $(DFAULT_BIN) $(UMAP_BIN) $(STKF_BIN) $(ELFD_ELF) $(ELFB_ELF)
 
 $(B)/user/%.o: user/%.S
 	@mkdir -p $(B)/user
@@ -112,6 +113,10 @@ $(XCE_BIN): $(B)/user/xce.elf
 	$(CROSS)-objcopy -O binary $< $@
 	@mkdir -p assets/xce
 	@python3 tools/mkxce.py $@ $(XCE_PKG)
+
+$(STKF_BIN): $(B)/user/stackf.elf
+	$(CROSS)-objcopy -O binary $< $@
+	@echo "[BUILD] 用户程序 stackf: $$(stat -c%s $@) bytes"
 
 $(UMAP_BIN): $(B)/user/unmap.elf
 	$(CROSS)-objcopy -O binary $< $@
@@ -186,12 +191,12 @@ run: image
 # 图形 + 远程：画面走 VNC（默认 5901），命令行走 TCP（默认 4444）
 # 磁盘镜像：AsterDisk 头 + AsterFS 根目录，顺手把用户程序打进根目录，
 # 开机后 `load hello` 直接读盘装载（不再靠内核里的 include_bytes!）
-img: $(ELFD_ELF) $(ELFB_ELF) $(DFAULT_BIN) $(UMAP_BIN) $(USER_BIN) $(FAULT_BIN) $(BUSY_BIN) $(ISO_BIN) $(FP_BIN) $(WX_BIN) $(YL_BIN) $(FILE_BIN) $(FSS_BIN) $(KBIN)
+img: $(ELFD_ELF) $(ELFB_ELF) $(DFAULT_BIN) $(UMAP_BIN) $(STKF_BIN) $(USER_BIN) $(FAULT_BIN) $(BUSY_BIN) $(ISO_BIN) $(FP_BIN) $(WX_BIN) $(YL_BIN) $(FILE_BIN) $(FSS_BIN) $(KBIN)
 	@mkdir -p build
 	@python3 tools/mkafs.py $(IMG) $(IMG_MB) \
 	    split:kernel=$(KBIN) manifest.txt=$(B)/manifest.txt hello=$(USER_BIN) fault=$(FAULT_BIN) busy=$(BUSY_BIN) \
 	    iso=$(ISO_BIN) fp=$(FP_BIN) wx=$(WX_BIN) yield=$(YL_BIN) \
-	    note.txt=README.md fss=$(FSS_BIN) dfault=$(DFAULT_BIN) unmap=$(UMAP_BIN) elfdemo=$(ELFD_ELF) elfbss=$(ELFB_ELF)
+	    note.txt=README.md fss=$(FSS_BIN) dfault=$(DFAULT_BIN) unmap=$(UMAP_BIN) stackf=$(STKF_BIN) elfdemo=$(ELFD_ELF) elfbss=$(ELFB_ELF)
 
 # 引导器不再内嵌内核：自己由 QEMU 的 loader 装到 0x40180000（让开 0x40000000
 # 起 1 MiB 的 DTB），内核则从盘上 kernel.0..n 读进 0x40200000。 
@@ -263,7 +268,7 @@ test-diskboot: image img boot-disk
 # `load dfault` 故意写 0x44403000 / 0x44407000 —— 两次 EL0 Data Abort 都必须
 # 被 fault() 现场补页化解，程序自己无感，最后打印 DATA-PAGE: OK。
 test-fault: image img
-	@{ sleep 6; printf 'load dfault\nload unmap\nhalt\n'; } | timeout 50 $(QEMU) -M virt -cpu cortex-a72 -m 512M -nographic \
+	@{ sleep 6; printf 'load dfault\nload stackf\nload unmap\nhalt\n'; } | timeout 50 $(QEMU) -M virt -cpu cortex-a72 -m 512M -nographic \
 	    -global virtio-mmio.force-legacy=false \
 	    -drive if=none,file=$(IMG),format=raw,id=d0,file.locking=off,cache=writethrough \
 	    -device virtio-blk-device,drive=d0 -kernel $(BOOT_ELF) > $(B)/test-fault.log 2>&1 || true
@@ -271,6 +276,7 @@ test-fault: image img
 	@grep -qF "DATA-PAGE: OK" $(B)/test-fault.log && echo "ok  两次缺页都被按需补页化解" || (echo "FAIL 缺页没补上"; exit 1)
 	@grep -qF "[LOAD] 任务结束" $(B)/test-fault.log && echo "ok  补页后跑回 shell" || (echo "FAIL 没回 shell"; exit 1)
 	@! grep -qF "用户态故障" $(B)/test-fault.log && echo "ok  合法增长没有被当成越界" || (echo "FAIL 合法访问被杀"; exit 1)
+	@grep -qF "STACK-PAGE: OK" $(B)/test-fault.log && echo "ok  栈向下长 4 页（每次缺页都补上）" || (echo "FAIL 栈增长没补页"; exit 1)
 	@grep -qF "UNMAPPED: EFAULT" $(B)/test-fault.log && echo "ok  未映射指针被 EFAULT 拦下（内核对用户指针查实映射）" || (echo "FAIL 未映射指针把内核打崩了"; exit 1)
 	@echo "[TEST] 缺页按需补页 全过"
 
