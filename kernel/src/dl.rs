@@ -32,7 +32,7 @@ pub fn sha256(d: &[u8]) -> [u8; 32] {
     o
 }
 
-fn hmac(key: &[u8], d: &[u8]) -> [u8; 32] {
+pub fn hmac(key: &[u8], d: &[u8]) -> [u8; 32] {
     let mut o = [0u8; 32];
     unsafe { aster_c_hmac(key.as_ptr(), key.len() as u64, d.as_ptr(), d.len() as u64, o.as_mut_ptr()) };
     o

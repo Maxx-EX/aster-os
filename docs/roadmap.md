@@ -224,6 +224,7 @@ A 只碰内核，出错最多是"读不出来"，回退一行代码就能恢复�
 | P6-2 | UDP + DNS | `A`/`AAAA` 查询、缓存、超时重试 |
 | P6-3 | **TLS** | 引入可审计实现（BearSSL / mbedTLS 精简）或自研，证书链校验 |
 | P6-3a | ✅ TLS 基础件 | 自研 `bigint.rs`（2048 位模幂 + PKCS#1 v1.5 SHA-256 验签）+ `kernel/c/aes128.c`（AES-128-CBC 解密 / PKCS#7）；`tls` 自检命令跑两组离线向量（宿主 openssl 签的 RSA 向量 + 带填充的 AES 记录），实测 98 ms。握手 / DER 证书 / PRF 是 P6-3b |
+| P6-3b-1 | ✅ 证书可读可信 | `der.rs`（TLV/时间/SAN）+ `x509.rs`（tbs 原文、issuer/subject、RSA 公钥、有效期、basicConstraints）+ `verify_by`（签发者公钥验 tbs 的 SHA-256）；`tls cert` 实测 CA→leaf 通过、leaf 自签按预期拒绝；踩到 signatureAlgorithm 是 SEQUENCE 不是 OID |
 | P6-4 | HTTP 客户端 | GET/POST、分块、重定向、最小 Cookie |
 | P6-5 | ✅ 浏览器（内置） | 自研分词 + 块级排版 + 行内链接；`web` 命令、第四窗口/dock/侧栏、拖动滚动、真网络取页；不做 CSS/JS/图片 |
 | P6-6 | 包管理雏形 | `aster-pkg`：网络拉 `.apkg`，校验签名后落盘安装（PKG-1/2 已落地：80 包索引、分类、搜索、安装落盘） |

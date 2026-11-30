@@ -29,6 +29,36 @@ TLS 客户端只验签、只用公钥指数 `e = 65537`。65537 = 2^16 + 1，所
 
 这两处任意一处错，明文都只对第一个字节——看起来"差不多对"，其实全错。所以这套代码放在 C 侧，宿主 `gcc` 直接对 NIST SP800-38A 向量验证（`6bc1bee2…`），确认了再进内核。
 
+## 证书：从 DER 到"这站能不能信"（P6-3b-1）
+
+| 件 | 位置 | 内容 |
+|---|---|---|
+| DER | `kernel/src/der.rs` | TLV 读取（短/长长度）、SEQUENCE 迭代、INTEGER 去前导 0、BIT STRING 去未用位、OID 比较、UTCTime/GeneralizedTime → Unix 秒（自己实现 days_from_civil） |
+| X.509 | `kernel/src/x509.rs` | tbsCertificate 原始字节、issuer/subject、SPKI→RSA(n,e)、有效期、SAN dNSName、basicConstraints CA |
+| 验签 | 同上 `verify_by` | 用签发者公钥对 tbs 的 SHA-256 做 PKCS#1 v1.5 验签 |
+| 命令 | `tls cert` | 解析内嵌测试链，输出 CN / 有效期 / SAN / 链式结论 |
+
+`tls cert` 的实测输出（QEMU 里跑出来的）：
+
+```
+leaf 解析            通过（935 B）
+issuer CN            Aster Test Root CA
+subject CN           aster.local
+有效期               2026-11-30 → 2035-02-16（覆盖当前时间：是）
+SAN                  aster.local / www.aster.local（匹配 aster.local：是）
+链式验签             CA→leaf 通过 · leaf 自签 拒绝（应为拒绝）
+CA 标记              basicConstraints CA=TRUE
+结论                 证书链可信
+```
+
+### 坑：signatureAlgorithm 是 SEQUENCE，不是 OID
+
+`Certificate` 里 `signatureAlgorithm` 是 `SEQUENCE { OID, NULL }`，直接拿外层 tag 去比 OID 会永远不等——表现是"EM 解出来完全正确（`00 01 FF…FF` + DigestInfo + 哈希都在），但验签结论是失败"。改成先取 `SEQUENCE` 的第一个子元素再比 OID 就通了。这个错误靠打印 `em` 的头部与尾部哈希才定位到：数学没错，错在读结构。
+
+### 负向断言
+
+"leaf 用 leaf 自己的钥匙验自己" 必须失败——它不是自签证书。自检把这条也当断言，防止哪天把验签写成了恒真。
+
 ## 自检向量怎么重生成
 
 ```bash

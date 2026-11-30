@@ -260,12 +260,15 @@ pkg info git                               # 已装时读盘上真头，报真�
 `https` 要的不是一个 URL 前缀，是一整套密码学原语。这一版先把"底子"立起来，并且能一条命令自检：
 
 ```bash
-tls     # RSA-2048/SHA-256 验签 通过 · AES-128-CBC 向量 通过 · 用时 RSA 98 ms
+tls        # RSA-2048/SHA-256 验签 通过 · AES-128-CBC 向量 通过 · PRF 向量 通过
+tls cert   # 解析内嵌测试证书链：CN / 有效期 / SAN / CA→leaf 链式验签
 ```
 
 - **RSA**：`kernel/src/bigint.rs` 自写 2048 位大整数（64 limb），x^65537 mod n 走 16 次平方 + 1 次乘。验签按 PKCS#1 v1.5 + SHA-256 的 DigestInfo 严格比对（`00 01 FF…FF 00 || 30 31 …`）。
 - **AES**：`kernel/c/aes128.c` 实现 AES-128-CBC 解密 + PKCS#7 去填充。放在 C 侧是为了能在宿主用 gcc 直接对 NIST 向量验证，不必反复烧镜像。
 - 两条向量都在 `kernel/src/tls_vec.rs` 里（RSA 由宿主 openssl 生成，AES 是带填充的真实记录），自检命令跑的就是它们。
+- **证书**：`kernel/src/der.rs` 读 DER 结构，`kernel/src/x509.rs` 取 tbs 原文 / issuer / subject / RSA 公钥 / 有效期 / SAN，并用签发者公钥验 tbs 的 SHA-256。`tls cert` 实测「CA→leaf 通过 · leaf 自签按预期拒绝」。
+- **PRF**：TLS 1.2 的 `P_SHA256(secret, label + seed)` 已实现并有离线向量。
 
 握手、证书 DER 解析、PRF、证书链与主机名校验是下一阶段（`docs/TLS.md` 有完整拆解）。
 

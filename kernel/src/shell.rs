@@ -1642,12 +1642,18 @@ pub fn run() -> ! {
                 crate::ui::redraw();
                 println!("[GFX] 界面已重绘（{}x{}）", fb::width(), fb::height());
             }
-            "tls" => {
+            l if l == "tls" || l.starts_with("tls ") => {
+                if l.trim() == "tls cert" {
+                    let ok = crate::tls::print_cert_report();
+                    println!("  结论                  {}", if ok { "证书链可信" } else { "有断言不符" });
+                    continue;
+                }
                 let st = crate::tls::selftest();
                 println!("  RSA-2048/SHA-256 验签  {}", if st.rsa_ok { "通过" } else { "失败" });
                 println!("  AES-128-CBC 向量      {}", if st.aes_ok { "通过" } else { "失败" });
-                println!("  用时                  RSA {} ms · AES {} ms", st.rsa_ms, st.aes_ms);
-                if !st.rsa_ok || !st.aes_ok {
+                println!("  TLS 1.2 PRF 向量      {}", if st.prf_ok { "通过" } else { "失败" });
+                println!("  用时                  RSA {} ms · AES {} ms · PRF {} ms", st.rsa_ms, st.aes_ms, st.prf_ms);
+                if !st.rsa_ok || !st.aes_ok || !st.prf_ok {
                     println!("  结论                  基础件未通过，先别接握手");
                 } else {
                     println!("  结论                  基础件就绪（握手是下一阶段）");
