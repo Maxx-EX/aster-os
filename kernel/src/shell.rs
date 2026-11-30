@@ -254,7 +254,7 @@ fn cmd_update(a: &str) {
                 };
                 println!("  上次状态  {}", line);
             }
-            println!("  检查包    update check [文件]   网络包 update fetch <url>   登记 update stage   切换 update apply   回滚 update rollback");
+            println!("  子命令    check [文件]  stage [文件]  fetch <url>  apply  rollback");
         }
         "check" => match crate::update::parse(bytes) {
             Ok(p) => {
@@ -314,7 +314,7 @@ fn cmd_update(a: &str) {
             }
             Err(e) => println!("  写 boot.conf 失败：{}", e),
         },
-        _ => println!("  用法: update | update check [文件] | update stage [文件] | update fetch <url> | update apply | update rollback"),
+        _ => println!("  用法: update [check|stage|fetch|apply|rollback]（详见 update）"),
     }
 }
 
