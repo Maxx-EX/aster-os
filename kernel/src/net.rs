@@ -554,7 +554,7 @@ static mut CLI: Cli = Cli {
 };
 
 /// 收到的东西先攒在这里，再由调用方决定写盘还是打印
-pub const CLI_BUF_MAX: usize = 16384;
+pub const CLI_BUF_MAX: usize = 65536;
 static mut CLI_BUF: [u8; CLI_BUF_MAX] = [0; CLI_BUF_MAX];
 static mut CLI_LEN: usize = 0;
 

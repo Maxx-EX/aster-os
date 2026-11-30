@@ -172,6 +172,56 @@ fn gate(what: &str) -> bool {
 fn cmd_update(a: &str) {
     let mut it = a.split_whitespace();
     let sub = it.next().unwrap_or("");
+    // fetch 必须先于"当文件名读"的分支：它的第二个词是 URL，不是 AFS 路径
+    if sub == "fetch" {
+            let url = match it.next() {
+                Some(u) => u,
+                None => {
+                    println!("  用法: update fetch <host:port/path>（例 10.0.2.2:9999/p1.aup）");
+                    return;
+                }
+            };
+            let t0 = crate::timer::now_ms();
+            match crate::net::fetch_url(url, 5000) {
+                Ok((off, len)) => {
+                    let body = &crate::net::cli_data()[off..off + len];
+                    println!("  下载 {} 字节，{} ms", len, crate::timer::now_ms().saturating_sub(t0));
+                    match crate::update::parse(body) {
+                        Ok(p) => {
+                            println!("  AUP       v{}  目标构建 {}  body {} 字节  CRC32 {:08x} {}",
+                                crate::update::version_str(p.version), p.build, p.body_size,
+                                p.crc, if p.crc_ok { "通过" } else { "不匹配" });
+                            println!("  构建绑定  EX3 {}（{}）", &crate::ex3::EX3_TAG[4..16],
+                                if p.ex3_ok { "与这台设备一致" } else { "是别的设备打的" });
+                            if !p.crc_ok || !p.ex3_ok {
+                                println!("  拒绝应用：包不可用（不落盘）");
+                                return;
+                            }
+                            // 校验过了才写盘：网络来的补丁字节同样不能直接信
+                            match crate::vfs::open("/upd-net.aup", true) {
+                                Ok(fd) => {
+                                    let n = crate::vfs::write(fd, body);
+                                    crate::vfs::close(fd);
+                                    println!("  已存盘    /upd-net.aup（{} 字节）", n);
+                                }
+                                Err(e) => {
+                                    println!("  写盘失败（{}），仅内存暂存", e);
+                                }
+                            }
+                            crate::update::set_state(if p.version >= 9 {
+                                "staged ver=0.9 via-net pending\n"
+                            } else {
+                                "staged older-version via-net pending\n"
+                            });
+                            println!("  已登记待应用：update apply 切槽");
+                        }
+                        Err(e) => println!("  {}", e),
+                    }
+                }
+                Err(c) => println!("  下载失败（错误码 {}）", c),
+            }
+        return;
+    }
     let path = it.next();
     let bytes: &[u8] = match path {
         Some(p) => {
@@ -204,7 +254,7 @@ fn cmd_update(a: &str) {
                 };
                 println!("  上次状态  {}", line);
             }
-            println!("  检查包    update check [文件]   登记 update stage   切换 update apply   回滚 update rollback");
+            println!("  检查包    update check [文件]   网络包 update fetch <url>   登记 update stage   切换 update apply   回滚 update rollback");
         }
         "check" => match crate::update::parse(bytes) {
             Ok(p) => {
@@ -264,7 +314,7 @@ fn cmd_update(a: &str) {
             }
             Err(e) => println!("  写 boot.conf 失败：{}", e),
         },
-        _ => println!("  用法: update | update check [文件] | update stage [文件] | update apply | update rollback"),
+        _ => println!("  用法: update | update check [文件] | update stage [文件] | update fetch <url> | update apply | update rollback"),
     }
 }
 

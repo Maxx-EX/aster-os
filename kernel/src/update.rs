@@ -63,6 +63,8 @@ pub fn parse(b: &[u8]) -> Result<Pkg, &'static str> {
 pub fn version_str(v: u16) -> &'static str {
     match v {
         0x0009 => "0.9",
+        0x0101 => "1.1-p1",
+        0x0100 => "1.0",
         0x0008 => "0.8",
         _ => "未知",
     }
