@@ -1,0 +1,351 @@
+// Aster Kernel — 应用框架（P5-5）：用户态 app 的窗口与事件
+//
+// 一个 app 一个 ELF，自己开窗、自己画。内核只做四件事：
+//   1070 win_create(title,w,h)  登记一个用户窗口（最多 1 个，320×200）
+//   1071 win_map              给这个 app 铺 64 页帧缓冲，返回用户态可写地址
+//   1072 win_present          把帧缓冲（按物理页）搬进桌面合成层
+//   1073 win_poll(ev*)        取一条事件：1 键盘 / 2 点击 / 3 关闭
+//   1074 win_close            关窗
+// 事件队列是内核里的小环，app 轮询；app 退出后内核把窗口一并收掉。
+#![allow(static_mut_refs)]
+
+use crate::mmu;
+
+pub const W: u32 = 320;
+pub const H: u32 = 200;
+pub const TITLE_H: i32 = 26;
+pub const BORDER: i32 = 4;
+pub const FRAME_BYTES: u64 = (W as u64) * (H as u64) * 4;
+
+/// 桌面上的位置（固定：右下角悬浮，不和四个内置窗口抢）
+const X: i32 = 636;
+const Y: i32 = 366;
+
+static mut OPEN: bool = false;
+static mut OWNER: u32 = 0;
+static mut TITLE: [u8; 32] = [0; 32];
+static mut TLEN: usize = 0;
+static mut FOCUSED: bool = false;
+// 事件环：[kind, a, b] × 8
+static mut EVQ: [[i32; 3]; 8] = [[0; 3]; 8];
+static mut EVH: usize = 0;
+static mut EVT: usize = 0;
+static mut CLOSING: bool = false;
+/// 帧缓冲 64 页的物理地址缓存（内核在 EL1 下不能直接读用户 VA，
+/// 这里按 pa 访问：内核 identity 映射覆盖物理 RAM）
+static mut PAS: [u64; 64] = [0; 64];
+
+pub fn is_open() -> bool {
+    unsafe { OPEN }
+}
+
+pub fn focused() -> bool {
+    unsafe { OPEN && FOCUSED }
+}
+
+pub fn set_focus(v: bool) {
+    unsafe { FOCUSED = v }
+}
+
+pub fn owner() -> u32 {
+    unsafe { OWNER }
+}
+
+fn push(kind: i32, a: i32, b: i32) {
+    unsafe {
+        if (EVT + 1) % EVQ.len() == EVH {
+            return; // 环满：丢最旧的语义交给调用方轮询频率
+        }
+        EVQ[EVT] = [kind, a, b];
+        EVT = (EVT + 1) % EVQ.len();
+    }
+}
+
+fn pop(out: &mut [i32; 3]) -> bool {
+    unsafe {
+        if EVH == EVT {
+            return false;
+        }
+        *out = EVQ[EVH];
+        EVH = (EVH + 1) % EVQ.len();
+        true
+    }
+}
+
+/// 1070：登记一个用户窗口。只允许一个；尺寸上限 320×200（缓冲就那么大）
+pub fn create(title: &str, w: u32, h: u32) -> i64 {
+    unsafe {
+        if w > W || h > H || w == 0 || h == 0 {
+            return -22;
+        }
+        OPEN = true;
+        OWNER = crate::sched::current_id();
+        FOCUSED = true;
+        CLOSING = false;
+        EVH = 0;
+        EVT = 0;
+        let n = title.len().min(TITLE.len() - 1);
+        TITLE[..n].copy_from_slice(&title.as_bytes()[..n]);
+        TLEN = n;
+        crate::println!("[APP] 开窗「{}」{}×{}，属任务 {}", title, w, h, OWNER);
+        crate::fb::layer_invalidate(1);
+        crate::ui::redraw();
+        1
+    }
+}
+
+/// 1071：铺帧缓冲页，返回用户地址（失败 -12）
+pub fn map() -> i64 {
+    let sp = match crate::sched::current_space() {
+        Some(s) => s,
+        None => return -22,
+    };
+    let mut pas = [0u64; 64];
+    if !mmu::map_win_buf(sp, &mut pas) {
+        return -12;
+    }
+    unsafe { PAS = pas };
+    crate::println!("[APP] 帧缓冲 {:#x}，{} 字节", mmu::user_va::WIN_BUF, FRAME_BYTES);
+    mmu::user_va::WIN_BUF as i64
+}
+
+/// 把用户帧缓冲搬进桌面绘制缓冲。
+/// 用户页在内核页表里同样有映射（new_space 里两张表共用同一批 L3），
+/// 所以这里直接按 VA 读，一次一行 memcpy，不做 va_to_pa。
+fn blit() {
+    if !unsafe { OPEN } {
+        return;
+    }
+    let dx = (X + BORDER) as u32;
+    let dy = (Y + TITLE_H + BORDER) as u32;
+    let pas = unsafe { PAS };
+    for y in 0..H as usize {
+        let roff = y * (W * 4) as usize;
+        for x in 0..W as usize {
+            let o = roff + x * 4;
+            let pi = o >> 12;
+            let pn = o & 0xfff;
+            let v = unsafe { core::ptr::read_volatile((pas[pi] as usize + pn) as *const u32) };
+            crate::fb::write_px(dx + x as u32, dy + y as u32, v);
+        }
+    }
+}
+
+/// app 前台运行时 shell 阻塞，没人抽设备事件 —— 这里自己收鼠标/键盘，
+/// 收到就入 app 事件队列，需要时让 UI 重绘一帧（窗口框与内容一起上屏）
+static mut SIMB: [u8; 24] = [0; 24];
+static mut SIMN: usize = 0;
+
+/// app 前台时串口字符被前台从 stdin 抢走，shell 的 `sim` 命令轮不到执行。
+/// 这里在 pump 里捎带解析 "sim click X Y"，把鼠标注入回真实状态机，
+/// 保证无显示环境下 app 的鼠标链路也能自动化回归。
+fn sim_from_tty() -> Option<(i32, i32)> {
+    if crate::tty::fg() == 0 {
+        return None;
+    }
+    let mut buf = [0u8; 16];
+    let n = crate::tty::read(&mut buf);
+    let mut res = None;
+    for i in 0..n {
+        let c = buf[i];
+        if c == b'\n' || c == b'\r' {
+            unsafe {
+                let line = &SIMB[..SIMN];
+                if line.starts_with(b"sim click ") {
+                    let mut it = line[10..].split(|b| *b == b' ');
+                    let x = it.next().and_then(parse_num);
+                    let y = it.next().and_then(parse_num);
+                    if let (Some(x), Some(y)) = (x, y) {
+                        res = Some((x, y));
+                    }
+                }
+                SIMN = 0;
+            }
+        } else {
+            unsafe {
+                if SIMN < SIMB.len() {
+                    SIMB[SIMN] = c;
+                    SIMN += 1;
+                }
+            }
+        }
+    }
+    res
+}
+
+fn parse_num(b: &[u8]) -> Option<i32> {
+    if b.is_empty() {
+        return None;
+    }
+    let mut neg = false;
+    let mut i = 0usize;
+    if b[0] == b'-' {
+        neg = true;
+        i = 1;
+    }
+    let mut v = 0i32;
+    while i < b.len() {
+        if !b[i].is_ascii_digit() {
+            return None;
+        }
+        v = v * 10 + (b[i] - b'0') as i32;
+        i += 1;
+    }
+    Some(if neg { -v } else { v })
+}
+
+pub fn pump() {
+    if !unsafe { OPEN } {
+        return;
+    }
+    if let Some((x, y)) = sim_from_tty() {
+        crate::input::inject_move_to(x, y);
+        crate::input::inject_btn(true);
+        crate::input::inject_btn(false);
+
+    }
+    crate::input::poll();
+    let mut need = false;
+    while let Some((x, y, _pressed)) = crate::input::take_click() {
+        let hitok = click(x, y);
+        if hitok {
+            need = true;
+        }
+    }
+    if focused() {
+        while let Some(c) = crate::input::read_char() {
+            if !key(c) {
+                break;
+            }
+            need = true;
+        }
+    }
+    if need {
+        crate::ui::redraw();
+    }
+}
+
+pub fn present() {
+    if !unsafe { OPEN } {
+        return;
+    }
+    blit();
+    crate::fb::present();
+}
+
+/// 1073：取一条事件。返回 1=有事件（写进 out），0=没有，3=该关了
+pub fn poll(out: &mut [i32; 3]) -> i64 {
+    unsafe {
+        if CLOSING {
+            CLOSING = false;
+            return 3;
+        }
+        if pop(out) {
+            1
+        } else {
+            0
+        }
+    }
+}
+
+/// 1074 / 桌面点红点：关窗
+pub fn close() {
+    unsafe {
+        if !OPEN {
+            return;
+        }
+        crate::println!("[APP] 关窗「{}」", core::str::from_utf8(&TITLE[..TLEN]).unwrap_or("?"));
+        OPEN = false;
+        FOCUSED = false;
+        CLOSING = false;
+        crate::fb::layer_invalidate(1);
+    }
+}
+
+/// 命中：返回 (关闭按钮 / 内容区坐标)
+pub enum Hit {
+    Close,
+    Body(i32, i32),
+    Title,
+}
+
+pub fn hit(x: i32, y: i32) -> Option<Hit> {
+    if !unsafe { OPEN } {
+        return None;
+    }
+    let ww = W as i32 + BORDER * 2;
+    let hh = H as i32 + TITLE_H + BORDER;
+    if x < X || x > X + ww || y < Y || y > Y + hh {
+        return None;
+    }
+    // 关闭圆点：标题栏右侧
+    let cxb = X + ww - 20;
+    let cyb = Y + TITLE_H / 2;
+    if (x - cxb) * (x - cxb) + (y - cyb) * (y - cyb) <= 64 {
+        return Some(Hit::Close);
+    }
+    if y < Y + TITLE_H {
+        return Some(Hit::Title);
+    }
+    let bx = x - (X + BORDER);
+    let by = y - (Y + TITLE_H + BORDER);
+    if bx >= 0 && bx < W as i32 && by >= 0 && by < H as i32 {
+        Some(Hit::Body(bx, by))
+    } else {
+        None
+    }
+}
+
+/// 桌面点击：先看看是不是点在 app 窗口上
+pub fn click(x: i32, y: i32) -> bool {
+    
+    match hit(x, y) {
+        Some(Hit::Close) => {
+            close();
+            // 关掉也要告诉 app 一声，让它体面退出
+            unsafe { CLOSING = true };
+            push(3, 0, 0);
+            true
+        }
+        Some(Hit::Title) => {
+            set_focus(true);
+            crate::kb::set_open(false);
+            true
+        }
+        Some(Hit::Body(bx, by)) => {
+            set_focus(true);
+            push(2, bx, by);
+            true
+        }
+        None => false,
+    }
+}
+
+/// 键盘：app 焦点时字符进事件队列（返回"吃掉了吗"）
+pub fn key(c: u8) -> bool {
+    if !focused() {
+        return false;
+    }
+    push(1, c as i32, 0);
+    true
+}
+
+/// 合成：阴影 + 卡片 + 标题栏 + 关闭点 + 用户帧
+pub fn compose() {
+    if !unsafe { OPEN } {
+        return;
+    }
+    let ww = W as i32 + BORDER * 2;
+    let hh = H as i32 + TITLE_H + BORDER;
+    crate::fb::drop_shadow(X - 6, Y - 6, (ww + 12) as u32, (hh + 12) as u32, 12);
+    crate::fb::rounded_rect(X, Y, ww as u32, hh as u32, 12, 0x191c22);
+    // 标题栏
+    crate::fb::rounded_rect(X, Y, ww as u32, TITLE_H as u32, 10, 0x20242c);
+    let t = unsafe { core::str::from_utf8(&TITLE[..TLEN]).unwrap_or("app") };
+    crate::fb::draw_text_ui((X + 12) as u32, (Y + 6) as u32, t, 0xdadde2);
+    // 关闭圆点
+    crate::fb::circle(X + ww - 20, Y + TITLE_H / 2, 6, 0xe2705f, 255);
+    // 外框（把用户帧的边压住，避免溢出）
+    crate::fb::frame_rect((X + BORDER - 1) as u32, (Y + TITLE_H + BORDER - 1) as u32, (W + 2) as u32, (H + 2) as u32, 0x2e333a);
+    blit(); // 外层 ui::redraw 随后会统一 fb::present()
+}

@@ -86,10 +86,20 @@ pub fn tick() {
 
 /// 控件页的键盘：只在设置窗口聚焦、无前台任务时把字符交给 uilab
 fn handle_lab_keys() -> bool {
+    let mut want = false;
+    // 用户 app 有焦点时先把字符交给它（事件队列），其余照旧
+    if crate::appwin::focused() {
+        while let Some(c) = input::read_char() {
+            if !crate::appwin::key(c) {
+                break;
+            }
+            want = true;
+        }
+        return want;
+    }
     if fb::focus() != 1 || crate::tty::fg() != 0 {
         return false;
     }
-    let mut want = false;
     while let Some(c) = input::read_char() {
         if crate::uilab::key(c) {
             want = true;
@@ -104,6 +114,8 @@ fn handle_lab_keys() -> bool {
 
 pub fn redraw() {
     crate::shell::render_dashboard();
+    // 用户 app 的窗口画在最后（最上层）
+    crate::appwin::compose();
     // virtio-gpu：整帧画完才推一次，主机不会看到半成品（ramfb 时这里是空操作）
     fb::present();
 }
@@ -122,6 +134,11 @@ fn handle_mouse() -> bool {
     }
 
     while let Some((x, y, pressed)) = input::take_click() {
+        // 用户 app 窗口在最上层：先吃点击
+        if crate::appwin::is_open() && crate::appwin::click(x, y) {
+            want = true;
+            continue;
+        }
         // 软键盘最优先：手机上没有硬件键盘，点一下键就等于敲一下字
         if let Some(k) = crate::kb::hit(x, y) {
             if pressed {

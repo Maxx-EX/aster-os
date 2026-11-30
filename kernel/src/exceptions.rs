@@ -665,6 +665,44 @@ pub extern "C" fn svc_handler(esr: u64, frame: *mut u64) -> u64 {
                 // EL0 链接器卸载：还页 + 清该槽的 EL0 导出
                 crate::task::lib_unmap(a0 as usize) as i64
             }
+            1070 => {
+                // 应用框架：开窗（title, w, h）
+                let mut pb = [0u8; 64];
+                let title = match user_cstr(a0, &mut pb) {
+                    Some(0) | None => "",
+                    Some(l) => core::str::from_utf8(&pb[..l]).unwrap_or("app"),
+                };
+                crate::appwin::create(title, a1 as u32, a2 as u32)
+            }
+            1071 => crate::appwin::map(),
+            1072 => {
+                crate::appwin::present();
+                1i64
+            }
+            1073 => {
+                // 取事件：{kind, a, b} 三个 i32 写到用户指针
+                if a0 == 0 || !sched::user_ptr_writable(a0, 12) {
+                    -14i64
+                } else {
+                    crate::appwin::pump();
+                    let mut ev = [0i32; 3];
+                    let r = crate::appwin::poll(&mut ev);
+
+                    if r == 1 {
+                        unsafe {
+                            let p = a0 as *mut i32;
+                            core::ptr::write_unaligned(p, ev[0]);
+                            core::ptr::write_unaligned(p.add(1), ev[1]);
+                            core::ptr::write_unaligned(p.add(2), ev[2]);
+                        }
+                    }
+                    r
+                }
+            }
+            1074 => {
+                crate::appwin::close();
+                1i64
+            }
             1000 => {
                 let blocked = crate::sched::block_current(frame, a0);
                 if blocked || a0 >= 100 {

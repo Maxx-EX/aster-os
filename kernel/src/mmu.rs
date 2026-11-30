@@ -132,6 +132,9 @@ pub mod user_va {
     pub const LIB_DATA_MAX: u64 = 0x4443_0000; // 数据段上限 32 KiB
     /// 库槽数量：每槽 12 KiB 代码 + 32 KiB 数据，相邻槽间隔 0xB000
     // EL0 链接器：内核把 .so 原文摊在这块，用户态自己解析、自己打重定位
+    /// P5-5 应用框架：用户窗口的帧缓冲（EL0 可读写，内核 present 时按物理页搬）
+    pub const WIN_BUF: u64 = 0x4448_0000;
+    pub const WIN_BUF_SIZE: u64 = 0x40000;   // 256 KiB = 320×200×4 正好 64 页
     pub const LOAD_BUF: u64 = 0x4445_2000;
     pub const LOAD_BUF_SIZE: u64 = 0x4000;   // 16 KiB，够放常见 .so
 
@@ -428,6 +431,13 @@ pub fn new_space() -> Option<Space> {
         flags: VMA_R | VMA_W,
         grow: 0,
     };
+    vmas[12] = Vma {
+        start: user_va::WIN_BUF,
+        end: user_va::WIN_BUF,
+        limit: user_va::WIN_BUF + user_va::WIN_BUF_SIZE,
+        flags: VMA_R | VMA_W,
+        grow: 0,
+    };
     vmas[2] = Vma {
         start: user_va::STACK_BASE,
         end: user_va::STACK_TOP,
@@ -446,7 +456,7 @@ pub fn new_space() -> Option<Space> {
         data_end: user_va::DATA + user_va::DATA_SIZE,
         stack_low: user_va::STACK_BASE,
         vmas,
-        nvma: 4 + 2 * user_va::LIB_SLOTS,
+        nvma: 5 + 2 * user_va::LIB_SLOTS,
     })
 }
 
@@ -523,6 +533,34 @@ pub fn unmap_lib_slot(sp: &mut Space, slot: usize) -> u32 {
 
 /// EL0 链接器：把镜像缓冲的 4 页铺到用户地址空间（RW），并把 VMA 放满。
 /// 只铺一次，重复调用直接返回。
+/// P5-5：给 app 窗口铺 64 页 RW 帧缓冲（只在 win_create 时铺一次）
+pub fn map_win_buf(sp: &mut Space, pas: &mut [u64; 64]) -> bool {
+    if !sp.valid() {
+        return false;
+    }
+    let vi = 4 + 2 * user_va::LIB_SLOTS;
+    let mut va = user_va::WIN_BUF;
+    let end = user_va::WIN_BUF + user_va::WIN_BUF_SIZE;
+    let mut i = 0usize;
+    while va < end {
+        match map_user_page(sp, va, AP_ALL_RW, 1) {
+            Some(pa) => {
+                if i < pas.len() {
+                    pas[i] = pa;
+                }
+                i += 1;
+            }
+            None => return false,
+        }
+        va += 0x1000;
+    }
+    if vi < sp.nvma && sp.vmas[vi].end < end {
+        sp.vmas[vi].end = end;
+    }
+    tlb_flush();
+    true
+}
+
 pub fn map_load_buf(sp: &mut Space) -> bool {
     if !sp.valid() {
         return false;

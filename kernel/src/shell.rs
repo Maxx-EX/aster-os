@@ -1590,6 +1590,13 @@ pub fn run() -> ! {
             }
             "uptime" => println!("  已运行 {} ms", uptime_ms()),
             "date" => cmd_date(),
+            "paint" | "appdemo" => {
+                // 一个 ELF 的 app：自己开窗、自己画、自己收事件
+                match crate::task::run_named("appdemo", "") {
+                    Ok(tid) => println!("  迷你画板起来了（任务 {}）：点画区落方块，q 退出", tid),
+                    Err(e) => println!("  启动失败：{}", e),
+                }
+            }
             "lab" | "widgets" => {
                 // 终端先收进 dock，别挡着面板（dock 上点"终端"格子就回来）
                 crate::fb::minimize_win(0);

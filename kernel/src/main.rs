@@ -12,6 +12,7 @@ mod elf;
 mod power;
 mod settings;
 mod widgets;
+mod appwin;
 mod uilab;
 mod fb;
 mod frame;

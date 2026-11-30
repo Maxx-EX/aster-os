@@ -195,8 +195,8 @@ A 只碰内核，出错最多是"读不出来"，回退一行代码就能恢复�
 | P5-2 ✅ | 窗口管理 | 四窗口 Z 序（`ZORD`/`FOCUS`）、标题栏拖拽、红黄绿三键（关/收起/最大化）、dock 格子唤回与最小化、点窗抬升；`raise`/`minimize_win`/`toggle_max` 一套 API |
 | P5-3 ✅ | 合成器 | virtio-gpu 2D 双缓冲（画完 `present` 一次推帧）+ 三层 `layer_*` 缓存（壁纸/窗口/光标），光标单独图层只搬自己那块像素；窗口区域 `layer_invalidate` 局部重绘 |
 | P5-4 ✅ | 控件库 | `kernel/src/widgets.rs`：主题 token（BG/CARD/LINE/TEXT/DIM/ACCENT/OK/WARN/R/PAD/ROW/LH）+ `button`（Idle/Hover/Down/Focus/Disabled 五态）、`toggle` 药丸开关、`input`（聚焦描边 + 闪烁光标）、`list`（选中条 + 行悬停 + 内嵌细滚动条）、`scrollbar`、`dialog`（阴影卡片 + 取消/确定）；落地页 = 设置第 8 页「控件」（`kernel/src/uilab.rs`，`lab` 命令直达）：点按钮计数、点输入框打字（`ui::handle_lab_keys` 路由键盘）、点行切换选中并带滚动、点轨道跳位、开关、模态对话框 |
-| P5-5 | 应用框架 | `aster-app`：事件循环、窗口创建、绘制上下文；一个 app 一个 ELF |
-| P5-6 | 内置应用 | 终端（真 shell）、文件管理器、文本编辑器、系统监视、设置（**设置面板 v0.9 已先行落地，见下**） |
+| P5-5 ✅ | 应用框架 | `kernel/src/appwin.rs`：一个独立 ELF 自己开窗（1070）、拿 64 页帧缓冲（1071，`0x44480000`，320×200）、`present`（1072）、轮询事件（1073，`{kind,a,b}` 三个 i32：1 键盘 / 2 点击 / 3 关闭）、关窗（1074）；内核按物理页缓存（`PAS[64]`）读用户帧，EL0 写帧、内核搬上屏；桌面上固定悬浮在右下 (636,366)，标题栏 26px + 关闭圆点，`appwin::compose` 画在最上层；app 前台时 `pump` 自己抽设备事件、把串口 `sim click X Y` 注入真实鼠标状态机，点击/按键都进 app 事件队列。示例 app：`user/appdemo.c`（迷你画板：渐变首屏 + 6 色板 + 点一下落 22×22 方块循环调色 + `a` 也能落块 + `q` 退出），shell `paint` 启动 |
+| P5-6 ⬜ | 内置应用 | 终端（真 shell）、文件管理器、文本编辑器、系统监视、设置（**设置面板 v0.9 已先行落地，见下**） |
 | P5-7 | 字体与图标 | 灰度抗锯齿、图标集、中文字库按需加载（不塞进内核） |
 | P5-8 | 桌面服务 | 壁纸、任务栏配置、托盘、通知 |
 

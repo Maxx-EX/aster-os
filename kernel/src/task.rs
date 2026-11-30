@@ -316,6 +316,7 @@ fn embed_lookup(name: &str) -> Option<&'static [u8]> {
         "lt" => (USER_LT, USER_LT_SIZE),
         "klt" => (USER_KLT, USER_KLT_SIZE),
         "ash" => (USER_ASH, USER_ASH_SIZE),
+        "appdemo" => (USER_APPDEMO, USER_APPDEMO_SIZE),
         _ => return None,
     };
     if pair.1 == 0 {
