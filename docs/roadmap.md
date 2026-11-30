@@ -196,7 +196,8 @@ A 只碰内核，出错最多是"读不出来"，回退一行代码就能恢复�
 | P5-3 ✅ | 合成器 | virtio-gpu 2D 双缓冲（画完 `present` 一次推帧）+ 三层 `layer_*` 缓存（壁纸/窗口/光标），光标单独图层只搬自己那块像素；窗口区域 `layer_invalidate` 局部重绘 |
 | P5-4 ✅ | 控件库 | `kernel/src/widgets.rs`：主题 token（BG/CARD/LINE/TEXT/DIM/ACCENT/OK/WARN/R/PAD/ROW/LH）+ `button`（Idle/Hover/Down/Focus/Disabled 五态）、`toggle` 药丸开关、`input`（聚焦描边 + 闪烁光标）、`list`（选中条 + 行悬停 + 内嵌细滚动条）、`scrollbar`、`dialog`（阴影卡片 + 取消/确定）；落地页 = 设置第 8 页「控件」（`kernel/src/uilab.rs`，`lab` 命令直达）：点按钮计数、点输入框打字（`ui::handle_lab_keys` 路由键盘）、点行切换选中并带滚动、点轨道跳位、开关、模态对话框 |
 | P5-5 ✅ | 应用框架 | `kernel/src/appwin.rs`：一个独立 ELF 自己开窗（1070）、拿 64 页帧缓冲（1071，`0x44480000`，320×200）、`present`（1072）、轮询事件（1073，`{kind,a,b}` 三个 i32：1 键盘 / 2 点击 / 3 关闭）、关窗（1074）；内核按物理页缓存（`PAS[64]`）读用户帧，EL0 写帧、内核搬上屏；桌面上固定悬浮在右下 (636,366)，标题栏 26px + 关闭圆点，`appwin::compose` 画在最上层；app 前台时 `pump` 自己抽设备事件、把串口 `sim click X Y` 注入真实鼠标状态机，点击/按键都进 app 事件队列。示例 app：`user/appdemo.c`（迷你画板：渐变首屏 + 6 色板 + 点一下落 22×22 方块循环调色 + `a` 也能落块 + `q` 退出），shell `paint` 启动 |
-| P5-6 ⬜ | 内置应用 | 终端（真 shell）、文件管理器、文本编辑器、系统监视、设置（**设置面板 v0.9 已先行落地，见下**） |
+| P5-6 ✅ | 内置应用（第一轮） | ① **文件管理器** `user/afiles.c`：走应用框架独立开窗「文件 · AFS」，AFS 根目录 42 项（过滤 `kernel.N` 分段与 `.`/`..`），点行选中、`j/k` 翻行、滚动条跟随、底部 `N 项 · i/N · j/k · q 退` 状态栏；② **文字层** 1075 `win_text(x,y,s)` / 1076 `win_text_clear`，app 的界面文字由内核 UI 字体绘制（自带中文），最多 24 行；③ **系统监视** 设置第 9 页（`monitor` 命令）：运行时长、物理内存页条、文件数与 AFS 占用条、应用包数，数字全部来自 `frame::stats` / `afs::list` 实时读；④ **应用 SDK**：`tools/mkapp.py` 把 C 编译出的 ELF 裹成 `.asp` 包（32 字节头 `ASPA|ver1|off32|len32|title16`），`mkafs` 装进镜像，内核 `task::asp_slice` 解包后按普通 ELF 进 EL0；shell `apps` 列包（两遍扫描避开 AFS 缓存冲突）、`launch <名字>` 自动补 `.asp` 并支持前缀匹配；⑤ **示例程序** `user/helloapp.c`（240×150 小窗、渐变底、点击落彩色圆、内核文字层写标题）实测跑通；⑥ 应用窗口支持小于 320×200 的尺寸（`CW/CH` + 按 cw 算行跨）；⑦ `docs/SDK.md` 整理成「四步链路 + 六个窗口 syscall + 目录读取 + 包格式 + 运行」 |
+| P5-6b ⬜ | 内置应用（续） | 文本编辑器（按行编辑 + 保存到 AFS）、终端桌面化（ash 进应用窗）、设置里的应用商店/包管理 |
 | P5-7 | 字体与图标 | 灰度抗锯齿、图标集、中文字库按需加载（不塞进内核） |
 | P5-8 | 桌面服务 | 壁纸、任务栏配置、托盘、通知 |
 

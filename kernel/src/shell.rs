@@ -1590,6 +1590,52 @@ pub fn run() -> ! {
             }
             "uptime" => println!("  已运行 {} ms", uptime_ms()),
             "date" => cmd_date(),
+            "apps" | "app list" => cmd_apps(),
+            l if l.starts_with("launch ") && l.len() > 7 => {
+                let name = l[7..].trim();
+                let mut pb = [0u8; 32];
+                let n = name.len().min(27);
+                pb[..n].copy_from_slice(name.as_bytes());
+                let fname: &str = if name.ends_with(".asp") {
+                    name
+                } else {
+                    pb[n..n + 4].copy_from_slice(b".asp");
+                    core::str::from_utf8(&pb[..n + 4]).unwrap_or(name)
+                };
+                match crate::task::run_named(fname, "") {
+                    Ok(tid) => println!("  已启动 {}（任务 {}）", fname, tid),
+                    Err(e) => {
+                        // 名字没对上包：在 AFS 里按前缀找（launch hello → helloapp.asp）
+                        let mut hit = [0u8; 28];
+                        let mut hl = 0usize;
+                        let _ = crate::afs::list(&mut |nm: &str, _i, typ, _s, _m, _u| {
+                            if typ == 1 && hl == 0 && nm.ends_with(".asp") && nm.starts_with(name) {
+                                let l = nm.len().min(28);
+                                hit[..l].copy_from_slice(&nm.as_bytes()[..l]);
+                                hl = l;
+                            }
+                        });
+                        if hl > 0 {
+                            let real = core::str::from_utf8(&hit[..hl]).unwrap_or(name);
+                            match crate::task::run_named(real, "") {
+                                Ok(tid) => println!("  已启动 {}（任务 {}）", real, tid),
+                                Err(e3) => println!("  启动失败：{} / {}", e, e3),
+                            }
+                        } else {
+                            match crate::task::run_named(name, "") {
+                                Ok(tid) => println!("  已启动 {}（任务 {}）", name, tid),
+                                Err(e2) => println!("  启动失败：{} / {}（没有这个包，也不是内嵌程序）", e, e2),
+                            }
+                        }
+                    }
+                }
+            }
+            "files" | "afiles" => {
+                match crate::task::run_named("afiles", "") {
+                    Ok(tid) => println!("  文件管理器起来了（任务 {}）：点行选中，j/k 翻，q 退出", tid),
+                    Err(e) => println!("  启动失败：{}", e),
+                }
+            }
             "paint" | "appdemo" => {
                 // 一个 ELF 的 app：自己开窗、自己画、自己收事件
                 match crate::task::run_named("appdemo", "") {
@@ -1606,6 +1652,16 @@ pub fn run() -> ! {
                 crate::fb::layer_invalidate(1);
                 crate::ui::redraw();
                 println!("  控件页已打开（设置 → 控件）：按钮 / 输入框 / 列表 / 滚动条 / 对话框");
+            }
+
+            "monitor" | "mnt" => {
+                crate::fb::minimize_win(0);
+                crate::fb::show_win(1);
+                crate::fb::raise(1);
+                crate::settings::set_page(8);
+                crate::fb::layer_invalidate(1);
+                crate::ui::redraw();
+                println!("  系统监视已打开（设置 → 监视）：时长 / 内存 / 文件 / 应用包");
             }
 
             "perf" => cmd_perf(),
@@ -2398,3 +2454,44 @@ fn cmd_vfw() {
         Err(e) => println!("  open 失败: {}（先 ex + fmt + mkfs）", e),
     }
 }
+
+/// P5-6 SDK：列出 AFS 里的 .asp 应用包（名字 + 包里的显示名 + ELF 大小）
+/// 注意：afs::list 的回调里不能再调 inode_*（会覆盖内部的 CELL 缓冲），
+/// 所以先只收集名字，读完目录再逐个打开读头。
+fn cmd_apps() {
+    let mut names: [([u8; 24], usize); 12] = [([0u8; 24], 0); 12];
+    let mut n = 0usize;
+    let _ = crate::afs::list(&mut |name: &str, _ino, typ, _size, _m, _u| {
+        if typ != 1 || !name.ends_with(".asp") || n >= names.len() {
+            return;
+        }
+        let l = name.len().min(24);
+        names[n].0[..l].copy_from_slice(&name.as_bytes()[..l]);
+        names[n].1 = l;
+        n += 1;
+    });
+    if n == 0 {
+        println!("  还没有应用包。用 tools/mkapp.py 打一个，再 make img。");
+        return;
+    }
+    println!("  应用包（.asp）：");
+    let mut elf_total = 0u32;
+    for i in 0..n {
+        let (nb, nl) = names[i];
+        let fname = core::str::from_utf8(&nb[..nl]).unwrap_or("?");
+        let mut buf = [0u8; 64];
+        match crate::afs::read_file(fname, &mut buf) {
+            Ok(sz) if sz >= 32 && &buf[0..4] == b"ASPA" => {
+                let len = u32::from_le_bytes([buf[12], buf[13], buf[14], buf[15]]);
+                let tl = buf[16..32].iter().position(|&c| c == 0).unwrap_or(16);
+                let title = core::str::from_utf8(&buf[16..16 + tl]).unwrap_or("app");
+                println!("    {:<16} {:<12} ELF {} 字节", fname, title, len);
+                elf_total += len;
+            }
+            Ok(_) => println!("    {:<16} （头损坏）", fname),
+            Err(e) => println!("    {:<16} 打不开：{}", fname, e),
+        }
+    }
+    println!("  共 {} 个包，ELF 合计 {} 字节；launch <名字> 运行", n, elf_total);
+}
+

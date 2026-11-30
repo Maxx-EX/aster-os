@@ -13,6 +13,9 @@ use crate::mmu;
 
 pub const W: u32 = 320;
 pub const H: u32 = 200;
+/// 当前这扇窗的实际尺寸（app 可以开小于 320×200 的窗）
+static mut CW: u32 = W;
+static mut CH: u32 = H;
 pub const TITLE_H: i32 = 26;
 pub const BORDER: i32 = 4;
 pub const FRAME_BYTES: u64 = (W as u64) * (H as u64) * 4;
@@ -34,9 +37,32 @@ static mut CLOSING: bool = false;
 /// 帧缓冲 64 页的物理地址缓存（内核在 EL1 下不能直接读用户 VA，
 /// 这里按 pa 访问：内核 identity 映射覆盖物理 RAM）
 static mut PAS: [u64; 64] = [0; 64];
+// 文字层：app 自己不便带字模，1075 把字符串登记下来，compose 在内容之上用
+// UI 字体画出来；1076 每帧开头清空，app 重建自己的文字即可。
+const TXT_MAX: usize = 24;
+static mut TXT: [(i32, i32, usize, u32, [u8; 40]); TXT_MAX] =
+    [(0, 0, 0, 0, [0; 40]); TXT_MAX];
+static mut TXTN: usize = 0;
 
 pub fn is_open() -> bool {
     unsafe { OPEN }
+}
+
+pub fn text(x: i32, y: i32, s: &str, color: u32) {
+    unsafe {
+        if TXTN >= TXT_MAX || s.is_empty() {
+            return;
+        }
+        let n = s.len().min(39);
+        let mut buf = [0u8; 40];
+        buf[..n].copy_from_slice(&s.as_bytes()[..n]);
+        TXT[TXTN] = (x, y, n, color, buf);
+        TXTN += 1;
+    }
+}
+
+pub fn text_clear() {
+    unsafe { TXTN = 0 }
 }
 
 pub fn focused() -> bool {
@@ -78,6 +104,8 @@ pub fn create(title: &str, w: u32, h: u32) -> i64 {
         if w > W || h > H || w == 0 || h == 0 {
             return -22;
         }
+        CW = w;
+        CH = h;
         OPEN = true;
         OWNER = crate::sched::current_id();
         FOCUSED = true;
@@ -119,14 +147,33 @@ fn blit() {
     let dx = (X + BORDER) as u32;
     let dy = (Y + TITLE_H + BORDER) as u32;
     let pas = unsafe { PAS };
-    for y in 0..H as usize {
-        let roff = y * (W * 4) as usize;
-        for x in 0..W as usize {
+    let (cw, ch) = unsafe { (CW as usize, CH as usize) };
+    for y in 0..ch {
+        let roff = y * (cw * 4);
+        for x in 0..cw {
             let o = roff + x * 4;
             let pi = o >> 12;
             let pn = o & 0xfff;
             let v = unsafe { core::ptr::read_volatile((pas[pi] as usize + pn) as *const u32) };
             crate::fb::write_px(dx + x as u32, dy + y as u32, v);
+        }
+    }
+}
+
+/// 文字层：app 的界面文字用内核 UI 字体，不占用户帧缓冲。
+/// compose 与 app 自己 present 都要画（app present 不走 UI 重绘）。
+fn draw_text_layer() {
+    let bx = X + BORDER;
+    let by = Y + TITLE_H + BORDER;
+    unsafe {
+        for i in 0..TXTN {
+            let (tx, ty, n, c, buf) = TXT[i];
+            if n == 0 {
+                continue;
+            }
+            let s = core::str::from_utf8(&buf[..n]).unwrap_or("");
+            let color = if c == 0 { 0xdadde2 } else { c };
+            crate::fb::draw_text_ui((bx + tx) as u32, (by + ty) as u32, s, color);
         }
     }
 }
@@ -230,6 +277,7 @@ pub fn present() {
         return;
     }
     blit();
+    draw_text_layer();
     crate::fb::present();
 }
 
@@ -273,8 +321,9 @@ pub fn hit(x: i32, y: i32) -> Option<Hit> {
     if !unsafe { OPEN } {
         return None;
     }
-    let ww = W as i32 + BORDER * 2;
-    let hh = H as i32 + TITLE_H + BORDER;
+    let (cw, ch) = unsafe { (CW as i32, CH as i32) };
+    let ww = cw + BORDER * 2;
+    let hh = ch + TITLE_H + BORDER;
     if x < X || x > X + ww || y < Y || y > Y + hh {
         return None;
     }
@@ -289,7 +338,7 @@ pub fn hit(x: i32, y: i32) -> Option<Hit> {
     }
     let bx = x - (X + BORDER);
     let by = y - (Y + TITLE_H + BORDER);
-    if bx >= 0 && bx < W as i32 && by >= 0 && by < H as i32 {
+    if bx >= 0 && bx < cw && by >= 0 && by < ch {
         Some(Hit::Body(bx, by))
     } else {
         None
@@ -335,8 +384,9 @@ pub fn compose() {
     if !unsafe { OPEN } {
         return;
     }
-    let ww = W as i32 + BORDER * 2;
-    let hh = H as i32 + TITLE_H + BORDER;
+    let (cw, ch) = unsafe { (CW as i32, CH as i32) };
+    let ww = cw + BORDER * 2;
+    let hh = ch + TITLE_H + BORDER;
     crate::fb::drop_shadow(X - 6, Y - 6, (ww + 12) as u32, (hh + 12) as u32, 12);
     crate::fb::rounded_rect(X, Y, ww as u32, hh as u32, 12, 0x191c22);
     // 标题栏
@@ -346,6 +396,7 @@ pub fn compose() {
     // 关闭圆点
     crate::fb::circle(X + ww - 20, Y + TITLE_H / 2, 6, 0xe2705f, 255);
     // 外框（把用户帧的边压住，避免溢出）
-    crate::fb::frame_rect((X + BORDER - 1) as u32, (Y + TITLE_H + BORDER - 1) as u32, (W + 2) as u32, (H + 2) as u32, 0x2e333a);
+    crate::fb::frame_rect((X + BORDER - 1) as u32, (Y + TITLE_H + BORDER - 1) as u32, (cw + 2) as u32, (ch + 2) as u32, 0x2e333a);
     blit(); // 外层 ui::redraw 随后会统一 fb::present()
+    draw_text_layer();
 }

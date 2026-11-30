@@ -699,6 +699,27 @@ pub extern "C" fn svc_handler(esr: u64, frame: *mut u64) -> u64 {
                     r
                 }
             }
+            1075 => {
+                // 应用框架：登记一行文字（x, y, *s，字符串以 \0 结尾）
+                if !sched::user_ptr_ok(a2, 1) {
+                    -14i64
+                } else {
+                    let mut pb = [0u8; 64];
+                    match user_cstr(a2, &mut pb) {
+                        None => -14,
+                        Some(0) => -22,
+                        Some(len) => {
+                            let s = core::str::from_utf8(&pb[..len]).unwrap_or("");
+                            crate::appwin::text(a0 as i32, a1 as i32, s, 0);
+                            len as i64
+                        }
+                    }
+                }
+            }
+            1076 => {
+                crate::appwin::text_clear();
+                1i64
+            }
             1074 => {
                 crate::appwin::close();
                 1i64

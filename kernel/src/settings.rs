@@ -5,13 +5,13 @@
 // 想加一项设置，就在 PAGES 后面加一条、在 draw_page/hit 里各补一个分支。
 use crate::fb;
 
-pub const PAGES: usize = 8;
+pub const PAGES: usize = 9;
 pub const WALLS: usize = 5;
 
 static mut PAGE: usize = 0;
 static mut WALL: usize = 0;
 
-pub const NAV: [&str; PAGES] = ["关于", "显示", "权限", "用户", "空间", "更新", "电源", "控件"];
+pub const NAV: [&str; PAGES] = ["关于", "显示", "权限", "用户", "空间", "更新", "电源", "控件", "监视"];
 
 pub fn page() -> usize {
     unsafe { PAGE }
@@ -184,6 +184,7 @@ pub fn draw(w: fb::Win) {
         5 => draw_update(w, x, &mut y),
         6 => draw_power(w, x, &mut y),
         7 => crate::uilab::draw(w),
+        8 => draw_monitor(w, x, &mut y),
         _ => {}
     }
 }
@@ -442,4 +443,98 @@ pub fn n(v: u64) -> &'static str {
         }
         core::str::from_utf8_unchecked(&buf[i..])
     }
+}/// 数字 → 文本（no_std 里没有 format!）
+fn put_num(out: &mut [u8], mut v: u64) -> usize {
+    if v == 0 {
+        out[0] = b'0';
+        return 1;
+    }
+    let mut tmp = [0u8; 20];
+    let mut n = 0usize;
+    while v > 0 {
+        tmp[n] = b'0' + (v % 10) as u8;
+        v /= 10;
+        n += 1;
+    }
+    for i in 0..n {
+        out[i] = tmp[n - 1 - i];
+    }
+    n
+}
+
+fn put_nums3(b: &mut [u8; 40], a: u64, bb: u64, sep: u8) -> usize {
+    let mut n = put_num(&mut b[0..20], a);
+    b[n] = sep;
+    n += 1;
+    n += put_num(&mut b[n..n + 20], bb);
+    n
+}
+
+/// P5-6：系统监视页（内存 / 文件 / 应用包一眼看完）
+fn draw_monitor(w: fb::Win, x: u32, y: &mut u32) {
+    section(x, y, "系统监视");
+    let up = crate::timer::now_ms() / 1000;
+    let (used, total, ubytes) = crate::frame::stats();
+    let mut files = 0u64;
+    let mut kb = 0u64;
+    let mut apps = 0u64;
+    let _ = crate::afs::list(&mut |name: &str, _i, typ, size, _m, _u| {
+        if typ != 1 {
+            return;
+        }
+        files += 1;
+        kb += (size as u64 + 1023) / 1024;
+        if name.ends_with(".asp") {
+            apps += 1;
+        }
+    });
+    let mut b1 = [0u8; 40];
+    let mut b2 = [0u8; 40];
+    let mut b3 = [0u8; 40];
+    let mut b4 = [0u8; 40];
+    // 运行时长 h:mm:ss
+    let (h, m, s2) = (up / 3600, (up % 3600) / 60, up % 60);
+    let n = put_num(&mut b1[..20], h);
+    let mut n = n;
+    b1[n] = b':'; n += 1;
+    let mut n2 = 0usize;
+    if m < 10 { b1[n] = b'0'; n += 1; }
+    n2 += put_num(&mut b1[n..n + 20], m);
+    b1[n + n2] = b':';
+    let mut n3 = 0usize;
+    if s2 < 10 { b1[n + n2 + 1] = b'0'; n3 += 1; }
+    n3 += put_num(&mut b1[n + n2 + 1 + n3..n + n2 + 21], s2);
+    let up_s = core::str::from_utf8(&b1[..n + n2 + 1 + n3]).unwrap_or("-");
+    let mut nb = put_num(&mut b2[..20], ubytes / 1024 / 1024);
+    for c in " MiB / 池".bytes() { b2[nb] = c; nb += 1; }
+    let b_s = core::str::from_utf8(&b2[..nb]).unwrap_or("-");
+    let np_ = put_nums3(&mut b3, used as u64, total as u64, b'/');
+    let p_s = core::str::from_utf8(&b3[..np_]).unwrap_or("-");
+    let mut nf = put_num(&mut b4[..20], files);
+    for c in " 个 · ".bytes() { b4[nf] = c; nf += 1; }
+    nf += put_num(&mut b4[nf..nf + 20], kb);
+    for c in " KiB".bytes() { b4[nf] = c; nf += 1; }
+    let f_s = core::str::from_utf8(&b4[..nf]).unwrap_or("-");
+    let mut b5 = [0u8; 16];
+    let na = put_num(&mut b5, apps);
+    let a_s = core::str::from_utf8(&b5[..na]).unwrap_or("0");
+
+    kv(x, *y, "运行时长", up_s, 0xdadde2); *y += 24;
+    kv(x, *y, "物理内存", b_s, 0xdadde2); *y += 24;
+    kv(x, *y, "内存页", p_s, 0xdadde2); *y += 24;
+    let bw = w.w - (x - w.x as u32) - 24;
+    fb::rounded_rect(x as i32, *y as i32, bw, 10, 5, 0x1b1e23);
+    let frac = if total > 0 { (used as u32 * bw) / total as u32 } else { 0 };
+    fb::rounded_rect(x as i32, *y as i32, frac.max(6), 10, 5, 0x5b99ff);
+    *y += 26;
+    kv(x, *y, "文件", f_s, 0xdadde2); *y += 24;
+    fb::rounded_rect(x as i32, *y as i32, bw, 8, 4, 0x1b1e23);
+    let afrac = if kb * 1024 > 8 * 1024 * 1024 { bw } else { ((kb * 1024) as u32 * bw) / (8 * 1024 * 1024) };
+    fb::rounded_rect(x as i32, *y as i32, afrac.max(4), 8, 4, 0x46c46a);
+    *y += 22;
+    kv(x, *y, "AFS", "8 MiB 镜像", 0x9aa1a9); *y += 24;
+    kv(x, *y, "应用包", a_s, 0xdadde2); *y += 24;
+    kv(x, *y, "窗口", "4 个 · app 窗 1 层", 0xdadde2); *y += 24;
+    kv(x, *y, "内核版本", crate::update::CURRENT_VER, 0xdadde2); *y += 30;
+    fb::draw_text_ui(x, *y, "数字每次重绘刷新；文件与应用包都来自 AFS 根目录", 0x6a7179);
 }

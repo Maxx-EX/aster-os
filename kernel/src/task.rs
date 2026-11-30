@@ -317,6 +317,8 @@ fn embed_lookup(name: &str) -> Option<&'static [u8]> {
         "klt" => (USER_KLT, USER_KLT_SIZE),
         "ash" => (USER_ASH, USER_ASH_SIZE),
         "appdemo" => (USER_APPDEMO, USER_APPDEMO_SIZE),
+        "helloapp" => (USER_HELLOAPP, USER_HELLOAPP_SIZE),
+        "afiles" => (USER_AFILES, USER_AFILES_SIZE),
         _ => return None,
     };
     if pair.1 == 0 {
@@ -344,7 +346,7 @@ pub fn exec_current_args(frame: *mut u64, name: &str, args: &str) -> Result<(), 
             emb.len()
         }
     };
-    let bytes = &buf[..n];
+    let bytes = asp_slice(&buf[..n])?;
     let is_elf = bytes.len() >= 4
         && u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]) == 0x464C_457F;
     let mut sp = mmu::new_space().ok_or("页帧分配器耗尽")?;
@@ -385,6 +387,22 @@ pub fn exec_current_args(frame: *mut u64, name: &str, args: &str) -> Result<(), 
 }
 
 /// P4-9：把盘上/内嵌的同名 ELF 当命令跑起来，参数串写到新栈顶下方
+/// .asp 应用包 → 内部 ELF：32 字节头 (ASPA | ver1 | off32 | len32 | title16)
+fn asp_slice(buf: &[u8]) -> Result<&[u8], &'static str> {
+    if buf.len() >= 32 && &buf[0..4] == b"ASPA" {
+        let off = u32::from_le_bytes([buf[8], buf[9], buf[10], buf[11]]) as usize;
+        let len = u32::from_le_bytes([buf[12], buf[13], buf[14], buf[15]]) as usize;
+        if off < 32 || len == 0 || off + len > buf.len() {
+            return Err("应用包损坏（ASPA 头越界）");
+        }
+        let tl = buf[16..32].iter().position(|&c| c == 0).unwrap_or(16);
+        let title = core::str::from_utf8(&buf[16..16 + tl]).unwrap_or("app");
+        crate::println!("[APP] 应用包「{}」里的 ELF {} 字节", title, len);
+        return Ok(&buf[off..off + len]);
+    }
+    Ok(buf)
+}
+
 pub fn run_named(name: &str, args: &str) -> Result<u64, &'static str> {
     let buf = unsafe { &mut *PBUF.0.get() };
     let n = match crate::afs::read_file(name, buf) {
@@ -396,7 +414,7 @@ pub fn run_named(name: &str, args: &str) -> Result<u64, &'static str> {
             m
         }
     };
-    let bytes = &buf[..n];
+    let bytes = asp_slice(&buf[..n])?;
     let is_elf = bytes.len() >= 4
         && u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]) == 0x464C_457F;
     let mut sp = mmu::new_space().ok_or("页帧分配器耗尽")?;

@@ -272,7 +272,44 @@ $(SOTEST4_ELF): $(B)/uobj/sotest4.o $(LIBC_START) $(LIBC_A) $(LIBC_DIR)/aster_us
 	@echo "[BUILD] EL0 链接器验收 ELF: $$(stat -c%s $@) bytes"
 
 ASH_ELF := $(B)/user/ash.elf
+HELLOAPP_ELF := $(B)/user/helloapp.elf
 APPDEMO_ELF := $(B)/user/appdemo.elf
+AFILES_ELF := $(B)/user/afiles.elf
+APPDEMO_ASP := $(B)/apps/appdemo.asp
+AFILES_ASP := $(B)/apps/afiles.asp
+HELLOAPP_ASP := $(B)/apps/helloapp.asp
+
+$(B)/apps/appdemo.asp: $(APPDEMO_ELF) tools/mkapp.py
+	@mkdir -p $(B)/apps
+	@python3 tools/mkapp.py $(APPDEMO_ELF) "迷你画板" $@
+
+$(B)/apps/helloapp.asp: $(HELLOAPP_ELF) tools/mkapp.py
+	@mkdir -p $(B)/apps
+	@python3 tools/mkapp.py $(HELLOAPP_ELF) "Hello 示例" $@
+
+$(B)/apps/afiles.asp: $(AFILES_ELF) tools/mkapp.py
+	@mkdir -p $(B)/apps
+	@python3 tools/mkapp.py $(AFILES_ELF) "文件管理器" $@
+
+$(B)/uobj/helloapp.o: user/helloapp.c
+	@mkdir -p $(B)/uobj
+	$(CROSS)-gcc -c -Os -mgeneral-regs-only -ffreestanding -nostdlib \
+	    -Wall -Wextra -I$(LIBC_INC) $< -o $@
+
+$(HELLOAPP_ELF): $(B)/uobj/helloapp.o $(LIBC_START) $(LIBC_A) $(LIBC_DIR)/aster_user.ld
+	$(CROSS)-ld -T $(LIBC_DIR)/aster_user.ld -z max-page-size=0x1000 -o $@ \
+	    $(B)/uobj/helloapp.o $(LIBC_START) $(LIBC_A)
+	@echo "[BUILD] helloapp: $$(stat -c%s $@) bytes"
+
+$(B)/uobj/afiles.o: user/afiles.c
+	@mkdir -p $(B)/uobj
+	$(CROSS)-gcc -c -Os -mgeneral-regs-only -ffreestanding -nostdlib \
+	    -Wall -Wextra -I$(LIBC_INC) $< -o $@
+
+$(AFILES_ELF): $(B)/uobj/afiles.o $(LIBC_START) $(LIBC_A) $(LIBC_DIR)/aster_user.ld
+	$(CROSS)-ld -T $(LIBC_DIR)/aster_user.ld -z max-page-size=0x1000 -o $@ \
+	    $(B)/uobj/afiles.o $(LIBC_START) $(LIBC_A)
+	@echo "[BUILD] afiles: $$(stat -c%s $@) bytes"
 
 $(B)/uobj/appdemo.o: user/appdemo.c
 	@mkdir -p $(B)/uobj
@@ -413,7 +450,7 @@ kernel: $(KBIN)
 # 内核源码也算依赖，否则改了 .rs 而 make 认为 .ast 还新，会跑旧内核
 KSRC := $(shell find kernel/src kernel/C -type f 2>/dev/null) kernel/Cargo.toml kernel/build.rs
 
-$(KBIN): $(KSRC) $(XCE_BIN) $(B)/tools/libast.so $(B)/tools/dlmain.elf $(USER_BIN) $(FAULT_BIN) $(BUSY_BIN) $(ISO_BIN) $(FP_BIN) $(WX_BIN) $(YL_BIN) $(FSS_BIN) $(SLP_BIN) $(FORK_BIN) $(COW_BIN) $(EXECD_BIN) $(WAITZ_BIN) $(THRD_BIN) $(LIBCDEMO_ELF) $(TOOL_ELFS) $(LIBDEMO_SO) $(SOTEST_ELF) $(LDASTER_SO) $(LDSO_ELF) $(LIBM_SO) $(SOTEST2_ELF) $(SOTEST3_ELF) $(SOTEST4_ELF) $(LT_ELF) $(KLT_ELF) $(ASH_ELF) $(APPDEMO_ELF)
+$(KBIN): $(KSRC) $(XCE_BIN) $(B)/tools/libast.so $(B)/tools/dlmain.elf $(USER_BIN) $(FAULT_BIN) $(BUSY_BIN) $(ISO_BIN) $(FP_BIN) $(WX_BIN) $(YL_BIN) $(FSS_BIN) $(SLP_BIN) $(FORK_BIN) $(COW_BIN) $(EXECD_BIN) $(WAITZ_BIN) $(THRD_BIN) $(LIBCDEMO_ELF) $(TOOL_ELFS) $(LIBDEMO_SO) $(SOTEST_ELF) $(LDASTER_SO) $(LDSO_ELF) $(LIBM_SO) $(SOTEST2_ELF) $(SOTEST3_ELF) $(SOTEST4_ELF) $(LT_ELF) $(KLT_ELF) $(ASH_ELF) $(HELLOAPP_ELF) $(APPDEMO_ELF) $(AFILES_ELF) $(HELLOAPP_ASP) $(APPDEMO_ASP) $(AFILES_ASP)
 	@mkdir -p $(B)
 	@test -f boot/keys/boot.key || python3 tools/aster-sign.py keygen
 	@python3 tools/aster-sign.py --build-id "aster-$(BOARD)" gen-ex3
@@ -448,7 +485,9 @@ $(KBIN): $(KSRC) $(XCE_BIN) $(B)/tools/libast.so $(B)/tools/dlmain.elf $(USER_BI
 	    ASTER_LT_ELF="$(CURDIR)/$(LT_ELF)" \
 	    ASTER_KLT_ELF="$(CURDIR)/$(KLT_ELF)" \
 	    ASTER_ASH_ELF="$(CURDIR)/$(ASH_ELF)" \
+	    ASTER_HELLOAPP_ELF="$(CURDIR)/$(HELLOAPP_ELF)" \
 	    ASTER_APPDEMO_ELF="$(CURDIR)/$(APPDEMO_ELF)" \
+	    ASTER_AFILES_ELF="$(CURDIR)/$(AFILES_ELF)" \
 	    ASTER_LIBAST_SO="$(CURDIR)/$(B)/tools/libast.so" \
 	    ASTER_DLMAIN_ELF="$(CURDIR)/$(B)/tools/dlmain.elf" \
 	    cargo build --release $(CARGO_FEAT)
@@ -495,7 +534,8 @@ img: sign $(LIBCDEMO_ELF) $(LIBDEMO_SO) $(SOTEST_ELF) $(LDASTER_SO) $(LDSO_ELF) 
 	    note.txt=README.md fss=$(FSS_BIN) dfault=$(DFAULT_BIN) unmap=$(UMAP_BIN) stackf=$(STKF_BIN) slp=$(SLP_BIN) fork=$(FORK_BIN) cow=$(COW_BIN) execd=$(EXECD_BIN) waitz=$(WAITZ_BIN) thrd=$(THRD_BIN) elfdemo=$(ELFD_ELF) libcdemo=$(LIBCDEMO_ELF) elfbss=$(ELFB_ELF) \
 	    ls=$(B)/tools/ls.elf cat=$(B)/tools/cat.elf echo=$(B)/tools/echo.elf \
 	    libdemo.so=$(LIBDEMO_SO) sotest=$(SOTEST_ELF) \
-	    ld-aster.so=$(LDASTER_SO) ldso=$(LDSO_ELF) libm.so=$(LIBM_SO) sotest2=$(SOTEST2_ELF) sotest3=$(SOTEST3_ELF) sotest4=$(SOTEST4_ELF) lt=$(LT_ELF) klt=$(KLT_ELF) ash=$(ASH_ELF) appdemo=$(APPDEMO_ELF) \
+	    ld-aster.so=$(LDASTER_SO) ldso=$(LDSO_ELF) libm.so=$(LIBM_SO) sotest2=$(SOTEST2_ELF) sotest3=$(SOTEST3_ELF) sotest4=$(SOTEST4_ELF) lt=$(LT_ELF) klt=$(KLT_ELF) ash=$(ASH_ELF) appdemo=$(APPDEMO_ELF) afiles=$(AFILES_ELF) helloapp=$(HELLOAPP_ELF) \
+	    appdemo.asp=$(APPDEMO_ASP) afiles.asp=$(AFILES_ASP) helloapp.asp=$(HELLOAPP_ASP) \
 	    libast.so=$(B)/tools/libast.so dlmain=$(B)/tools/dlmain.elf
 
 # 引导器不再内嵌内核：自己由 QEMU 的 loader 装到 0x40180000（让开 0x40000000
