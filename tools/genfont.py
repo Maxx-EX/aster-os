@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
 """把系统字体渲染成内核可用的点阵字模
 
-输出三个文件（都入库，构建时不依赖本机字体）：
+输出两个文件（都入库，构建时不依赖本机字体）：
 - kernel/src/font.rs    终端用：ASCII 8x16（JetBrains Mono）、汉字 16x16（Noto Sans CJK SC Medium）
 - kernel/src/font_ui.rs 界面用：ASCII 10x16（Inter）
-- kernel/src/icons.rs   侧栏线性图标：32x32 灰度
+
+图标不在这里生成：kernel/src/icons.rs 由 tools/genicons.py 单独负责，
+改图标不必重跑整套字形。
 
 重新生成：python3 tools/genfont.py
 """
@@ -107,48 +109,6 @@ def render_cjk(ch, font, w, h):
     return quantize(out, w, h)
 
 
-# ---------------- 图标 ----------------
-
-ICON_N = 32
-ICONS = ["terminal", "cpu", "wifi", "globe"]
-
-
-def icon_mask(name):
-    """4 倍画布画线性图标（32 上合 2px 线宽），缩回 32x32"""
-    S = ICON_N * 4
-    img = Image.new("L", (S, S), 0)
-    d = ImageDraw.Draw(img)
-    lw = 8
-    if name == "terminal":
-        d.line([(S * 0.26, S * 0.32), (S * 0.46, S * 0.50), (S * 0.26, S * 0.68)], fill=255, width=lw, joint="curve")
-        d.line([(S * 0.50, S * 0.68), (S * 0.72, S * 0.68)], fill=255, width=lw)
-    elif name == "cpu":
-        d.rounded_rectangle([S * 0.26, S * 0.26, S * 0.74, S * 0.74], radius=S * 0.06, outline=255, width=lw)
-        d.rounded_rectangle([S * 0.41, S * 0.41, S * 0.59, S * 0.59], radius=S * 0.03, outline=255, width=lw)
-        for i in (0.34, 0.5, 0.66):
-            d.line([(S * i, S * 0.18), (S * i, S * 0.26)], fill=255, width=lw)
-            d.line([(S * i, S * 0.74), (S * i, S * 0.82)], fill=255, width=lw)
-            d.line([(S * 0.18, S * i), (S * 0.26, S * i)], fill=255, width=lw)
-            d.line([(S * 0.74, S * i), (S * 0.82, S * i)], fill=255, width=lw)
-    elif name == "wifi":
-        cx, cy = S * 0.5, S * 0.64
-        for r in (0.15, 0.28, 0.41):
-            rr = S * r
-            d.arc([cx - rr, cy - rr, cx + rr, cy + rr], 215, 325, fill=255, width=lw)
-        d.ellipse([cx - S * 0.04, cy - S * 0.04, cx + S * 0.04, cy + S * 0.04], fill=255)
-    elif name == "info":
-        d.ellipse([S * 0.20, S * 0.20, S * 0.80, S * 0.80], outline=255, width=lw)
-        d.line([(S * 0.5, S * 0.44), (S * 0.5, S * 0.66)], fill=255, width=lw)
-        d.ellipse([S * 0.5 - S * 0.04, S * 0.5 - S * 0.20, S * 0.5 + S * 0.04, S * 0.5 - S * 0.12], fill=255)
-    elif name == "globe":
-        # 侧栏第 4 项是"浏览"，用地球而不是信息圆点
-        d.ellipse([S * 0.18, S * 0.18, S * 0.82, S * 0.82], outline=255, width=lw)
-        d.ellipse([S * 0.36, S * 0.18, S * 0.64, S * 0.82], outline=255, width=lw)
-        d.line([(S * 0.18, S * 0.50), (S * 0.82, S * 0.50)], fill=255, width=lw)
-    small = img.resize((ICON_N, ICON_N), Image.LANCZOS)
-    return quantize(small, ICON_N, ICON_N)
-
-
 def main():
     term_path = pick(TERM_FONT)
     # 13px 时 JetBrains Mono 的双层 g 在 8x16 里糊成一个 9；降到 12px 让
@@ -206,20 +166,6 @@ def main():
     ui.append("];")
     (ROOT / "kernel/src/font_ui.rs").write_text("\n".join(ui) + "\n", encoding="utf-8")
 
-    ic = []
-    ic.append("// 由 tools/genfont.py 生成，勿手改。")
-    ic.append(f"pub const ICON_N: usize = {ICON_N};")
-    ic.append(f"pub const ICON_COUNT: usize = {len(ICONS)};")
-    ic.append(f"pub static ICONS: [[u8; {ICON_N * ICON_N // 2}]; {len(ICONS)}] = [")
-    for name in ICONS:
-        flat = [b for r in icon_mask(name) for b in r]
-        ic.append("    [" + " ".join(f"0x{b:02x}," for b in flat) + f"], // {name}")
-    ic.append("];")
-    (ROOT / "kernel/src/icons.rs").write_text("\n".join(ic) + "\n", encoding="utf-8")
-
-    print(f"font.rs   ASCII 95（{term_path.split('/')[-1]} 11px） + 汉字 {len(cjk)}（Noto SC Medium）")
-    print("font_ui.rs ASCII 95（Inter 13px / 10x16）")
-    print(f"icons.rs  {len(ICONS)} 个 32x32 线性图标")
 
 
 if __name__ == "__main__":

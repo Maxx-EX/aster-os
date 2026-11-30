@@ -203,7 +203,8 @@ A 只碰内核，出错最多是"读不出来"，回退一行代码就能恢复�
 | P5-6f ✅ | 包冲突检查 + 只读查询 + 格式过滤 | ① `pkg check`：6 组互斥提供者（`glibc-devel↔musl-dev`、`zlib-dev↔zlib-ng-dev`、`sqlite-dev↔sqlite3-dev↔libsqlite3-dev`、`libjpeg-dev↔libjpeg-turbo-dev`、`yaml-dev↔libyaml-dev`、`mysql-client-dev↔mariadb-dev↔libmysqlclient-dev`），安装前拦冲突并显示同组清单，`--force` 先卸后装；`check` 汇总冲突/依赖缺口/版本格式三项体检；② 版本比较 `vercmp` 按点分段补零 + 非数字段字典序兜底；③ 开机把格式表与包索引导出成 AFS 文本 `/formats.txt`、`/pkgs.txt`（幂等，已存在即跳过），aterm 新增 `formats` / `pkg <词>` 只读命令，分块读 + 跨块切行 + 关键词过滤 + 「命中 N · 显示 M」；④ 格式页加 6 个分组 chip（全部/磁盘/执行/应用/图形/文本），点一下只看该组；⑤ 包工具链独立成仓库 `Maxx-EX/aster-pkg`：三份字节级规范 + `pkgtool.py`（asp/ase/aup/inspect/verify/new）+ SDK 头 + 应用模板 |
 | P5-7 ✅ | 输入驱动加固 + 更新包闭环 | ① virtio-input 键盘补全键码：方向键（103/108）、Delete、Home/End/PgUp/PgDn、左右 Ctrl，Ctrl+字母翻成控制字节（0x01–0x1A），方向键复用 shell 历史伪键 0x90/0x91；② 鼠标 `EV_REL REL_WHEEL` 接进 UI：设置包页滚 3 行、格式页整页翻，指针不在窗内不滚；③ `in` 诊断命令：键盘/鼠标事件数、光标、Shift/Caps/Ctrl、滚轮累计；④ `aup <文件>` 校验命令：魔数/版本/构建/长度/CRC32/EX3 前 12 字节，实测 `aup p1.aup` EX3 一致 + CRC 通过；⑤ 首个真实补丁 `dist/patch/p1.aup`（ver 0x0101 / build 8 / 16352 字节）由 aster-pkg 的 pkgtool 生成并打进镜像 |
 | P5-6b ⬜ | 内置应用（续） | 文本编辑器（按行编辑 + 保存到 AFS）、终端桌面化（ash 进应用窗）、设置里的应用商店/包管理 |
-| P5-7 | 字体与图标 | 灰度抗锯齿、图标集、中文字库按需加载（不塞进内核） |
+| P5-7b ✅ | 图标集与窗口图标 | ① 新增 `tools/genicons.py`：只生成 `kernel/src/icons.rs`，不动字形表（字形仍归 genfont.py，避免改图标让整套字体跟着跳）；4 倍画布画线 → LANCZOS → 4bit，16 个 32×32 图标（info/display/shield/user/disk/update/power/widgets/monitor/package/doc/gear + terminal/cpu/wifi/globe），并导出 `IC_*` 索引常量；② `fb::draw_icon` 加整除块平均降采样，16/18px 小尺寸不再丢笔画；③ 设置 11 项导航左侧统一 18px 图标（选中偏蓝、未选灰），替掉原来的 4px 圆点；④ 四个窗口标题栏 20px 应用图标、dock 格子 16px 图标（图标+文字整组居中）；⑤ 回归 54 PASS / 0 FAIL |
+| P5-7c | 中文字库按需加载 | 汉字（16×16，1064 字）目前编进内核；下一步做成盘上字库按需挂载 |
 | P5-8 | 桌面服务 | 壁纸、任务栏配置、托盘、通知 |
 
 **验收**

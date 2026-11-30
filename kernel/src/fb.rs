@@ -1367,22 +1367,43 @@ fn text_center_ui(cx: u32, y: u32, s: &str, color: u32) {
     draw_text_ui(cx.saturating_sub(w / 2), y, s, color);
 }
 
-/// 32x32 灰度图标缩到 size 贴上去
+/// 32x32 灰度图标缩到 size 贴上去。size 整除 32 时按块平均，
+/// 16/8 这种小尺寸不会因为抽点丢掉笔画。
 pub fn draw_icon(x: u32, y: u32, idx: usize, size: u32, color: u32, alpha_mul: u32) {
-    if !available() || idx >= crate::icons::ICON_COUNT {
+    if !available() || idx >= crate::icons::ICON_COUNT || size == 0 {
         return;
     }
     let src = &crate::icons::ICONS[idx];
+    let block = if size <= 32 && 32 % size == 0 { 32 / size } else { 0 };
     for ty in 0..size {
-        let sy = ty * 32 / size;
         for tx in 0..size {
-            let sx = tx * 32 / size;
-            let byte = src[sy as usize * 16 + (sx / 2) as usize];
-            let nib = if sx % 2 == 0 { byte >> 4 } else { byte & 0x0f };
-            if nib == 0 {
+            let a;
+            if block > 0 {
+                let mut sum = 0u32;
+                for by in 0..block {
+                    for bx in 0..block {
+                        let sx = tx * block + bx;
+                        let sy = ty * block + by;
+                        let byte = src[sy as usize * 16 + (sx / 2) as usize];
+                        let nib = if sx % 2 == 0 { byte >> 4 } else { byte & 0x0f };
+                        sum += nib as u32;
+                    }
+                }
+                a = sum * 17 / (block * block);
+            } else {
+                let sy = ty * 32 / size;
+                let sx = tx * 32 / size;
+                let byte = src[sy as usize * 16 + (sx / 2) as usize];
+                let nib = if sx % 2 == 0 { byte >> 4 } else { byte & 0x0f };
+                if nib == 0 {
+                    continue;
+                }
+                a = (nib as u32) * 17;
+            }
+            if a == 0 {
                 continue;
             }
-            let a = (nib as u32) * 17 * alpha_mul / 255;
+            let a = a * alpha_mul / 255;
             blend_px(x + tx, y + ty, color, a);
         }
     }
@@ -1445,7 +1466,14 @@ pub fn draw_sidebar() {
         } else {
             TEXT2
         };
-        draw_icon(SIDE_X + (TILE - 28) / 2, y + (TILE - 28) / 2, i, 28, fg, 255);
+        draw_icon(
+            SIDE_X + (TILE - 28) / 2,
+            y + (TILE - 28) / 2,
+            [crate::icons::IC_TERMINAL, crate::icons::IC_CPU, crate::icons::IC_WIFI, crate::icons::IC_GLOBE][i],
+            28,
+            fg,
+            255,
+        );
         text_center_ui(
             SIDE_X + TILE / 2,
             y + TILE + 9,
@@ -1743,9 +1771,18 @@ fn draw_dock_items() {
             frame_rect(x0, y0, DOCK_CHIP_W, h, 0x3a3f47);
         }
         let t = ["终端", "设置", "网络", "网页"][i];
-        let tw = text_len_ui(t);
         let fg = if st == 2 { DIM } else if focused { TEXT } else { TEXT2 };
-        draw_text_ui(x0 + (DOCK_CHIP_W - tw) / 2, y0 + (h - 16) / 2, t, fg);
+        let wi = [
+            crate::icons::IC_TERMINAL,
+            crate::icons::IC_GEAR,
+            crate::icons::IC_WIFI,
+            crate::icons::IC_GLOBE,
+        ][i];
+        // 图标 16px + 6px 间距 + 文字，整组在格子里居中
+        let tw = text_len_ui(t);
+        let gx = x0 + (DOCK_CHIP_W - (16 + 6 + tw)) / 2;
+        draw_icon(gx, y0 + (h - 16) / 2, wi, 16, fg, 255);
+        draw_text_ui(gx + 22, y0 + (h - 16) / 2, t, fg);
     }
 }
 
@@ -2159,7 +2196,23 @@ fn draw_title(i: usize, w: Win, active: bool, title: &str) {
         );
     }
 
-    let mut hx = draw_text_ui((w.x + 18) as u32, (w.y + 14) as u32, title, if active { TEXT } else { TEXT2 }) + 8;
+    // 标题左侧一个 20px 应用图标：四个窗口各用各的，非焦点降灰
+    let wi = match i {
+        0 => crate::icons::IC_TERMINAL,
+        1 => crate::icons::IC_GEAR,
+        2 => crate::icons::IC_WIFI,
+        _ => crate::icons::IC_GLOBE,
+    };
+    draw_icon(
+        (w.x + 16) as u32,
+        (w.y + 11) as u32,
+        wi,
+        20,
+        if active { 0xdfe4ea } else { 0x7d848d },
+        255,
+    );
+
+    let mut hx = draw_text_ui((w.x + 42) as u32, (w.y + 14) as u32, title, if active { TEXT } else { TEXT2 }) + 8;
     let sub = match i {
         0 => "TERMINAL",
         1 => "SYSTEM",

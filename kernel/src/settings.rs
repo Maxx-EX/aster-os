@@ -13,6 +13,21 @@ static mut WALL: usize = 0;
 
 pub const NAV: [&str; PAGES] = ["关于", "显示", "权限", "用户", "空间", "更新", "电源", "控件", "监视", "包", "格式"];
 
+/// 导航图标与 NAV 顺序一一对应（tools/genicons.py 生成）
+const NAV_ICON: [usize; PAGES] = [
+    crate::icons::IC_INFO,
+    crate::icons::IC_DISPLAY,
+    crate::icons::IC_SHIELD,
+    crate::icons::IC_USER,
+    crate::icons::IC_DISK,
+    crate::icons::IC_UPDATE,
+    crate::icons::IC_POWER,
+    crate::icons::IC_WIDGETS,
+    crate::icons::IC_MONITOR,
+    crate::icons::IC_PACKAGE,
+    crate::icons::IC_DOC,
+];
+
 pub fn page() -> usize {
     unsafe { PAGE }
 }
@@ -229,7 +244,14 @@ pub fn draw(w: fb::Win) {
         } else {
             fb::rounded_rect(w.x + NAV_X, top, NAV_W as u32, NAV_H as u32, 8, 0x1e2126);
         }
-        fb::circle(w.x + NAV_X + 20, top + NAV_H / 2, 4, if sel { 0x5b99ff } else { 0x555c66 }, 255);
+        fb::draw_icon(
+            (w.x + NAV_X + 8) as u32,
+            (top + (NAV_H - 18) / 2) as u32,
+            NAV_ICON[i],
+            18,
+            if sel { 0x8fb8ff } else { 0x8e959e },
+            255,
+        );
         fb::draw_text_ui((w.x + NAV_X + 34) as u32, (top + 10) as u32, NAV[i], if sel { 0xdadde2 } else { 0x9aa1a9 });
     }
 
