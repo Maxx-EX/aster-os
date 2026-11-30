@@ -1642,6 +1642,17 @@ pub fn run() -> ! {
                 crate::ui::redraw();
                 println!("[GFX] 界面已重绘（{}x{}）", fb::width(), fb::height());
             }
+            "tls" => {
+                let st = crate::tls::selftest();
+                println!("  RSA-2048/SHA-256 验签  {}", if st.rsa_ok { "通过" } else { "失败" });
+                println!("  AES-128-CBC 向量      {}", if st.aes_ok { "通过" } else { "失败" });
+                println!("  用时                  RSA {} ms · AES {} ms", st.rsa_ms, st.aes_ms);
+                if !st.rsa_ok || !st.aes_ok {
+                    println!("  结论                  基础件未通过，先别接握手");
+                } else {
+                    println!("  结论                  基础件就绪（握手是下一阶段）");
+                }
+            },
             "net" => cmd_net(),
             "dhcp" => {
                 println!("  DHCP: DISCOVER → OFFER → REQUEST → ACK");

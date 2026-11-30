@@ -26,7 +26,7 @@ const K1: &[u8] = b"ASTER-DL-TEST-K1";
 const K2: &[u8] = b"ASTER-DL-TEST-K2";
 const K3: &[u8] = b"ASTER-DL-TEST-K3";
 
-fn sha256(d: &[u8]) -> [u8; 32] {
+pub fn sha256(d: &[u8]) -> [u8; 32] {
     let mut o = [0u8; 32];
     unsafe { aster_c_sha256(d.as_ptr(), d.len() as u64, o.as_mut_ptr()) };
     o

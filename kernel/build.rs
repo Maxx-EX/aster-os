@@ -15,7 +15,7 @@ fn main() {
         "-mgeneral-regs-only", "-DARMTARGET",
     ];
 
-    let sources = ["aster_c.c", "sha256.c"];
+    let sources = ["aster_c.c", "sha256.c", "aes128.c"];
     let mut objs = Vec::new();
     for src in sources {
         let obj = out.join(src.replace(".c", ".o"));
