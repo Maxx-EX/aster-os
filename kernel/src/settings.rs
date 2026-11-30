@@ -5,13 +5,13 @@
 // 想加一项设置，就在 PAGES 后面加一条、在 draw_page/hit 里各补一个分支。
 use crate::fb;
 
-pub const PAGES: usize = 10;
+pub const PAGES: usize = 11;
 pub const WALLS: usize = 5;
 
 static mut PAGE: usize = 0;
 static mut WALL: usize = 0;
 
-pub const NAV: [&str; PAGES] = ["关于", "显示", "权限", "用户", "空间", "更新", "电源", "控件", "监视", "包"];
+pub const NAV: [&str; PAGES] = ["关于", "显示", "权限", "用户", "空间", "更新", "电源", "控件", "监视", "包", "格式"];
 
 pub fn page() -> usize {
     unsafe { PAGE }
@@ -66,8 +66,8 @@ static mut CHECKED: bool = false;
 const NAV_X: i32 = 14;
 const NAV_W: i32 = 118;
 const NAV_TOP: i32 = 58;
-const NAV_H: i32 = 40;
-const NAV_GAP: i32 = 6;
+const NAV_H: i32 = 36;
+const NAV_GAP: i32 = 4;
 
 fn content_x(w: fb::Win) -> u32 {
     (w.x + NAV_X + NAV_W + 18) as u32
@@ -141,9 +141,11 @@ pub fn hit(w: fb::Win, x: i32, y: i32) -> Option<Act> {
             None
         }
         9 => {
-            if pkg_click(x, y, w) {
-                return None;
-            }
+            pkg_click(x, y, w);
+            return None;
+        }
+        10 => {
+            fmt_click(x, y, w);
             return None;
         }
         _ => None,
@@ -156,16 +158,15 @@ fn kv(x: u32, y: u32, k: &str, v: &str, c: u32) {
 }
 
 fn section(x: u32, y: &mut u32, title: &str) {
-    fb::draw_text_ui(x, *y, title, 0xdadde2);
-    *y += 26;
-    fb::fill_rect(x, *y - 8, 40, 2, 0x5b99ff);
+    *y = crate::theme::section(x, *y, title, "");
+    *y += 4;
 }
 
 pub fn draw(w: fb::Win) {
     let active = fb::focus() == 1;
     let _ = active;
     // 导航列底板
-    fb::rounded_rect(w.x + NAV_X - 6, w.y + NAV_TOP - 10, NAV_W as u32 + 12, (PAGES as i32 * (NAV_H + NAV_GAP)) as u32 + 4, 10, 0x14161a);
+    fb::rounded_rect(w.x + NAV_X - 6, w.y + NAV_TOP - 10, NAV_W as u32 + 12, (PAGES as i32 * (NAV_H + NAV_GAP)) as u32 + 6, 10, 0x14161a);
     for i in 0..PAGES {
         let top = w.y + NAV_TOP + i as i32 * (NAV_H + NAV_GAP);
         let sel = page() == i;
@@ -176,7 +177,7 @@ pub fn draw(w: fb::Win) {
             fb::rounded_rect(w.x + NAV_X, top, NAV_W as u32, NAV_H as u32, 8, 0x1e2126);
         }
         fb::circle(w.x + NAV_X + 20, top + NAV_H / 2, 4, if sel { 0x5b99ff } else { 0x555c66 }, 255);
-        fb::draw_text_ui((w.x + NAV_X + 34) as u32, (top + 12) as u32, NAV[i], if sel { 0xdadde2 } else { 0x9aa1a9 });
+        fb::draw_text_ui((w.x + NAV_X + 34) as u32, (top + 10) as u32, NAV[i], if sel { 0xdadde2 } else { 0x9aa1a9 });
     }
 
     let x = content_x(w);
@@ -192,6 +193,7 @@ pub fn draw(w: fb::Win) {
         7 => crate::uilab::draw(w),
         8 => draw_monitor(w, x, &mut y),
         9 => draw_pkg(w, x, &mut y),
+        10 => draw_formats(w, x, &mut y),
         _ => {}
     }
 }
@@ -546,166 +548,312 @@ fn draw_monitor(w: fb::Win, x: u32, y: &mut u32) {
     fb::draw_text_ui(x, *y, "数字每次重绘刷新；文件与应用包都来自 AFS 根目录", 0x6a7179);
 }
 
-/// P5-6c：包管理页 —— 真的能翻页、能切分类、点一行就装/卸
+/// P5-6e：包管理页 —— 三个数字卡 + 胶囊 tab + 分类 chips + 卡片行
 static mut PG_TAB: usize = 0; // 0 全部 / 1 已装
-static mut PG_CAT: usize = 99; // 99 = 不限分类
-static mut PG_TOP: usize = 0;  // 列表滚动顶部
+static mut PG_CAT: usize = 99; // 99 = 不限
+static mut PG_TOP: usize = 0;
 static mut PG_SEL: usize = 0;
 static mut PG_MSG: &'static str = "";
 
-const PG_ROWS: usize = 12;
-const PG_ROWH: i32 = 23;
+const PG_ROWS: usize = 10;
+const PG_ROWH: i32 = 27;
+
+/// 分类 chips 的短名（与 pkgidx::CATS 的顺序一一对应）
+const CAT_SHORT: [&str; 11] = ["语言", "构建", "版本", "网络", "编辑", "系统", "数据", "媒体", "安全", "库", "安卓"];
 
 fn pg_cat_name() -> &'static str {
     unsafe {
         if PG_CAT == 99 {
             "全部"
         } else {
-            crate::shell::pkg_cat_cn(crate::pkgidx::CATS[PG_CAT].0)
+            CAT_SHORT[PG_CAT.min(10)]
         }
     }
 }
 
+fn num_s(n: usize) -> ([u8; 8], usize) {
+    let mut b = [b'0'; 8];
+    let mut d = 1usize;
+    let mut v = n;
+    while v >= 10 {
+        v /= 10;
+        d += 1;
+    }
+    let mut i = d;
+    let mut v = n;
+    while i > 0 {
+        i -= 1;
+        b[i] = b'0' + (v % 10) as u8;
+        v /= 10;
+    }
+    (b, d)
+}
+
 fn draw_pkg(w: fb::Win, x: u32, y: &mut u32) {
-    section(x, y, "包管理");
     let (total, on) = crate::shell::pkg_stats();
     let hits = crate::shell::pkg_hits(unsafe { PG_CAT }, unsafe { PG_TAB == 1 });
-    // 统计行
-    let mut b1 = [0u8; 24];
-    let n1 = put_num(&mut b1[..20], total as u64);
-    let t_s = core::str::from_utf8(&b1[..n1]).unwrap_or("0");
-    let mut b2 = [0u8; 24];
-    let n2 = put_num(&mut b2[..20], on as u64);
-    let o_s = core::str::from_utf8(&b2[..n2]).unwrap_or("0");
-    let mut b3 = [0u8; 24];
-    let n3 = put_num(&mut b3[..20], hits as u64);
-    let h_s = core::str::from_utf8(&b3[..n3]).unwrap_or("0");
-    let y0 = w.y as u32 + 90;
-    fb::draw_text_ui(x, y0, "索引 ", 0x6a7179);
-    fb::draw_text_ui(x + 44, y0, t_s, 0xdadde2);
-    fb::draw_text_ui(x + 86, y0, "· 已装 ", 0x6a7179);
-    fb::draw_text_ui(x + 138, y0, o_s, 0x46c46a);
-    fb::draw_text_ui(x + 172, y0, "· 命中 ", 0x6a7179);
-    fb::draw_text_ui(x + 230, y0, h_s, 0x5b99ff);
+    let y0 = crate::theme::section(x, w.y as u32 + 56, "软件包", "点一下真落盘，不是摆设");
+    let _ = y;
 
-    // tab
-    let ty = (w.y + 116) as u32;
-    let tab1 = unsafe { PG_TAB == 0 };
-    fb::rounded_rect(x as i32, ty as i32, 76, 30, 8, if tab1 { 0x243a5e } else { 0x1e2126 });
-    if tab1 {
-        fb::frame_rect(x, ty, 76, 30, 0x5b99ff);
+    // 三个数字卡
+    let cy = y0 as i32 - 4;
+    let cw = 168u32;
+    let items: [(&str, usize, u32); 3] = [("索引", total, crate::theme::TEXT), ("已装", on, crate::theme::OK), ("命中", hits, crate::theme::ACCENT)];
+    for (i, (lab, v, c)) in items.iter().enumerate() {
+        let cx = x as i32 + i as i32 * (cw as i32 + 12);
+        crate::theme::card(cx, cy, cw, 56);
+        let (b, d) = num_s(*v);
+        let s = core::str::from_utf8(&b[..d]).unwrap_or("0");
+        fb::draw_text(cx as u32 + 14, cy as u32 + 5, s, *c, 2);
+        fb::draw_text_ui(cx as u32 + 14, cy as u32 + 38, lab, crate::theme::DIM);
     }
-    fb::draw_text_ui(x + 20, ty + 9, "全部", if tab1 { 0xdadde2 } else { 0x9aa1a9 });
-    let tab2 = unsafe { PG_TAB == 1 };
-    fb::rounded_rect((x + 84) as i32, ty as i32, 76, 30, 8, if tab2 { 0x243a5e } else { 0x1e2126 });
-    if tab2 {
-        fb::frame_rect(x + 84, ty, 76, 30, 0x5b99ff);
+
+    // tab + 翻页
+    let ty = cy + 66;
+    let t1 = unsafe { PG_TAB == 0 };
+    crate::theme::chip(x as i32, ty, 68, 28, "全部", t1);
+    crate::theme::chip(x as i32 + 76, ty, 68, 28, "已装", !t1);
+    let rx = (x + 528 - 68) as i32;
+    fb::rounded_rect(rx, ty, 32, 28, 14, crate::theme::CARD);
+    fb::draw_text_ui((rx + 12) as u32, (ty + 6) as u32, "↑", crate::theme::MUTED);
+    fb::rounded_rect(rx + 38, ty, 32, 28, 14, crate::theme::CARD);
+    fb::draw_text_ui((rx + 50) as u32, (ty + 6) as u32, "↓", crate::theme::MUTED);
+    // 页码
+    let page = unsafe { PG_TOP } / PG_ROWS + 1;
+    let pages = (hits + PG_ROWS - 1) / PG_ROWS;
+    let mut pb = [0u8; 16];
+    let mut k = 0;
+    let (b1, d1) = num_s(page);
+    for i in 0..d1 { pb[k] = b1[i]; k += 1 }
+    pb[k] = b'/'; k += 1;
+    let (b2, d2) = num_s(pages.max(1));
+    for i in 0..d2 { pb[k] = b2[i]; k += 1 }
+    let ps = core::str::from_utf8(&pb[..k]).unwrap_or("1/1");
+    fb::draw_text_ui((rx - 52) as u32, (ty + 6) as u32, ps, crate::theme::DIM);
+
+    // 分类 chips：一行 12 个（全部 + 11 类）
+    let qy = ty + 38;
+    let qw = 40u32;
+    let gap = 2i32;
+    for i in 0..12 {
+        let qx = x as i32 + i as i32 * (qw as i32 + gap);
+        let lab = if i == 0 { "全部" } else { CAT_SHORT[i - 1] };
+        let sel = unsafe { if i == 0 { PG_CAT == 99 } else { PG_CAT == i - 1 } };
+        crate::theme::chip(qx, qy, qw, 26, lab, sel);
     }
-    fb::draw_text_ui(x + 104, ty + 9, "已装", if tab2 { 0xdadde2 } else { 0x9aa1a9 });
-    // 分类按钮
-    fb::rounded_rect((x + 170) as i32, ty as i32, 190, 30, 8, 0x1e2126);
-    fb::draw_text_ui(x + 182, ty + 9, "分类 ▸", 0x6a7179);
-    fb::draw_text_ui(x + 240, ty + 9, pg_cat_name(), 0xdadde2);
-    // 翻页
-    fb::rounded_rect((x + 376) as i32, ty as i32, 34, 30, 8, 0x1e2126);
-    fb::draw_text_ui(x + 388, ty + 9, "↑", 0x9aa1a9);
-    fb::rounded_rect((x + 418) as i32, ty as i32, 34, 30, 8, 0x1e2126);
-    fb::draw_text_ui(x + 430, ty + 9, "↓", 0x9aa1a9);
 
     // 列表
-    let ly = (w.y + 162) as u32;
-    let lw = w.w - (x - w.x as u32) - 26;
+    let ly = qy + 36;
+    let lw = 528u32;
     let cat = unsafe { PG_CAT };
     let only = unsafe { PG_TAB == 1 };
     let top = unsafe { PG_TOP };
     let sel = unsafe { PG_SEL };
     for r in 0..PG_ROWS {
-        let ry = ly + r as u32 * PG_ROWH as u32;
+        let ry = ly + r as i32 * PG_ROWH;
         let idx = match crate::shell::pkg_nth(cat, only, top + r) {
             Some(i) => i,
             None => break,
         };
         let p = &crate::pkgidx::PKGS[idx];
-        if r == sel {
-            fb::rounded_rect((x - 4) as i32, ry as i32 - 2, lw + 8, PG_ROWH as u32 - 2, 6, 0x1e2a3e);
-            fb::fill_rect(x - 4, ry - 2, 2, PG_ROWH as u32 - 2, 0x5b99ff);
-        }
         let on_i = crate::shell::pkg_on(idx);
-        fb::circle((x + 2) as i32, (ry + 8) as i32, 3, if on_i { 0x46c46a } else { 0x555c66 }, 255);
-        fb::draw_text_ui(x + 14, ry, p.name, if on_i { 0xdadde2 } else { 0xc4c8ce });
-        fb::draw_text_ui(x + 240, ry, p.ver, 0x6a7179);
-        fb::draw_text_ui(x + 320, ry, crate::shell::pkg_cat_cn(&p.cat), 0x9aa1a9);
-        if on_i {
-            fb::draw_text_ui(x + lw - 44, ry, "已装", 0x46c46a);
+        if r == sel {
+            fb::rounded_rect(x as i32 - 4, ry - 1, lw + 8, (PG_ROWH - 3) as u32, 8, crate::theme::CARD_SEL);
+        } else if r % 2 == 1 {
+            fb::rounded_rect(x as i32 - 4, ry - 1, lw + 8, (PG_ROWH - 3) as u32, 8, 0x191c22);
         }
+        fb::circle((x + 8) as i32, ry + 10, 4, if on_i { crate::theme::OK } else { 0x3a4048 }, 255);
+        fb::draw_text_ui(x + 22, (ry + 3) as u32, p.name, if on_i { crate::theme::TEXT } else { crate::theme::SUB });
+        fb::draw_text_ui(x + 196, (ry + 3) as u32, p.ver, crate::theme::DIM);
+        fb::draw_text_ui(x + 286, (ry + 3) as u32, crate::shell::pkg_cat_cn(&p.cat), crate::theme::MUTED);
+        crate::theme::tag(
+            (x + lw - 48) as i32,
+            ry + 4,
+            if on_i { "已装" } else { "可装" },
+            if on_i { crate::theme::OK } else { crate::theme::DIM },
+        );
     }
-    // 滚动条
-    let sby = ly;
-    let sbh = (PG_ROWS as u32) * PG_ROWH as u32 - 2;
-    let sbx = (w.x + w.w as i32 - 18) as u32;
-    fb::rounded_rect(sbx as i32, sby as i32, 8, sbh, 4, 0x1b1e23);
-    let shown = (hits.min(PG_ROWS)) as u32;
-    let kh = if hits == 0 { sbh } else { (sbh * shown / hits as u32).max(24) };
-    let max_top = hits.saturating_sub(PG_ROWS) as u32;
-    let ky = if max_top == 0 { sby } else { sby + (sbh - kh) * top as u32 / max_top };
-    fb::rounded_rect(sbx as i32, ky as i32, 8, kh, 4, 0x5b99ff);
 
     // 底部
-    let by = w.y as u32 + 460;
-    fb::draw_text_ui(x, by, "点一行 = 装 / 卸 · ↑↓ 翻 12 行 · 点分类换组", 0x6a7179);
+    let by = (w.y + 510) as u32;
+    fb::draw_text_ui(x, by, "点行装/卸 · ↑↓翻页 · 点分类换组", crate::theme::DIM);
     let msg = unsafe { PG_MSG };
     if !msg.is_empty() {
-        fb::draw_text_ui(x, by + 26, msg, 0x46c46a);
+        fb::draw_text_ui(x, by + 18, brief(msg, 40), crate::theme::OK);
     }
 }
 
-/// 包页的鼠标命中（直接在命中里改状态，和 uilab 一个路子）
-fn pkg_click(x: i32, y: i32, w: fb::Win) -> bool {
+/// 包页命中
+fn pkg_click(x: i32, y: i32, w: fb::Win) {
     let cx = w.x + NAV_X + NAV_W + 18;
-    let ty = w.y + 116;
-    if y >= ty && y <= ty + 30 {
-        if x >= cx && x <= cx + 76 {
-            unsafe { PG_TAB = 0; PG_TOP = 0; PG_SEL = 0 };
-            return true;
+    let ty = w.y + 56 + 34 - 4 + 66; // 与 draw 里一致：section 起点 56，卡片 y0-4，再 +66
+    if y >= ty && y <= ty + 28 {
+        if x >= cx && x <= cx + 68 {
+            unsafe { PG_TAB = 0; PG_TOP = 0; PG_SEL = 0; PG_MSG = "" };
+            return;
         }
-        if x >= cx + 84 && x <= cx + 160 {
-            unsafe { PG_TAB = 1; PG_TOP = 0; PG_SEL = 0 };
-            return true;
+        if x >= cx + 76 && x <= cx + 144 {
+            unsafe { PG_TAB = 1; PG_TOP = 0; PG_SEL = 0; PG_MSG = "" };
+            return;
         }
-        if x >= cx + 170 && x <= cx + 360 {
-            unsafe {
-                PG_CAT = if PG_CAT == 99 { 0 } else if PG_CAT + 1 >= crate::pkgidx::CATS.len() { 99 } else { PG_CAT + 1 };
-                PG_TOP = 0;
-                PG_SEL = 0;
-            }
-            return true;
-        }
-        if x >= cx + 376 && x <= cx + 410 {
+        let rx = cx + 528 - 68;
+        if x >= rx && x <= rx + 32 {
             unsafe { PG_TOP = PG_TOP.saturating_sub(PG_ROWS) };
-            return true;
+            return;
         }
-        if x >= cx + 418 && x <= cx + 452 {
+        if x >= rx + 38 && x <= rx + 70 {
             let hits = crate::shell::pkg_hits(unsafe { PG_CAT }, unsafe { PG_TAB == 1 });
             let max_top = hits.saturating_sub(PG_ROWS);
             unsafe { PG_TOP = (PG_TOP + PG_ROWS).min(max_top) };
-            return true;
+            return;
         }
-        return false;
+        return;
     }
-    let ly = w.y + 162;
+    // 分类 chips
+    let qy = ty + 38;
+    if y >= qy && y <= qy + 26 {
+        let qw = 40;
+        for i in 0..12 {
+            let qx = cx + i * (qw + 2);
+            if x >= qx && x <= qx + qw {
+                unsafe {
+                    PG_CAT = if i == 0 { 99 } else { (i - 1) as usize };
+                    PG_TOP = 0;
+                    PG_SEL = 0;
+                    PG_MSG = "";
+                }
+                return;
+            }
+        }
+        return;
+    }
+    // 行
+    let ly = qy + 36;
     if y >= ly && y < ly + (PG_ROWS as i32) * PG_ROWH {
         let r = ((y - ly) / PG_ROWH) as usize;
         let idx = match crate::shell::pkg_nth(unsafe { PG_CAT }, unsafe { PG_TAB == 1 }, unsafe { PG_TOP } + r) {
             Some(i) => i,
-            None => return false,
+            None => return,
         };
         unsafe { PG_SEL = r };
         match crate::shell::pkg_toggle(idx) {
-            Ok(true) => unsafe { PG_MSG = "已装入 AsterFS（144 字节包体落盘）" },
-            Ok(false) => unsafe { PG_MSG = "已卸载（磁盘上的 /pkg-*.ase 保留，v0 无 unlink）" },
-            Err(_) => unsafe { PG_MSG = "写盘失败：先 fmt + mkfs，或换 root" },
+            Ok(true) => unsafe { PG_MSG = "已装入 · 144 字节落盘" },
+            Ok(false) => unsafe { PG_MSG = "已卸载 · 文件保留" },
+            Err(_) => unsafe { PG_MSG = "写盘失败 · 先 fmt+mkfs" },
         }
-        return true;
     }
-    false
+}
+
+// ── 格式页（P5-6e）────────────────────────────────────────────
+fn brief(s: &'static str, max: usize) -> &'static str {
+    // 静态字符串按字符截断（不切坏 UTF-8）
+    let mut n = 0;
+    for (i, _) in s.char_indices() {
+        n += 1;
+        if n > max {
+            return &s[..i];
+        }
+    }
+    s
+}
+
+/// 格式页分两页：第 0 页 = 组 0..3，第 1 页 = 组 3..5
+static mut FM_PAGE: usize = 0;
+static mut FM_SEL: usize = 0;
+
+fn fm_groups(pg: usize) -> (usize, usize) {
+    if pg == 0 {
+        (0, 3)
+    } else {
+        (3, 5)
+    }
+}
+
+fn draw_formats(w: fb::Win, x: u32, y: &mut u32) {
+    use crate::formats::{gcount, gnth, FMT, GRP};
+    let y0 = crate::theme::section(x, w.y as u32 + 56, "格式清单", "");
+    let _ = y;
+    let tw = 528u32;
+    // 翻页按钮（标题行右侧）
+    let pg = unsafe { FM_PAGE };
+    let rx = (x + tw - 66) as i32;
+    fb::rounded_rect(rx, w.y + 54, 30, 24, 12, crate::theme::CARD);
+    fb::draw_text_ui((rx + 11) as u32, (w.y + 58) as u32, "↑", if pg == 0 { 0x444a52 } else { crate::theme::MUTED });
+    fb::rounded_rect(rx + 34, w.y + 54, 30, 24, 12, crate::theme::CARD);
+    fb::draw_text_ui((rx + 45) as u32, (w.y + 58) as u32, "↓", if pg == 1 { 0x444a52 } else { crate::theme::MUTED });
+
+    let mut yy = y0 - 2;
+    let (g0, g1) = fm_groups(pg);
+    for g in g0..g1 {
+        fb::draw_text_ui(x, yy, GRP[g], crate::theme::ACCENT);
+        let cs = n(gcount(g as u8) as u64);
+        fb::draw_text_ui((x + tw - 44) as u32, yy, cs, crate::theme::DIM);
+        fb::draw_text_ui((x + tw - 28) as u32, yy, "种", crate::theme::DIM);
+        yy += 18;
+        for j in 0..gcount(g as u8) {
+            if let Some(ix) = gnth(g as u8, j) {
+                let f = &FMT[ix];
+                if unsafe { FM_SEL } == ix {
+                    fb::rounded_rect(x as i32 - 6, yy as i32 - 2, tw + 12, 18, 6, crate::theme::CARD_SEL);
+                }
+                fb::circle((x + 6) as i32, (yy + 6) as i32, 3, crate::theme::ACCENT, 200);
+                fb::draw_text_ui(x + 16, yy, f.name, crate::theme::TEXT);
+                fb::draw_text_ui(x + 232, yy, f.cmd, crate::theme::DIM);
+                yy += 18;
+            }
+        }
+        yy += 4;
+    }
+    if pg == 0 {
+        fb::draw_text_ui(x, (w.y + 430) as u32, "第 2 页还有 图形与文档 / 文本与压缩 共 9 种 ↓", crate::theme::DIM);
+    }
+    // 底部两行详情
+    let sel = unsafe { FM_SEL };
+    let f = &FMT[sel];
+    let by = (w.y + 500) as u32;
+    fb::fill_rect(x, by - 8, tw, 1, crate::theme::LINE);
+    fb::draw_text_ui(x, by, "魔数", crate::theme::DIM);
+    fb::draw_text_ui(x + 44, by, brief(f.magic, 28), crate::theme::MUTED);
+    fb::draw_text_ui(x + 260, by, brief(f.cmd, 20), crate::theme::MUTED);
+    fb::draw_text_ui(x, by + 18, brief(f.note, 46), crate::theme::SUB);
+}
+
+fn fmt_click(x: i32, y: i32, w: fb::Win) {
+    use crate::formats::{gcount, gnth};
+    let tw = 528i32;
+    let cx = (w.x + NAV_X + NAV_W + 18) as i32;
+    let rx = cx + tw - 66;
+    if y >= w.y + 54 && y <= w.y + 78 {
+        if x >= rx && x <= rx + 30 {
+            unsafe {
+                FM_PAGE = 0;
+                FM_SEL = crate::formats::gnth(0, 0).unwrap_or(0);
+            }
+            return;
+        }
+        if x >= rx + 34 && x <= rx + 64 {
+            unsafe {
+                FM_PAGE = 1;
+                FM_SEL = crate::formats::gnth(3, 0).unwrap_or(0);
+            }
+            return;
+        }
+    }
+    let start = (w.y + 56 + 34 - 2) as i32;
+    let mut yy = start;
+    let pg = unsafe { FM_PAGE };
+    let (g0, g1) = fm_groups(pg);
+    for g in g0..g1 {
+        yy += 18;
+        for j in 0..gcount(g as u8) {
+            if let Some(ix) = gnth(g as u8, j) {
+                if y >= yy && y < yy + 18 {
+                    unsafe { FM_SEL = ix };
+                    return;
+                }
+                yy += 18;
+            }
+        }
+        yy += 4;
+    }
 }

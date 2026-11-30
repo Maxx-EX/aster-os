@@ -11,6 +11,8 @@ mod ex3;
 mod elf;
 mod power;
 mod settings;
+mod theme;
+mod formats;
 mod widgets;
 mod appwin;
 mod uilab;

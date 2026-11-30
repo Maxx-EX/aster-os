@@ -291,6 +291,10 @@ busybox libc zlib openssl ca-certificates tzdata bash dash coreutils util-linux 
 """
 
 _seen = set(n for n, _, _, _ in PKGS)
+EXTRA_NAMES += """
+ngtcp2-dev libunistring-dev pixman-dev libtasn1-dev json-glib-dev libssh2-dev
+"""
+
 for _n in EXTRA_NAMES.split():
     if _n in _seen:
         continue
@@ -334,6 +338,16 @@ def build(name, ver, cat, desc):
     return bytes(head) + body
 
 
+def disk_name(name):
+    """AFS 目录项 name 只有 24 字节（含 NUL），所以落盘名最长 23 字符。
+    超长的用 前 10 字符 + '~' + crc32 前 4 位十六进制，保证唯一且能看出来源。"""
+    p = "/pkg-" + name + ".ase"
+    if len(p) <= 23:
+        return p
+    short = name[:9] + "~" + ("%08x" % (zlib.crc32(name.encode()) & 0xffffffff))[:4]
+    return "/pkg-" + short + ".ase"
+
+
 def gen_rust(path):
     out = []
     out.append("// 由 tools/mkpkg.py 生成，勿手改。加包请改该脚本的 PKGS 列表后重跑。")
@@ -355,9 +369,9 @@ def gen_rust(path):
     for name, ver, cat, desc in PKGS:
         out.append(
             '    PkgEnt { name: "%s", ver: "%s", cat: "%s", size: %d, '
-            'desc: "%s（占位包体）", path: "/pkg-%s.ase", blob: '
+            'desc: "%s（占位包体）", path: "%s", blob: '
             'include_bytes!("../../assets/pkg/%s.ase") },'
-            % (name, ver, cat, HDR + BODY, desc, name, name)
+            % (name, ver, cat, HDR + BODY, desc, disk_name(name), name)
         )
     out.append("];")
     out.append("")

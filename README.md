@@ -37,6 +37,18 @@
 | ![grow](docs/boot-anim-grow.png) | ![out](docs/boot-anim-out.png) |
 
 无头环境下用 `bootframe <ms>` 定格任意时刻取证（`-display none` 下运行中抓屏必撕裂，不能用）。
+## 支持的格式
+
+21 种、5 组，`formats` 一条命令全列（`formats 图形` 只看一组）：
+
+- 磁盘：ADSK 磁盘头、AFS1 文件系统、raw IMG、ISO9660 发行盘
+- 可执行：ELF64 静态 / 动态（PLT+GOT）、XCE1 扁平包、DEX 字节码、APK（zip+DEX）
+- 应用与包：ASPA `.asp`、AUP1 `.aup`、ASEPKG1 `.ase`
+- 图形与文档：BMP、PNG、HTML 子集
+- 文本与压缩：UTF-8 文本、zlib/deflate、gzip、tar（主机侧）、AFP 刷写流、EX3 指纹
+
+完整表（含魔数与"支持到什么程度"）见 [docs/FORMATS.md](docs/FORMATS.md)；不认的格式也在那儿明说。
+
 ## 设置面板
 
 "设置"窗口是桌面里唯一一个多页应用：左边导航七页，右边内容，全部状态只有 `PAGE` 与 `WALL` 两个全局，命中后改状态再重画。

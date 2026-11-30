@@ -767,7 +767,8 @@ fn cmd_help() {
     println!("  web       内置浏览器：web / web home / web <ip:port/path> / web scroll up|down|top");
     println!("  date      当前时间（固定 Asia/Shanghai）");
     println!("  tz        时区详情（UTC+8 / 无夏令时）");
-    println!("  pkg       包管理：list [分类] | search <词> | info <名> | install <名> [url] | remove <名>");
+    println!("  pkg       包管理：list [页码|分类] | search <词> | info <名> | deps <名> | install <名> [url] | remove <名>");
+    println!("  formats   支持的全部文件/镜像格式（formats <词> 过滤）");
     println!("  http      HTTP 客户端：http get <ip> <port> <path> [保存名]");
     println!("  perf      绘制耗时（整桌 / 壁纸 / 侧栏 / 窗口 / 帧）");
     println!("  uptime    运行时长");
@@ -1109,6 +1110,9 @@ pub fn run() -> ! {
             "app" | "app on" | "app off" | "app start" | "app stop" | "app status" | "app step" => cmd_app(line),
             l if l.starts_with("app start ") => cmd_app(line),
             l if l == "pkg" || l.starts_with("pkg ") => cmd_pkg(l.strip_prefix("pkg").unwrap_or("").trim()),
+            l if l == "formats" || l.starts_with("formats ") => {
+                cmd_formats(l.strip_prefix("formats").unwrap_or(""))
+            }
             l if l == "http" || l.starts_with("http ") => {
                 cmd_http(l.strip_prefix("http").unwrap_or("").trim())
             }
@@ -1816,6 +1820,158 @@ fn pkg_find(name: &str) -> Option<usize> {
     PKGS.iter().position(|p| p.name == name)
 }
 
+/// P5-6e：轻量依赖表 —— 只收"装 A 得先有 B"的硬关系，版本冲突不管（v0 不解析版本）
+/// 名字必须在 pkgidx 里存在，找不到的依赖在收集时直接跳过（不编造包）。
+static DEPS: &[(&str, &[&str])] = &[
+    ("gtk4-dev", &["glib-dev", "pango-dev", "cairo-dev", "gdk-pixbuf-dev", "harfbuzz-dev", "fontconfig-dev", "libx11-dev"]),
+    ("gtk3-dev", &["glib-dev", "pango-dev", "cairo-dev", "gdk-pixbuf-dev", "harfbuzz-dev", "fontconfig-dev", "libxcb-dev"]),
+    ("qt5-base-dev", &["libx11-dev", "libxcb-dev", "mesa-dev", "fontconfig-dev", "freetype-dev", "libpng-dev"]),
+    ("qt6-base-dev", &["libx11-dev", "libxcb-dev", "mesa-dev", "fontconfig-dev", "freetype-dev", "harfbuzz-dev", "libpng-dev"]),
+    ("cairo-dev", &["libpng-dev", "freetype-dev", "fontconfig-dev", "zlib-dev"]),
+    ("pango-dev", &["glib-dev", "harfbuzz-dev", "fontconfig-dev", "freetype-dev"]),
+    ("gdk-pixbuf-dev", &["glib-dev", "libpng-dev", "libjpeg-turbo-dev"]),
+    ("harfbuzz-dev", &["freetype-dev", "glib-dev"]),
+    ("freetype-dev", &["libpng-dev", "zlib-dev"]),
+    ("fontconfig-dev", &["freetype-dev", "expat-dev"]),
+    ("glib-dev", &["pcre2-dev", "libffi-dev", "zlib-dev"]),
+    ("libcurl-dev", &["openssl-dev", "zlib-dev", "nghttp2-dev", "brotli-dev", "libidn2-dev", "libpsl-dev"]),
+    ("nghttp2-dev", &["zlib-dev"]),
+    ("nghttp3-dev", &["ngtcp2-dev"]),
+    ("grpc-dev", &["protobuf-dev", "openssl-dev", "c-ares-dev", "zlib-dev"]),
+    ("protobuf-dev", &["zlib-dev"]),
+    ("libxml2-dev", &["zlib-dev", "xz-dev"]),
+    ("libxslt-dev", &["libxml2-dev"]),
+    ("gnutls-dev", &["nettle-dev", "gmp-dev"]),
+    ("openssl-dev", &["zlib-dev"]),
+    ("libssh2-dev", &["openssl-dev", "zlib-dev"]),
+    ("libssh-dev", &["openssl-dev", "zlib-dev"]),
+    ("libevent-dev", &["openssl-dev"]),
+    ("libwebsockets-dev", &["openssl-dev", "libuv-dev"]),
+    ("libmicrohttpd-dev", &["gnutls-dev"]),
+    ("libmosquitto-dev", &["openssl-dev"]),
+    ("postgresql-dev", &["openssl-dev", "readline-dev", "zlib-dev"]),
+    ("mariadb-dev", &["openssl-dev", "zlib-dev", "ncurses-dev"]),
+    ("libpq-dev", &["openssl-dev"]),
+    ("libmysqlclient-dev", &["openssl-dev", "zlib-dev"]),
+    ("redis-dev", &["libevent-dev"]),
+    ("python3-dev", &["openssl-dev", "zlib-dev", "libffi-dev", "sqlite-dev", "bzip2-dev", "xz-dev", "readline-dev", "ncurses-dev"]),
+    ("python-dev", &["python3-dev"]),
+    ("ruby-dev", &["openssl-dev", "zlib-dev", "yaml-dev", "readline-dev"]),
+    ("php-dev", &["libxml2-dev", "openssl-dev", "sqlite-dev", "libcurl-dev", "libpng-dev"]),
+    ("nodejs-dev", &["openssl-dev", "zlib-dev", "libuv-dev", "c-ares-dev", "nghttp2-dev"]),
+    ("openjdk-dev", &["zlib-dev", "freetype-dev", "fontconfig-dev", "libx11-dev", "alsa-lib-dev"]),
+    ("dotnet-sdk", &["openssl-dev", "zlib-dev", "icu-dev"]),
+    ("rust-dev", &["openssl-dev", "zlib-dev", "libcurl-dev"]),
+    ("cargo", &["rust-dev"]),
+    ("llvm-dev", &["zlib-dev", "libxml2-dev", "ncurses-dev"]),
+    ("clang-dev", &["llvm-dev"]),
+    ("lld-dev", &["llvm-dev"]),
+    ("cmake-dev", &["zlib-dev", "libarchive-dev", "libuv-dev", "expat-dev"]),
+    ("mesa-dev", &["libdrm-dev", "libx11-dev", "libxcb-dev", "libglvnd-dev", "zlib-dev", "expat-dev"]),
+    ("libglvnd-dev", &["libx11-dev", "libxext-dev"]),
+    ("vulkan-loader-dev", &["libx11-dev", "libxcb-dev"]),
+    ("pulseaudio-dev", &["alsa-lib-dev", "libsndfile-dev"]),
+    ("pipewire-dev", &["alsa-lib-dev", "libsndfile-dev"]),
+    ("libsndfile-dev", &["flac-dev", "libvorbis-dev", "libogg-dev", "opus-dev"]),
+    ("flac-dev", &["libogg-dev"]),
+    ("libvorbis-dev", &["libogg-dev"]),
+    ("systemd-dev", &["libcap-dev", "libseccomp-dev", "elfutils-dev"]),
+    ("elfutils-dev", &["zlib-dev", "bzip2-dev", "xz-dev", "zstd-dev"]),
+    ("libarchive-dev", &["zlib-dev", "bzip2-dev", "xz-dev", "zstd-dev", "lz4-dev", "openssl-dev"]),
+    ("tk-dev", &["tcl-dev", "libx11-dev", "fontconfig-dev", "freetype-dev"]),
+    ("tcl-dev", &["zlib-dev", "readline-dev"]),
+    ("git", &["libcurl-dev", "zlib-dev", "openssl-dev", "expat-dev", "pcre2-dev"]),
+    ("vim", &["ncurses-dev"]),
+    ("tmux", &["libevent-dev", "ncurses-dev"]),
+    ("htop", &["ncurses-dev"]),
+    ("curl", &["openssl-dev", "zlib-dev"]),
+    ("wget", &["openssl-dev", "zlib-dev", "libidn2-dev"]),
+    ("rsync", &["zlib-dev", "openssl-dev", "lz4-dev", "zstd-dev"]),
+    ("tcpdump", &["libpcap-dev"]),
+    ("openssh", &["openssl-dev", "zlib-dev"]),
+    ("bash", &["readline-dev", "ncurses-dev"]),
+    ("gdb", &["ncurses-dev", "readline-dev", "expat-dev"]),
+    ("libidn2-dev", &["libunistring-dev"]),
+    ("libpsl-dev", &["libidn2-dev"]),
+    ("sqlite-dev", &["readline-dev"]),
+    ("groff", &["zlib-dev"]),
+    ("libpcap-dev", &["libnl-dev"]),
+];
+
+/// 某个包的直接依赖（没有就返回空）
+pub fn pkg_deps_of(name: &str) -> &'static [&'static str] {
+    for (k, v) in DEPS.iter() {
+        if *k == name {
+            return v;
+        }
+    }
+    &[]
+}
+
+/// 递归收集依赖，后序（依赖的依赖在前），最多 64 个；索引里没有的名字跳过
+fn dep_walk(name: &str, out: &mut [usize; 64], n: &mut usize) {
+    for d in pkg_deps_of(name) {
+        let i = match pkg_find(d) {
+            Some(i) => i,
+            None => continue,
+        };
+        if out[..*n].contains(&i) || *n >= 64 {
+            continue;
+        }
+        dep_walk(d, out, n);
+        if *n < 64 && !out[..*n].contains(&i) {
+            out[*n] = i;
+            *n += 1;
+        }
+    }
+}
+
+/// 把第 i 个包的 144 字节包体写进 AsterFS（成功返回写入字节数）
+fn pkg_put(i: usize) -> Result<usize, &'static str> {
+    if !crate::blk::available() {
+        return Err("没有 virtio-blk（先挂盘再 pkg install）");
+    }
+    let path = PKGS[i].path;
+    let fd = match crate::vfs::open(path, true) {
+        Ok(fd) => fd,
+        Err(_) => return Err("打开 /pkg-*.ase 失败"),
+    };
+    let n = crate::vfs::write(fd, PKGS[i].blob);
+    crate::vfs::close(fd);
+    if n < 0 {
+        return Err("写盘失败");
+    }
+    unsafe { PKG_ON[i] = true };
+    Ok(n as usize)
+}
+
+/// 装一个包 + 它的依赖：返回（依赖条数，依赖里已装过几个，自己写入字节）
+fn pkg_install_tree(idx: usize) -> (usize, usize, usize) {
+    let mut out = [0usize; 64];
+    let mut n = 0usize;
+    dep_walk(PKGS[idx].name, &mut out, &mut n);
+    let mut already = 0usize;
+    for k in 0..n {
+        let di = out[k];
+        if pkg_on(di) {
+            already += 1;
+            continue;
+        }
+        match pkg_put(di) {
+            Ok(b) => println!("    ├ 依赖 {}（{} 字节）", PKGS[di].name, b),
+            Err(e) => println!("    ├ 依赖 {} 失败：{}", PKGS[di].name, e),
+        }
+    }
+    let own = match pkg_put(idx) {
+        Ok(b) => b,
+        Err(e) => {
+            println!("    └ 本体写入失败：{}", e);
+            0
+        }
+    };
+    (n, already, own)
+}
+
 /// 分类代码 → 中文标签；认不出来的原样返回（不返回 &str，免得引发生命周期问题）
 fn cat_label(c: &str) -> &'static str {
     for (k, v) in CATS.iter() {
@@ -2062,25 +2218,57 @@ fn cmd_pkg(a: &str) {
                 }
                 return;
             }
-            // 本地索引里的 144 字节占位包
-            if !crate::blk::available() {
-                println!("  没有 virtio-blk（先挂盘再 pkg install）");
+            // 本地索引：先把依赖装齐，再落本体（P5-6e）
+            let (dn, da, own) = pkg_install_tree(idx);
+            if dn > 0 {
+                println!("  依赖 {} 个，其中已装 {}", dn, da);
+            }
+            if own > 0 {
+                println!(
+                    "  已安装 {} → {}（{} 字节，{} 块）",
+                    name,
+                    PKGS[idx].path,
+                    own,
+                    (own as u32).div_ceil(4096)
+                );
+                println!("  查看: ls / pkg info {}", name);
+            }
+        }
+        "deps" => {
+            let name = it.next().unwrap_or("");
+            if name.is_empty() {
+                println!("  用法: pkg deps <名>");
                 return;
             }
-            let path = PKGS[idx].path;
-            match crate::vfs::open(path, true) {
-                Ok(fd) => {
-                    let n = crate::vfs::write(fd, PKGS[idx].blob);
-                    crate::vfs::close(fd);
-                    if n < 0 {
-                        println!("  写 {} 失败（错误码 {}）", path, n);
-                        return;
-                    }
-                    unsafe { PKG_ON[idx] = true };
-                    println!("  已安装 {} → {}（{} 字节，{} 块）", name, path, n, (n as u32).div_ceil(4096));
-                    println!("  查看: ls   /   pkg list");
+            if pkg_find(name).is_none() {
+                println!("  索引里没有 {}", name);
+                return;
+            }
+            let mut out = [0usize; 64];
+            let mut n = 0usize;
+            dep_walk(name, &mut out, &mut n);
+            let direct = pkg_deps_of(name);
+            let mut missing = 0usize;
+            println!("  {} · 直接依赖 {} 个 · 传递依赖 {} 个", name, direct.len(), n);
+            for d in direct {
+                if pkg_find(d).is_some() {
+                    println!("    ├ {:<22} 已收录", d);
+                } else {
+                    println!("    ├ {:<22} 索引缺（装的时候跳过）", d);
+                    missing += 1;
                 }
-                Err(e) => println!("  打开 {} 失败（{}）", path, e),
+            }
+            if n > 0 {
+                println!("  安装顺序（依赖先，本体最后）：");
+                for k in 0..n.min(12) {
+                    println!("    {}. {}", k + 1, PKGS[out[k]].name);
+                }
+                if n > 12 {
+                    println!("    … 共 {} 个", n);
+                }
+            }
+            if missing > 0 {
+                println!("  提示：索引缺的 {} 个依赖不会装，本体照样能装（不编造包）", missing);
             }
         }
         "remove" => {
@@ -2094,6 +2282,36 @@ fn cmd_pkg(a: &str) {
             }
         }
         other => println!("  未知子命令 {}（list / search / info / install / remove）", other),
+    }
+}
+
+fn cmd_formats(a: &str) {
+    use crate::formats::{gcount, gnth, hits, nth_hit, FMT, GRP};
+    let kw = a.trim();
+    if kw.is_empty() {
+        println!("  支持 {} 种格式，分 {} 组（formats <词> 过滤，例: formats 图形）", FMT.len(), GRP.len());
+        for (gi, g) in GRP.iter().enumerate() {
+            let c = gcount(gi as u8);
+            println!("  ▍{}（{} 种）", g, c);
+            for k in 0..c {
+                if let Some(i) = gnth(gi as u8, k) {
+                    let f = &FMT[i];
+                    println!("    · {} —— 魔数 {}，{}", f.name, f.magic, f.cmd);
+                }
+            }
+        }
+        println!("  详情: formats <格式名> · 不认的格式见 docs/FORMATS.md");
+        return;
+    }
+    let n = hits(kw);
+    println!("  “{}” 命中 {} 条", kw, n);
+    for k in 0..n {
+        if let Some(i) = nth_hit(kw, k) {
+            let f = &FMT[i];
+            println!("  ▍{} · {}", GRP[f.g as usize], f.name);
+            println!("    魔数 {} · 读法 {}", f.magic, f.cmd);
+            println!("    {}", f.note);
+        }
     }
 }
 
