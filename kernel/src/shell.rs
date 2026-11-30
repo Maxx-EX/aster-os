@@ -1945,6 +1945,117 @@ fn pkg_put(i: usize) -> Result<usize, &'static str> {
     Ok(n as usize)
 }
 
+
+/// P5-6f：同一功能只能装一个 —— 冲突组（组内任意两个互斥）
+/// 这是"版本/提供者冲突"，不是依赖：装 A 时若组里已有别的包，先卸或 --force。
+static CONFLICTS: &[&[&str]] = &[
+    &["glibc-devel", "musl-dev"],
+    &["zlib-dev", "zlib-ng-dev"],
+    &["libjpeg-dev", "libjpeg-turbo-dev"],
+    &["sqlite-dev", "sqlite3-dev", "libsqlite3-dev"],
+    &["yaml-dev", "libyaml-dev"],
+    &["mysql-client-dev", "mariadb-dev", "libmysqlclient-dev"],
+];
+
+/// 这个包所在的冲突组（没有返回空）
+pub fn pkg_conflict_group(name: &str) -> &'static [&'static str] {
+    for g in CONFLICTS.iter() {
+        if g.contains(&name) {
+            return g;
+        }
+    }
+    &[]
+}
+
+/// 点分版本比较：1.2.10 > 1.2.9；缺位补 0；非数字段按字节比
+pub fn vercmp(a: &str, b: &str) -> i32 {
+    let mut ai = a.split('.').filter(|x| !x.is_empty());
+    let mut bi = b.split('.').filter(|x| !x.is_empty());
+    loop {
+        let x = ai.next();
+        let y = bi.next();
+        match (x, y) {
+            (None, None) => return 0,
+            (None, Some(v)) => return if num_or0(v) == 0 { 0 } else { -1 },
+            (Some(v), None) => return if num_or0(v) == 0 { 0 } else { 1 },
+            (Some(u), Some(v)) => {
+                let nu = num_or0(u);
+                let nv = num_or0(v);
+                if nu != nv {
+                    return if nu > nv { 1 } else { -1 };
+                }
+                if nu < 0 {
+                    // 有非数字段：字典序兜底
+                    let c = u.cmp(v);
+                    if c != core::cmp::Ordering::Equal {
+                        return if c == core::cmp::Ordering::Greater { 1 } else { -1 };
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn num_or0(s: &str) -> i64 {
+    let mut n: i64 = 0;
+    let mut any = false;
+    for c in s.bytes() {
+        if c.is_ascii_digit() {
+            n = n * 10 + (c - b'0') as i64;
+            any = true;
+        } else {
+            return -1;
+        }
+    }
+    if any { n } else { -1 }
+}
+
+
+/// P5-6f：把包索引导出成 /pkgs.txt，给应用窗终端 aterm 的 `pkg` 命令读
+pub fn pkg_doc() -> Result<usize, &'static str> {
+    if !crate::blk::available() {
+        return Err("没有 virtio-blk");
+    }
+    if crate::vfs::open("/pkgs.txt", false).is_ok() {
+        return Ok(0);
+    }
+    let fd = match crate::vfs::open("/pkgs.txt", true) {
+        Ok(fd) => fd,
+        Err(_) => return Err("建 /pkgs.txt 失败"),
+    };
+    let mut w = crate::formats::W::new(fd);
+    w.push("Aster 包索引 ");
+    let mut b = [0u8; 8];
+    let mut d = 0usize;
+    let mut v = NPKG;
+    loop {
+        b[d] = b'0' + (v % 10) as u8;
+        d += 1;
+        v /= 10;
+        if v == 0 || d >= 8 {
+            break;
+        }
+    }
+    for i in (0..d).rev() {
+        let mut one = [0u8; 1];
+        one[0] = b[i];
+        w.push(core::str::from_utf8(&one).unwrap_or(""));
+    }
+    w.push(" 个 / 11 类（桌面 pkg 命令看详情）\n");
+    for p in PKGS.iter() {
+        w.push(p.name);
+        w.push("  ");
+        w.push(p.ver);
+        w.push("  ");
+        w.push(pkg_cat_cn(&p.cat));
+        w.push("\n");
+    }
+    w.flush();
+    let n = w.total;
+    crate::vfs::close(fd);
+    Ok(n)
+}
+
 /// 装一个包 + 它的依赖：返回（依赖条数，依赖里已装过几个，自己写入字节）
 fn pkg_install_tree(idx: usize) -> (usize, usize, usize) {
     let mut out = [0usize; 64];
@@ -2179,6 +2290,17 @@ fn cmd_pkg(a: &str) {
         },
         "install" => {
             let name = it.next().unwrap_or("");
+            // 允许 pkg install <名> [url] [--force] 任意次序
+            let mut force = false;
+            let mut url_arg: Option<&str> = None;
+            for t in a.split_whitespace().skip(2) {
+                if t == "--force" {
+                    force = true;
+                } else {
+                    url_arg = Some(t);
+                }
+            }
+            let _ = &mut url_arg;
             let idx = match pkg_find(name) {
                 Some(i) => i,
                 None => {
@@ -2191,7 +2313,7 @@ fn cmd_pkg(a: &str) {
                 return;
             }
             // pkg install <名> <url>：给了 URL 就真的从网络取包体（PKG-3）
-            if let Some(url) = it.next() {
+            if let Some(url) = url_arg {
                 if crate::disk::probe().is_none() {
                     println!("  没有 AsterFS（先 fmt + mkfs）");
                     return;
@@ -2218,6 +2340,30 @@ fn cmd_pkg(a: &str) {
                 }
                 return;
             }
+            // 冲突检查（P5-6f）
+            let grp = pkg_conflict_group(name);
+            if !grp.is_empty() {
+                let mut bind: Option<&'static str> = None;
+                for g in grp {
+                    if let Some(gi) = pkg_find(g) {
+                        if gi != idx && pkg_on(gi) {
+                            bind = Some(g);
+                            break;
+                        }
+                    }
+                }
+                if let Some(other) = bind {
+                    if !force {
+                        println!("  冲突：{} 与已装的 {} 提供同一功能（同组 {:?}）", name, other, grp);
+                        println!("  先 pkg remove {}，或 pkg install {} --force 自动卸掉", other, name);
+                        return;
+                    }
+                    if let Some(oi) = pkg_find(other) {
+                        unsafe { PKG_ON[oi] = false };
+                        println!("  --force：先卸掉 {}", other);
+                    }
+                }
+            }
             // 本地索引：先把依赖装齐，再落本体（P5-6e）
             let (dn, da, own) = pkg_install_tree(idx);
             if dn > 0 {
@@ -2233,6 +2379,62 @@ fn cmd_pkg(a: &str) {
                 );
                 println!("  查看: ls / pkg info {}", name);
             }
+        }
+        "check" => {
+            // 冲突组 / 依赖缺口 / 版本格式 一次说清
+            let mut printed = 0usize;
+            println!("  冲突组 {} 组（同组装一个就够）：", CONFLICTS.len());
+            for g in CONFLICTS.iter() {
+                let present: usize = g.iter().filter(|n| pkg_find(n).is_some()).count();
+                print!("    ");
+                for (i, n) in g.iter().enumerate() {
+                    if i > 0 {
+                        print!(" ↔ ");
+                    }
+                    print!("{}", n);
+                }
+                println!("   （索引里 {} 个）", present);
+                printed += present;
+            }
+            // 已装里有没有同组两个都装着
+            let mut bad = 0usize;
+            for g in CONFLICTS.iter() {
+                let mut cnt = 0usize;
+                for n in g.iter() {
+                    if let Some(i) = pkg_find(n) {
+                        if pkg_on(i) {
+                            cnt += 1;
+                        }
+                    }
+                }
+                if cnt > 1 {
+                    println!("  ⚠ 已装里同组有 {} 个：{:?}", cnt, g);
+                    bad += 1;
+                }
+            }
+            // 依赖缺口
+            let mut miss = 0usize;
+            for (k, v) in DEPS.iter() {
+                if pkg_find(k).is_none() {
+                    continue;
+                }
+                for d in v.iter() {
+                    if pkg_find(d).is_none() {
+                        miss += 1;
+                    }
+                }
+            }
+            // 版本格式
+            let mut badver = 0usize;
+            for p in PKGS.iter() {
+                if num_or0(p.ver.split('.').next().unwrap_or("")) < 0 {
+                    badver += 1;
+                }
+            }
+            let (total, on) = pkg_stats();
+            println!("  索引 {} 个 / 已装 {} 个 / 冲突组覆盖 {} 个包", total, on, printed);
+            println!("  依赖缺口 {} 条 · 版本格式异常 {} 个 · 已装同组冲突 {}", miss, badver, bad);
+            println!("  结论：{}", if miss == 0 && bad == 0 && badver == 0 { "自洽，可装" } else { "有上面这些，先处理" });
         }
         "deps" => {
             let name = it.next().unwrap_or("");

@@ -51,6 +51,82 @@ pub static FMT: [Fmt; 21] = [
     Fmt { g: 4, name: "EX3 设备指纹", magic: "12 字节 tag", cmd: "ex3 / info", note: "构建期生成，AUP 与签名都绑它" },
 ];
 
+
+/// P5-6f：把格式表导出成 AFS 里的 /formats.txt，应用窗终端 aterm 敲 `formats` 就能看
+/// 幂等：文件已存在就跳过（不覆盖用户改过的版本）
+pub fn export_afs() -> Result<usize, &'static str> {
+    if !crate::blk::available() {
+        return Err("没有 virtio-blk");
+    }
+    if crate::vfs::open("/formats.txt", false).is_ok() {
+        return Ok(0);
+    }
+    let fd = match crate::vfs::open("/formats.txt", true) {
+        Ok(fd) => fd,
+        Err(_) => return Err("建 /formats.txt 失败"),
+    };
+    let mut w = W { fd, n: 0, total: 0 };
+    w.push("Aster 支持格式 21 种 / 5 组（formats <词> 过滤）\n");
+    for (gi, g) in GRP.iter().enumerate() {
+        w.push("\n[");
+        w.push(g);
+        w.push("]\n");
+        for k in 0..gcount(gi as u8) {
+            if let Some(i) = gnth(gi as u8, k) {
+                let f = &FMT[i];
+                w.push("  ");
+                w.push(f.name);
+                w.push(" | ");
+                w.push(f.magic);
+                w.push(" | ");
+                w.push(f.cmd);
+                w.push("\n");
+            }
+        }
+    }
+    w.push("\n不认：JPEG/GIF/WebP/WAV/MP3/MP4/PDF/DOCX/PE/Mach-O/WASM\n");
+    w.flush();
+    let n = w.total;
+    crate::vfs::close(fd);
+    Ok(n)
+}
+
+/// 一段一段往 fd 里倒字节，避免一次写几千字节把块缓存压满
+pub struct W {
+    pub fd: i32,
+    pub n: usize,
+    pub total: usize,
+}
+
+static mut WBUF: [u8; 480] = [0; 480];
+
+impl W {
+    pub fn new(fd: i32) -> W {
+        W { fd, n: 0, total: 0 }
+    }
+    pub fn push(&mut self, s: &str) {
+        for b in s.bytes() {
+            if self.n >= 472 {
+                self.flush();
+            }
+            unsafe {
+                WBUF[self.n] = b;
+            }
+            self.n += 1;
+        }
+    }
+    pub fn flush(&mut self) {
+        if self.n > 0 {
+            let n = self.n;
+            let r = unsafe { crate::vfs::write(self.fd, &WBUF[..n]) };
+            if r > 0 {
+                self.total += n as usize;
+            }
+            self.n = 0;
+        }
+    }
+}
+
 /// 分组内条目数
 pub fn gcount(g: u8) -> usize {
     FMT.iter().filter(|f| f.g == g).count()

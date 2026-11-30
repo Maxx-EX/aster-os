@@ -220,6 +220,105 @@ static void cmd_cat(const char *name) {
     }
 }
 
+
+static int has(const char *s, const char *k) {
+    if (!*k) {
+        return 1;
+    }
+    for (const char *p = s; *p; p++) {
+        const char *a = p, *b = k;
+        while (*a && *b && *a == *b) {
+            a++;
+            b++;
+        }
+        if (!*b) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
+/* 读文件、按关键字过滤（空 = 全要），最多显示 max 行；末尾给命中数 */
+static void grep_file(const char *path, const char *kw, int max) {
+    long fd = ast_open(path, 0);
+    if (fd < 0) {
+        out2("打不开 ", path);
+        return;
+    }
+    char buf[512];
+    char row[COLS + 2];
+    int rl = 0, shown = 0, hit = 0;
+    long n;
+    while ((n = ast_sys3(SYS_READ, fd, (long)buf, sizeof(buf))) > 0) {
+        for (long i = 0; i < n; i++) {
+            char c = buf[i];
+            if (c == '\n') {
+                row[rl] = 0;
+                if (rl > 0 && has(row, kw)) {
+                    hit++;
+                    if (shown < max) {
+                        out(row);
+                        shown++;
+                    }
+                }
+                rl = 0;
+            } else if (rl < COLS) {
+                row[rl++] = c;
+            }
+        }
+    }
+    ast_sys1(SYS_CLOSE, fd);
+    if (rl > 0) {
+        row[rl] = 0;
+        if (has(row, kw)) {
+            hit++;
+            if (shown < max) {
+                out(row);
+            }
+        }
+    }
+    char t[32];
+    int m = 0;
+    /* "命中 28 · 显示 10"：中文交给内核文字层，数字自己拼 */
+    const char *p1 = "命中 ";
+    for (const char *q = p1; *q; q++) {
+        t[m++] = *q;
+    }
+    if (hit == 0) {
+        t[m++] = '0';
+    } else {
+        char d[8];
+        int dn = 0, v = hit;
+        while (v > 0) {
+            d[dn++] = (char)('0' + v % 10);
+            v /= 10;
+        }
+        for (int k = dn - 1; k >= 0; k--) {
+            t[m++] = d[k];
+        }
+    }
+    const char *p2 = " · 显示 ";
+    for (const char *q = p2; *q; q++) {
+        t[m++] = *q;
+    }
+    {
+        char d[8];
+        int dn = 0, v = shown;
+        if (v == 0) {
+            d[dn++] = '0';
+        }
+        while (v > 0) {
+            d[dn++] = (char)('0' + v % 10);
+            v /= 10;
+        }
+        for (int k = dn - 1; k >= 0; k--) {
+            t[m++] = d[k];
+        }
+    }
+    t[m] = 0;
+    out(t);
+}
+
 static void run(const char *s) {
     while (*s == ' ') {
         s++;
@@ -234,6 +333,8 @@ static void run(const char *s) {
         out("  cat <文件>    读一个文件");
         out("  echo <字>     原样打印");
         out("  mem           内存与帧缓冲");
+        out("  formats       支持的 21 种格式（读 /formats.txt）");
+        out("  pkg [词]      包索引 310 个（读 /pkgs.txt，可过滤）");
         out("  clear         清屏");
         out("  exit          关窗退出");
         out("ash 还在桌面终端窗口（真 tty + fork/exec）");
@@ -250,6 +351,24 @@ static void run(const char *s) {
     if (eqs(s, "exit") || eqs(s, "quit")) {
         ast_sys1(SYS_WIN_CLOSE, 0);
         ast_sys1(SYS_EXIT, 0);
+        return;
+    }
+    if (eqs(s, "formats")) {
+        out("Aster 支持的格式（/formats.txt）：");
+        grep_file("/formats.txt", "", 10);
+        return;
+    }
+    if (starts(s, "pkg")) {
+        const char *kw = s + 3;
+        while (*kw == ' ') {
+            kw++;
+        }
+        if (*kw) {
+            out2("按关键字查包 ", kw);
+        } else {
+            out("包索引（/pkgs.txt，敲 pkg <词> 过滤）：");
+        }
+        grep_file("/pkgs.txt", kw, 8);
         return;
     }
     if (starts(s, "cat ")) {

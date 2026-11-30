@@ -199,8 +199,14 @@ _LIBC = ("zlib", "bzip2", "xz", "zstd", "lz4", "pcre2", "expat", "libffi", "gmp"
          "libasan", "libubsan", "libtsan", "liblsan", "libitm", "catch2", "gtest", "benchmark")
 
 
+_GUI = ("gtk", "qt", "cairo", "pango", "fontconfig", "freetype", "harfbuzz", "gdk-pixbuf",
+        "libx11", "libxcb", "libxext", "libxrender", "mesa", "libdrm", "libgl", "vulkan", "wayland")
+
+
 def cat_of(n):
     if any(k in n for k in _LIBC):
+        return "lib"
+    if any(k in n for k in _GUI):
         return "lib"
     if n.endswith(("-dev", "-devel", "-headers", "-tools", "-archive", "sdk")) or "headers" in n:
         for k in _DB:

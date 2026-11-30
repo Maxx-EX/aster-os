@@ -47,6 +47,36 @@
 - 图形与文档：BMP、PNG、HTML 子集
 - 文本与压缩：UTF-8 文本、zlib/deflate、gzip、tar（主机侧）、AFP 刷写流、EX3 指纹
 
+格式表和包索引在开机时还会导出成两个 AFS 文本：`/formats.txt`（每行
+`名称 | 魔数 | 命令`）、`/pkgs.txt`（310 个包的 `name ver 分类`）。所以在
+aterm 里可以只读地查：
+
+```
+A> formats            # 前 10 条 + 命中数
+A> pkg gtk            # 关键词过滤包索引
+```
+
+三种包的打包工具链单独开源在 [`Maxx-EX/aster-pkg`](https://github.com/Maxx-EX/aster-pkg)：
+三份字节级规范、`pkgtool.py`（`asp`/`ase`/`aup`/`inspect`/`verify`/`new`）、
+SDK 头和应用模板。在本地打一个应用包就是两条命令：
+
+```sh
+python3 tools/pkgtool.py asp build/myapp.elf build/myapp.asp --title "我的应用"
+python3 tools/pkgtool.py inspect build/myapp.asp     # 校验偏移/长度并列出标题
+```
+
+## 包管理器体检
+
+`pkg check` 一次给出三项结论：互斥组冲突、依赖缺口、版本格式异常。安装时
+命中同组已装包会被拦下（`--force` 才先卸后装）：
+
+```
+$ pkg install glibc-devel
+$ pkg install musl-dev
+冲突：musl-dev 与已装的 glibc-devel 提供同一功能（同组 ["glibc-devel","musl-dev"]）
+先 pkg remove glibc-devel，或 pkg install musl-dev --force 自动卸掉
+```
+
 完整表（含魔数与"支持到什么程度"）见 [docs/FORMATS.md](docs/FORMATS.md)；不认的格式也在那儿明说。
 
 ## 设置面板

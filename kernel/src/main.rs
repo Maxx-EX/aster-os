@@ -288,6 +288,11 @@ pub extern "C" fn kernel_main(bi: *const BootInfo) -> ! {
     let tag = ex3::EX3_TAG;
     fb::cache_wall(&tag[tag.len().saturating_sub(8)..]);
     shell::render_dashboard();
+    // P5-6f：把格式表与包索引导出成 AFS 文本（应用窗终端 aterm 的 formats / pkg 读它）
+    if crate::blk::available() {
+        let _ = crate::formats::export_afs();
+        let _ = crate::shell::pkg_doc();
+    }
     crate::auth::init();
     let _ = crate::auth::load_from_disk();
     shell::run()

@@ -759,6 +759,7 @@ fn brief(s: &'static str, max: usize) -> &'static str {
 
 /// 格式页分两页：第 0 页 = 组 0..3，第 1 页 = 组 3..5
 static mut FM_PAGE: usize = 0;
+static mut FM_GRP: usize = 99; // 99 = 全部，0..4 = 只看一组（点 chips）
 static mut FM_SEL: usize = 0;
 
 fn fm_groups(pg: usize) -> (usize, usize) {
@@ -776,14 +777,26 @@ fn draw_formats(w: fb::Win, x: u32, y: &mut u32) {
     let tw = 528u32;
     // 翻页按钮（标题行右侧）
     let pg = unsafe { FM_PAGE };
+    let grp0 = unsafe { FM_GRP };
     let rx = (x + tw - 66) as i32;
     fb::rounded_rect(rx, w.y + 54, 30, 24, 12, crate::theme::CARD);
     fb::draw_text_ui((rx + 11) as u32, (w.y + 58) as u32, "↑", if pg == 0 { 0x444a52 } else { crate::theme::MUTED });
     fb::rounded_rect(rx + 34, w.y + 54, 30, 24, 12, crate::theme::CARD);
     fb::draw_text_ui((rx + 45) as u32, (w.y + 58) as u32, "↓", if pg == 1 { 0x444a52 } else { crate::theme::MUTED });
 
-    let mut yy = y0 - 2;
-    let (g0, g1) = fm_groups(pg);
+    // 分组 chips：全部 + 5 组（点一下只看这组）
+    let qy = y0 as i32 + 4;
+    let qw = 84u32;
+    for i in 0..6 {
+        let qx = x as i32 + i as i32 * (qw as i32 + 4);
+        let grp_s = ["磁盘", "执行", "应用", "图形", "文本"];
+        let lab = if i == 0 { "全部" } else { grp_s[i - 1] };
+        let sel = unsafe { if i == 0 { FM_GRP == 99 } else { FM_GRP == i - 1 } };
+        crate::theme::chip(qx, qy, qw, 26, lab, sel);
+    }
+    let mut yy = y0 + 34;
+    let grp = unsafe { FM_GRP };
+    let (g0, g1) = if grp != 99 { (grp, grp + 1) } else { fm_groups(pg) };
     for g in g0..g1 {
         fb::draw_text_ui(x, yy, GRP[g], crate::theme::ACCENT);
         let cs = n(gcount(g as u8) as u64);
@@ -804,7 +817,7 @@ fn draw_formats(w: fb::Win, x: u32, y: &mut u32) {
         }
         yy += 4;
     }
-    if pg == 0 {
+    if grp0 == 99 && pg == 0 {
         fb::draw_text_ui(x, (w.y + 430) as u32, "第 2 页还有 图形与文档 / 文本与压缩 共 9 种 ↓", crate::theme::DIM);
     }
     // 底部两行详情
@@ -822,6 +835,25 @@ fn fmt_click(x: i32, y: i32, w: fb::Win) {
     use crate::formats::{gcount, gnth};
     let tw = 528i32;
     let cx = (w.x + NAV_X + NAV_W + 18) as i32;
+    // 分组 chips
+    let qy = w.y + 56 + 34 + 4;
+    if y >= qy && y <= qy + 26 {
+        let qw = 84;
+        for i in 0..6 {
+            let qx = cx + i * (qw + 4);
+            if x >= qx && x <= qx + qw {
+                unsafe {
+                    FM_GRP = if i == 0 { 99 } else { (i - 1) as usize };
+                    FM_PAGE = 0;
+                    if FM_GRP != 99 {
+                        FM_SEL = gnth(FM_GRP as u8, 0).unwrap_or(0);
+                    }
+                }
+                return;
+            }
+        }
+        return;
+    }
     let rx = cx + tw - 66;
     if y >= w.y + 54 && y <= w.y + 78 {
         if x >= rx && x <= rx + 30 {
@@ -839,10 +871,11 @@ fn fmt_click(x: i32, y: i32, w: fb::Win) {
             return;
         }
     }
-    let start = (w.y + 56 + 34 - 2) as i32;
+    let start = (w.y + 56 + 34 + 30) as i32;
     let mut yy = start;
     let pg = unsafe { FM_PAGE };
-    let (g0, g1) = fm_groups(pg);
+    let grp = unsafe { FM_GRP };
+    let (g0, g1) = if grp != 99 { (grp, grp + 1) } else { fm_groups(pg) };
     for g in g0..g1 {
         yy += 18;
         for j in 0..gcount(g as u8) {
