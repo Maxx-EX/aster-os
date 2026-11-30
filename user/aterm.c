@@ -1,0 +1,315 @@
+/* Aster 内置应用：aterm —— 跑在应用窗口里的终端（P5-6c）
+ *
+ * 为什么不直接把 ash 塞进应用窗：ash 用的是 read(fd=0) 那套 tty 语义，
+ * 而应用窗拿到的是 1073 事件流。这里做一个**应用窗原生**的小 shell：
+ * 自带行缓冲、滚动输出，命令直接调内核接口（目录、文件、系统信息）。
+ *
+ * 命令：help / ls / cat <文件> / echo <字> / mem / clear / exit
+ * 交互：打字即输入，回车执行，退格删字。
+ */
+#include <aster/stdio.h>
+#include <aster/sys.h>
+
+#define WIN_W 320
+#define WIN_H 200
+#define ROWS 10
+#define COLS 38
+#define SYS_WIN_CREATE 1070
+#define SYS_WIN_MAP 1071
+#define SYS_WIN_PRESENT 1072
+#define SYS_WIN_POLL 1073
+#define SYS_WIN_CLOSE 1074
+#define SYS_WIN_TEXT 1075
+#define SYS_WIN_TEXT_CLEAR 1076
+
+static unsigned int *fb;
+static char lines[ROWS][COLS + 2];
+static int nline = 0;
+static char in[COLS + 2];
+static int inl = 0;
+
+static void px(int x, int y, unsigned int c) {
+    if (x >= 0 && x < WIN_W && y >= 0 && y < WIN_H) {
+        fb[y * WIN_W + x] = c;
+    }
+}
+
+static void rect(int x, int y, int w, int h, unsigned int c) {
+    for (int j = y; j < y + h; j++) {
+        for (int i = x; i < x + w; i++) {
+            px(i, j, c);
+        }
+    }
+}
+
+static void text_at(int x, int y, const char *s) {
+    ast_sys3(SYS_WIN_TEXT, x, y, (long)s);
+}
+
+static int eqs(const char *a, const char *b) {
+    while (*a && *b) {
+        if (*a != *b) {
+            return 0;
+        }
+        a++;
+        b++;
+    }
+    return *a == 0 && *b == 0;
+}
+
+static int starts(const char *s, const char *p) {
+    while (*p) {
+        if (*s != *p) {
+            return 0;
+        }
+        s++;
+        p++;
+    }
+    return 1;
+}
+
+/* 往滚动缓冲追一行（超宽截断，超出 ROWS 整体上移） */
+static void out(const char *s) {
+    if (nline >= ROWS) {
+        for (int i = 1; i < ROWS; i++) {
+            for (int k = 0; k <= COLS; k++) {
+                lines[i - 1][k] = lines[i][k];
+            }
+        }
+        nline = ROWS - 1;
+    }
+    int n = 0;
+    while (s[n] && n < COLS) {
+        lines[nline][n] = s[n];
+        n++;
+    }
+    lines[nline][n] = 0;
+    nline++;
+}
+
+static void out2(const char *a, const char *b) {
+    char t[COLS + 2];
+    int n = 0;
+    while (*a && n < COLS) {
+        t[n++] = *a++;
+    }
+    while (*b && n < COLS) {
+        t[n++] = *b++;
+    }
+    t[n] = 0;
+    out(t);
+}
+
+static void paint(void) {
+    rect(0, 0, WIN_W, WIN_H, 0x0c0f14);
+    for (int x = 0; x < WIN_W; x++) {
+        px(x, 0, 0x2a3140);
+    }
+    ast_sys1(SYS_WIN_TEXT_CLEAR, 0);
+    for (int i = 0; i < nline; i++) {
+        text_at(6, 4 + i * 17, lines[i]);
+    }
+    char pbuf[COLS + 6];
+    int n = 0;
+    pbuf[n++] = 'A';
+    pbuf[n++] = '>';
+    pbuf[n++] = ' ';
+    for (int k = 0; k < inl && n < COLS + 4; k++) {
+        pbuf[n++] = in[k];
+    }
+    pbuf[n++] = '_';
+    pbuf[n] = 0;
+    text_at(6, 4 + nline * 17, pbuf);
+    ast_sys3(SYS_WIN_PRESENT, 0, 0, 0);
+}
+
+/* ---- 命令 ---- */
+static void cmd_ls(void) {
+    long fd = ast_open("/", 0);
+    if (fd < 0) {
+        out("ls: 打不开根目录");
+        return;
+    }
+    unsigned char buf[32 * 16];
+    int n, cnt = 0;
+    char row[COLS + 2];
+    int rl = 0;
+    row[0] = 0;
+    while ((n = (int)ast_sys3(SYS_READDIR, fd, (long)buf, sizeof(buf))) > 0) {
+        int per = n / 32;
+        for (int i = 0; i < per; i++) {
+            unsigned char *e = buf + i * 32;
+            int nl = e[6] | (e[7] << 8);
+            if (nl <= 0 || nl > 24) {
+                continue;
+            }
+            if (nl > 7 && e[8] == 'k' && e[9] == 'e' && e[10] == 'r' && e[11] == 'n' &&
+                e[12] == 'e' && e[13] == 'l' && e[14] == '.') {
+                continue;
+            }
+            if (rl + nl + 1 > COLS) {
+                row[rl] = 0;
+                out(row);
+                rl = 0;
+            }
+            if (rl > 0) {
+                row[rl++] = ' ';
+            }
+            for (int k = 0; k < nl; k++) {
+                row[rl++] = (char)e[8 + k];
+            }
+            cnt++;
+        }
+    }
+    ast_sys1(SYS_CLOSE, fd);
+    if (rl > 0) {
+        row[rl] = 0;
+        out(row);
+    }
+    char t[20];
+    int m = 0;
+    t[m++] = '(';
+    if (cnt == 0) {
+        t[m++] = '0';
+    } else {
+        char d[8];
+        int dn = 0, v = cnt;
+        while (v > 0) {
+            d[dn++] = (char)('0' + v % 10);
+            v /= 10;
+        }
+        for (int k = dn - 1; k >= 0; k--) {
+            t[m++] = d[k];
+        }
+    }
+    t[m++] = ')';
+    t[m] = 0;
+    out(t);
+}
+
+static void cmd_cat(const char *name) {
+    long fd = ast_open(name, 0);
+    if (fd < 0) {
+        out2("cat: 打不开 ", name);
+        return;
+    }
+    char buf[2048];
+    long n = ast_sys3(SYS_READ, fd, (long)buf, sizeof(buf));
+    ast_sys1(SYS_CLOSE, fd);
+    if (n <= 0) {
+        out2("cat: 空的或读不到 ", name);
+        return;
+    }
+    char row[COLS + 2];
+    int rl = 0;
+    for (long i = 0; i < n; i++) {
+        char c = buf[i];
+        if (c == '\n' || rl >= COLS) {
+            row[rl] = 0;
+            out(row);
+            rl = 0;
+            if (c == '\n') {
+                continue;
+            }
+        }
+        row[rl++] = c;
+    }
+    if (rl > 0) {
+        row[rl] = 0;
+        out(row);
+    }
+}
+
+static void run(const char *s) {
+    while (*s == ' ') {
+        s++;
+    }
+    if (!*s) {
+        return;
+    }
+    out2("A> ", s);
+    if (eqs(s, "help")) {
+        out("aterm 内置命令：");
+        out("  ls            列 AsterFS 根目录");
+        out("  cat <文件>    读一个文件");
+        out("  echo <字>     原样打印");
+        out("  mem           内存与帧缓冲");
+        out("  clear         清屏");
+        out("  exit          关窗退出");
+        out("ash 还在桌面终端窗口（真 tty + fork/exec）");
+        return;
+    }
+    if (eqs(s, "ls")) {
+        cmd_ls();
+        return;
+    }
+    if (eqs(s, "clear")) {
+        nline = 0;
+        return;
+    }
+    if (eqs(s, "exit") || eqs(s, "quit")) {
+        ast_sys1(SYS_WIN_CLOSE, 0);
+        ast_sys1(SYS_EXIT, 0);
+        return;
+    }
+    if (starts(s, "cat ")) {
+        cmd_cat(s + 4);
+        return;
+    }
+    if (starts(s, "echo ")) {
+        out(s + 5);
+        return;
+    }
+    if (eqs(s, "mem")) {
+        out("帧缓冲 256 KiB · 应用窗 320x200");
+        out("物理页池 32768 页（128 MiB）");
+        return;
+    }
+    out2("aterm: 没有这个命令 ", s);
+}
+
+int main(void) {
+    long win = ast_sys3(SYS_WIN_CREATE, (long)"终端 · aterm", WIN_W, WIN_H);
+    if (win < 0) {
+        printf("aterm: 开窗失败 %ld\n", win);
+        return 1;
+    }
+    long addr = ast_sys3(SYS_WIN_MAP, 0, 0, 0);
+    if (addr <= 0) {
+        printf("aterm: 帧缓冲映射失败 %ld\n", addr);
+        ast_sys1(SYS_WIN_CLOSE, 0);
+        return 1;
+    }
+    fb = (unsigned int *)addr;
+    out("Aster aterm · 应用窗里的终端");
+    out("敲 help 看命令，exit 退出");
+    paint();
+
+    int ev[3];
+    while (1) {
+        long r = ast_sys3(SYS_WIN_POLL, (long)ev, 0, 0);
+        if (r == 3) {
+            break;
+        }
+        if (r == 1 && ev[0] == 1) {
+            int c = ev[1];
+            if (c == '\r' || c == '\n') {
+                in[inl] = 0;
+                run(in);
+                inl = 0;
+                in[0] = 0;
+            } else if (c == 8 || c == 127) {
+                if (inl > 0) {
+                    in[--inl] = 0;
+                }
+            } else if (c >= 32 && c < 127 && inl < COLS) {
+                in[inl++] = (char)c;
+                in[inl] = 0;
+            }
+            paint();
+        }
+        ast_sys1(SYS_SLEEP, 8);
+    }
+    ast_sys1(SYS_WIN_CLOSE, 0);
+    return 0;
+}

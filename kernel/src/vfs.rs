@@ -221,6 +221,10 @@ pub fn write(fd: i32, data: &[u8]) -> i64 {
     if off + data.len() > VFS_CAP {
         return ENOSPC;
     }
+    // v0 文件系统没有 truncate：从 0 起的写视为整文件重写（编辑器保存靠这个）
+    if off == 0 {
+        f.len = 0;
+    }
     f.buf[off..off + data.len()].copy_from_slice(data);
     f.off += data.len() as u32;
     if f.off > f.len {

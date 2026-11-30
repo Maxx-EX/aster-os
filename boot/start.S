@@ -30,7 +30,11 @@ _start:
     msr     cpacr_el1, x1
     isb
 
-    /* boot_main(dtb_ptr, 0, 0, 0) —— x0 原样就是 DTB 地址 */
+    /* boot_main(dtb_ptr, 0, 0, 0) —— x0 原样就是 DTB 地址。
+       注释写着 4 个参数，就把 x1/x2/x3 显式清零：别指望调用者留下 0。 */
+    mov     x1, xzr
+    mov     x2, xzr
+    mov     x3, xzr
     bl      boot_main
 
 .Lpark:

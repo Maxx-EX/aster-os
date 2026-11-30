@@ -272,16 +272,28 @@ $(SOTEST4_ELF): $(B)/uobj/sotest4.o $(LIBC_START) $(LIBC_A) $(LIBC_DIR)/aster_us
 	@echo "[BUILD] EL0 链接器验收 ELF: $$(stat -c%s $@) bytes"
 
 ASH_ELF := $(B)/user/ash.elf
+AEDIT_ELF := $(B)/user/aedit.elf
+ATERM_ELF := $(B)/user/aterm.elf
 HELLOAPP_ELF := $(B)/user/helloapp.elf
 APPDEMO_ELF := $(B)/user/appdemo.elf
 AFILES_ELF := $(B)/user/afiles.elf
 APPDEMO_ASP := $(B)/apps/appdemo.asp
 AFILES_ASP := $(B)/apps/afiles.asp
 HELLOAPP_ASP := $(B)/apps/helloapp.asp
+ATERM_ASP := $(B)/apps/aterm.asp
+AEDIT_ASP := $(B)/apps/aedit.asp
 
 $(B)/apps/appdemo.asp: $(APPDEMO_ELF) tools/mkapp.py
 	@mkdir -p $(B)/apps
 	@python3 tools/mkapp.py $(APPDEMO_ELF) "迷你画板" $@
+
+$(B)/apps/aedit.asp: $(AEDIT_ELF) tools/mkapp.py
+	@mkdir -p $(B)/apps
+	@python3 tools/mkapp.py $(AEDIT_ELF) "文本编辑器" $@
+
+$(B)/apps/aterm.asp: $(ATERM_ELF) tools/mkapp.py
+	@mkdir -p $(B)/apps
+	@python3 tools/mkapp.py $(ATERM_ELF) "终端 aterm" $@
 
 $(B)/apps/helloapp.asp: $(HELLOAPP_ELF) tools/mkapp.py
 	@mkdir -p $(B)/apps
@@ -290,6 +302,26 @@ $(B)/apps/helloapp.asp: $(HELLOAPP_ELF) tools/mkapp.py
 $(B)/apps/afiles.asp: $(AFILES_ELF) tools/mkapp.py
 	@mkdir -p $(B)/apps
 	@python3 tools/mkapp.py $(AFILES_ELF) "文件管理器" $@
+
+$(B)/uobj/aedit.o: user/aedit.c
+	@mkdir -p $(B)/uobj
+	$(CROSS)-gcc -c -Os -mgeneral-regs-only -ffreestanding -nostdlib \
+	    -Wall -Wextra -I$(LIBC_INC) $< -o $@
+
+$(AEDIT_ELF): $(B)/uobj/aedit.o $(LIBC_START) $(LIBC_A) $(LIBC_DIR)/aster_user.ld
+	$(CROSS)-ld -T $(LIBC_DIR)/aster_user.ld -z max-page-size=0x1000 -o $@ \
+	    $(B)/uobj/aedit.o $(LIBC_START) $(LIBC_A)
+	@echo "[BUILD] aedit: $$(stat -c%s $@) bytes"
+
+$(B)/uobj/aterm.o: user/aterm.c
+	@mkdir -p $(B)/uobj
+	$(CROSS)-gcc -c -Os -mgeneral-regs-only -ffreestanding -nostdlib \
+	    -Wall -Wextra -I$(LIBC_INC) $< -o $@
+
+$(ATERM_ELF): $(B)/uobj/aterm.o $(LIBC_START) $(LIBC_A) $(LIBC_DIR)/aster_user.ld
+	$(CROSS)-ld -T $(LIBC_DIR)/aster_user.ld -z max-page-size=0x1000 -o $@ \
+	    $(B)/uobj/aterm.o $(LIBC_START) $(LIBC_A)
+	@echo "[BUILD] aterm: $$(stat -c%s $@) bytes"
 
 $(B)/uobj/helloapp.o: user/helloapp.c
 	@mkdir -p $(B)/uobj
@@ -450,7 +482,7 @@ kernel: $(KBIN)
 # 内核源码也算依赖，否则改了 .rs 而 make 认为 .ast 还新，会跑旧内核
 KSRC := $(shell find kernel/src kernel/C -type f 2>/dev/null) kernel/Cargo.toml kernel/build.rs
 
-$(KBIN): $(KSRC) $(XCE_BIN) $(B)/tools/libast.so $(B)/tools/dlmain.elf $(USER_BIN) $(FAULT_BIN) $(BUSY_BIN) $(ISO_BIN) $(FP_BIN) $(WX_BIN) $(YL_BIN) $(FSS_BIN) $(SLP_BIN) $(FORK_BIN) $(COW_BIN) $(EXECD_BIN) $(WAITZ_BIN) $(THRD_BIN) $(LIBCDEMO_ELF) $(TOOL_ELFS) $(LIBDEMO_SO) $(SOTEST_ELF) $(LDASTER_SO) $(LDSO_ELF) $(LIBM_SO) $(SOTEST2_ELF) $(SOTEST3_ELF) $(SOTEST4_ELF) $(LT_ELF) $(KLT_ELF) $(ASH_ELF) $(HELLOAPP_ELF) $(APPDEMO_ELF) $(AFILES_ELF) $(HELLOAPP_ASP) $(APPDEMO_ASP) $(AFILES_ASP)
+$(KBIN): $(KSRC) $(XCE_BIN) $(B)/tools/libast.so $(B)/tools/dlmain.elf $(USER_BIN) $(FAULT_BIN) $(BUSY_BIN) $(ISO_BIN) $(FP_BIN) $(WX_BIN) $(YL_BIN) $(FSS_BIN) $(SLP_BIN) $(FORK_BIN) $(COW_BIN) $(EXECD_BIN) $(WAITZ_BIN) $(THRD_BIN) $(LIBCDEMO_ELF) $(TOOL_ELFS) $(LIBDEMO_SO) $(SOTEST_ELF) $(LDASTER_SO) $(LDSO_ELF) $(LIBM_SO) $(SOTEST2_ELF) $(SOTEST3_ELF) $(SOTEST4_ELF) $(LT_ELF) $(KLT_ELF) $(ASH_ELF) $(AEDIT_ELF) $(ATERM_ELF) $(HELLOAPP_ELF) $(APPDEMO_ELF) $(AFILES_ELF) $(AEDIT_ASP) $(ATERM_ASP) $(HELLOAPP_ASP) $(APPDEMO_ASP) $(AFILES_ASP)
 	@mkdir -p $(B)
 	@test -f boot/keys/boot.key || python3 tools/aster-sign.py keygen
 	@python3 tools/aster-sign.py --build-id "aster-$(BOARD)" gen-ex3
@@ -485,6 +517,8 @@ $(KBIN): $(KSRC) $(XCE_BIN) $(B)/tools/libast.so $(B)/tools/dlmain.elf $(USER_BI
 	    ASTER_LT_ELF="$(CURDIR)/$(LT_ELF)" \
 	    ASTER_KLT_ELF="$(CURDIR)/$(KLT_ELF)" \
 	    ASTER_ASH_ELF="$(CURDIR)/$(ASH_ELF)" \
+	    ASTER_AEDIT_ELF="$(CURDIR)/$(AEDIT_ELF)" \
+	    ASTER_ATERM_ELF="$(CURDIR)/$(ATERM_ELF)" \
 	    ASTER_HELLOAPP_ELF="$(CURDIR)/$(HELLOAPP_ELF)" \
 	    ASTER_APPDEMO_ELF="$(CURDIR)/$(APPDEMO_ELF)" \
 	    ASTER_AFILES_ELF="$(CURDIR)/$(AFILES_ELF)" \
@@ -534,8 +568,8 @@ img: sign $(LIBCDEMO_ELF) $(LIBDEMO_SO) $(SOTEST_ELF) $(LDASTER_SO) $(LDSO_ELF) 
 	    note.txt=README.md fss=$(FSS_BIN) dfault=$(DFAULT_BIN) unmap=$(UMAP_BIN) stackf=$(STKF_BIN) slp=$(SLP_BIN) fork=$(FORK_BIN) cow=$(COW_BIN) execd=$(EXECD_BIN) waitz=$(WAITZ_BIN) thrd=$(THRD_BIN) elfdemo=$(ELFD_ELF) libcdemo=$(LIBCDEMO_ELF) elfbss=$(ELFB_ELF) \
 	    ls=$(B)/tools/ls.elf cat=$(B)/tools/cat.elf echo=$(B)/tools/echo.elf \
 	    libdemo.so=$(LIBDEMO_SO) sotest=$(SOTEST_ELF) \
-	    ld-aster.so=$(LDASTER_SO) ldso=$(LDSO_ELF) libm.so=$(LIBM_SO) sotest2=$(SOTEST2_ELF) sotest3=$(SOTEST3_ELF) sotest4=$(SOTEST4_ELF) lt=$(LT_ELF) klt=$(KLT_ELF) ash=$(ASH_ELF) appdemo=$(APPDEMO_ELF) afiles=$(AFILES_ELF) helloapp=$(HELLOAPP_ELF) \
-	    appdemo.asp=$(APPDEMO_ASP) afiles.asp=$(AFILES_ASP) helloapp.asp=$(HELLOAPP_ASP) \
+	    ld-aster.so=$(LDASTER_SO) ldso=$(LDSO_ELF) libm.so=$(LIBM_SO) sotest2=$(SOTEST2_ELF) sotest3=$(SOTEST3_ELF) sotest4=$(SOTEST4_ELF) lt=$(LT_ELF) klt=$(KLT_ELF) ash=$(ASH_ELF) appdemo=$(APPDEMO_ELF) afiles=$(AFILES_ELF) aedit=$(AEDIT_ELF) helloapp=$(HELLOAPP_ELF) aterm=$(ATERM_ELF) \
+	    appdemo.asp=$(APPDEMO_ASP) afiles.asp=$(AFILES_ASP) aedit.asp=$(AEDIT_ASP) helloapp.asp=$(HELLOAPP_ASP) aterm.asp=$(ATERM_ASP) \
 	    libast.so=$(B)/tools/libast.so dlmain=$(B)/tools/dlmain.elf
 
 # 引导器不再内嵌内核：自己由 QEMU 的 loader 装到 0x40180000（让开 0x40000000
@@ -733,8 +767,8 @@ test: image img
 	    grep -q "FAR     = 0x0000000044400" $(B)/test-wx.log && \
 	    echo "[TEST] PASS W^X（EL0 写代码页被拦）" || (echo "[TEST] FAIL W^X 未生效" && exit 1)
 	# 页帧分配器：两个任务各 6 页 + 内核页表 10 页 + 双缓冲 768 页（3 MiB 后台帧缓冲）
-	@grep -q "80 个 / 10 类" $(B)/test.log && grep -q "2.44.0" $(B)/test.log && \
-	    echo "[TEST] PASS 包管理器索引（80 包 / 10 类 / git 2.44.0）" || (echo "[TEST] FAIL 包索引" && exit 1)
+	@grep -q "305 个 / 11 类" $(B)/test.log && grep -q "2.44.0" $(B)/test.log && \
+	    echo "[TEST] PASS 包管理器索引（305 包 / 11 类 / git 2.44.0）" || (echo "[TEST] FAIL 包索引" && exit 1)
 	@grep -q "Asia/Shanghai (CST)" $(B)/test.log && grep -q "UTC 偏移  : +8" $(B)/test.log && \
 	    echo "[TEST] PASS 时区固定上海（UTC+8，无夏令时）" || (echo "[TEST] FAIL 时区" && exit 1)
 	@grep -q "没有 SDHCI 控制器" $(B)/test.log && grep -q "0 个 AP" $(B)/test.log && \

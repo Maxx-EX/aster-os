@@ -116,6 +116,189 @@ PKGS = [
     ("ndk", "27.0.1", "android", "原生开发工具链"),
 ]
 
+
+# --------------------------------------------------------------------------
+# 扩充包目录（P5-6b）：把一份"要适配的包"清单全部收进索引。
+# 名字先到先得，原有带版本号的条目优先，清单里剩下的一律 ver=0.0.0 + 分类推断。
+# --------------------------------------------------------------------------
+EXTRA_NAMES = """
+glibc-devel musl-dev linux-headers kernel-headers libstdc++-dev libgcc-dev libatomic-dev
+libgomp-dev libasan-dev libubsan-dev libtsan-dev liblsan-dev libitm-dev libquadmath-dev
+zlib-dev bzip2-dev xz-dev zstd-dev lz4-dev zlib-ng-dev
+openssl-dev libgcrypt-dev libsodium-dev nettle-dev gnutls-dev mbedtls-dev
+libcurl-dev libssh2-dev libssh-dev libevent-dev libuv-dev libev-dev c-ares-dev nghttp2-dev
+nghttp3-dev libidn2-dev libpsl-dev brotli-dev
+expat-dev libxml2-dev libxslt-dev json-c-dev jansson-dev cjson-dev yaml-dev libyaml-dev
+rapidjson-dev nlohmann-json-dev protobuf-dev flatbuffers-dev capnproto-dev thrift-dev grpc-dev
+sqlite-dev mysql-client-dev mariadb-dev postgresql-dev redis-dev
+pcre2-dev libffi-dev gettext-dev icu-dev libiconv-dev ncurses-dev readline-dev
+libpng-dev libjpeg-turbo-dev libtiff-dev libwebp-dev freetype-dev fontconfig-dev harfbuzz-dev
+cairo-dev pango-dev gdk-pixbuf-dev
+glib-dev gtk3-dev gtk4-dev qt5-base-dev qt6-base-dev
+libx11-dev libxext-dev libxrender-dev libxcb-dev libdrm-dev mesa-dev libglvnd-dev libegl-dev
+libgles-dev vulkan-headers vulkan-loader-dev
+alsa-lib-dev pulseaudio-dev pipewire-dev libsndfile-dev flac-dev libvorbis-dev libogg-dev opus-dev
+boost-dev python-dev python3-dev perl-dev ruby-dev nodejs-dev
+libtool-dev autoconf-archive gettext-tools bison flex
+sqlite3-dev libarchive-dev elfutils-dev libelf-dev libcap-dev libseccomp-dev systemd-dev
+libaio-dev liburing-dev numactl-dev hwloc-dev
+libunwind-dev libbacktrace-dev libdw-dev
+gmp-dev mpfr-dev mpc-dev isl-dev
+libedit-dev libbsd-dev
+libusb-dev libudev-dev
+libnl-dev libmnl-dev libnfnetlink-dev
+libpcap-dev libnet-dev
+libgcrypt-dev libassuan-dev libgpg-error-dev
+libjpeg-dev giflib-dev libraw-dev libopenjp2-dev libavif-dev libheif-dev
+libmagic-dev libacl-dev libattr-dev
+libtomcrypt-dev libtommath-dev
+libmicrohttpd-dev libwebsockets-dev
+libmosquitto-dev
+libpq-dev libmysqlclient-dev
+libsqlite3-dev
+libyaml-cpp-dev
+fmt-dev spdlog-dev
+catch2-dev gtest-dev benchmark-dev
+cmake-dev ninja-dev meson-dev
+clang-dev llvm-dev lld-dev
+rust-dev cargo go
+openjdk-dev dotnet-sdk php-dev
+lua-dev luajit-dev tcl-dev tk-dev
+busybox libc zlib openssl ca-certificates tzdata bash dash coreutils util-linux sed grep gawk
+mawk findutils diffutils tar gzip xz zstd curl wget iproute2 dhcpcd openssh dropbear ncurses
+readline less vim nano shadow login passwd sudo doas systemd openrc syslogd cronie logrotate
+e2fsprogs dosfstools parted kmod procps psmisc file which make gcc clang binutils pkg-config
+cmake autoconf automake libtool git python perl sqlite gdb strace lsof pcre2 expat libffi nginx
+lighttpd rsync tcpdump bind-utils htop tmux man-pages locales nodejs
+"""
+
+_NET = ("curl", "wget", "ssh", "iproute", "dhcp", "dropbear", "nginx", "lighttpd", "rsync",
+        "tcpdump", "bind-utils", "libnl", "libmnl", "libnfnetlink", "libpcap", "libnet",
+        "nghttp", "libssh", "c-ares", "libidn", "libpsl", "brotli", "libcurl", "mosquitto",
+        "libmicrohttpd", "libwebsockets", "libevent", "libuv", "libev", "grpc", "thrift")
+_DB = ("sqlite", "mysql", "maria", "postgres", "redis", "libpq")
+_SEC = ("openssl", "libgcrypt", "libsodium", "nettle", "gnutls", "mbedtls", "libgpg",
+        "libassuan", "libtomcrypt", "libtommath", "libseccomp", "libcap", "ca-certificates")
+_MEDIA = ("png", "jpeg", "tiff", "webp", "freetype", "fontconfig", "harfbuzz", "cairo", "pango",
+          "gdk-pixbuf", "alsa", "pulse", "pipewire", "sndfile", "flac", "vorbis", "ogg", "opus",
+          "mesa", "drm", "egl", "gles", "glvnd", "vulkan", "x11", "xext", "xrender", "xcb",
+          "giflib", "libraw", "openjp2", "avif", "heif", "gtk", "qt5", "qt6", "glib")
+_LANG = ("python", "perl", "ruby", "node", "lua", "luajit", "tcl", "tk", "go", "openjdk",
+         "dotnet", "php", "rust", "cargo")
+_BUILD = ("make", "cmake", "ninja", "meson", "autoconf", "automake", "libtool", "bison",
+          "flex", "binutils", "gcc", "clang", "llvm", "lld", "pkg-config", "gettext",
+          "libtool-dev", "autoconf-archive")
+
+
+_LIBC = ("zlib", "bzip2", "xz", "zstd", "lz4", "pcre2", "expat", "libffi", "gmp", "mpfr",
+         "mpc", "isl", "icu", "libiconv", "libxml2", "libxslt", "json", "yaml", "protobuf",
+         "flatbuffers", "capnproto", "boost", "fmt", "spdlog", "elfutils", "libelf", "libarchive",
+         "liburing", "libaio", "numactl", "hwloc", "libunwind", "libbacktrace", "libdw",
+         "libusb", "libudev", "libbsd", "libacl", "libattr", "libatomic", "libgcc", "libstdc",
+         "glibc", "musl", "linux-headers", "kernel-headers", "libquadmath", "libgomp",
+         "libasan", "libubsan", "libtsan", "liblsan", "libitm", "catch2", "gtest", "benchmark")
+
+
+def cat_of(n):
+    if any(k in n for k in _LIBC):
+        return "lib"
+    if n.endswith(("-dev", "-devel", "-headers", "-tools", "-archive", "sdk")) or "headers" in n:
+        for k in _DB:
+            if k in n:
+                return "db"
+        for k in _SEC:
+            if k in n and k != "ca-certificates":
+                return "sec"
+        for k in _NET:
+            if k in n:
+                return "net"
+        for k in _MEDIA:
+            if k in n:
+                return "media"
+        for k in _LANG:
+            if k in n:
+                return "lang"
+        for k in _BUILD:
+            if k in n:
+                return "build"
+        return "lib"
+    for k in _LANG:
+        if k in n and not n.endswith("-dev"):
+            return "lang"
+    for k in _DB:
+        if k in n:
+            return "db"
+    for k in _NET:
+        if k in n:
+            return "net"
+    for k in _SEC:
+        if k in n and k != "ca-certificates":
+            return "sec"
+    for k in _BUILD:
+        if k in n:
+            return "build"
+    if n in ("vim", "nano", "less", "ncurses", "readline", "tmux", "man-pages", "libedit-dev",
+             "ncurses-dev", "readline-dev", "libmagic-dev", "file", "which"):
+        return "edit"
+    return "sys"
+
+
+def desc_of(n, cat):
+    if n.endswith(("-dev", "-devel")):
+        return "开发头文件与静态库"
+    if n.endswith("-headers"):
+        return "头文件"
+    if n.endswith(("-tools", "-archive")):
+        return "工具"
+    if cat == "lang":
+        return "语言工具链"
+    if cat == "build":
+        return "构建工具"
+    if cat == "vcs":
+        return "版本控制"
+    if cat == "net":
+        return "网络"
+    if cat == "db":
+        return "数据库"
+    if cat == "media":
+        return "多媒体"
+    if cat == "sec":
+        return "安全与加密"
+    if cat == "edit":
+        return "编辑器与终端"
+    return "系统工具"
+
+
+EXTRA_NAMES += """
+glibc-devel musl-dev linux-headers kernel-headers libstdc++-dev libgcc-dev libatomic-dev libgomp-dev libasan-dev libubsan-dev libtsan-dev liblsan-dev libitm-dev libquadmath-dev
+zlib-dev bzip2-dev xz-dev zstd-dev lz4-dev zlib-ng-dev
+openssl-dev libgcrypt-dev libsodium-dev nettle-dev gnutls-dev mbedtls-dev libassuan-dev libgpg-error-dev libtomcrypt-dev libtommath-dev
+libcurl-dev libssh2-dev libssh-dev libevent-dev libuv-dev libev-dev c-ares-dev nghttp2-dev nghttp3-dev libidn2-dev libpsl-dev brotli-dev libmicrohttpd-dev libwebsockets-dev libmosquitto-dev libpcap-dev libnet-dev
+expat-dev libxml2-dev libxslt-dev json-c-dev jansson-dev cjson-dev yaml-dev libyaml-dev rapidjson-dev nlohmann-json-dev protobuf-dev flatbuffers-dev capnproto-dev thrift-dev grpc-dev libyaml-cpp-dev fmt-dev spdlog-dev
+sqlite-dev mysql-client-dev mariadb-dev postgresql-dev redis-dev libpq-dev libmysqlclient-dev libsqlite3-dev sqlite3-dev
+pcre2-dev libffi-dev gettext-dev icu-dev libiconv-dev ncurses-dev readline-dev libedit-dev libbsd-dev libmagic-dev
+libpng-dev libjpeg-turbo-dev libtiff-dev libwebp-dev freetype-dev fontconfig-dev harfbuzz-dev cairo-dev pango-dev gdk-pixbuf-dev libraw-dev libopenjp2-dev libavif-dev libheif-dev giflib-dev
+glib-dev gtk3-dev gtk4-dev qt5-base-dev qt6-base-dev
+libx11-dev libxext-dev libxrender-dev libxcb-dev libdrm-dev mesa-dev libglvnd-dev libegl-dev libgles-dev vulkan-headers vulkan-loader-dev
+alsa-lib-dev pulseaudio-dev pipewire-dev libsndfile-dev flac-dev libvorbis-dev libogg-dev opus-dev
+boost-dev python-dev python3-dev perl-dev ruby-dev nodejs-dev openjdk-dev dotnet-sdk php-dev lua-dev luajit-dev tcl-dev tk-dev rust-dev cargo go
+libtool-dev autoconf-archive gettext-tools bison flex cmake-dev ninja-dev meson-dev clang-dev llvm-dev lld-dev
+libarchive-dev elfutils-dev libelf-dev libcap-dev libseccomp-dev systemd-dev libaio-dev liburing-dev numactl-dev hwloc-dev libusb-dev libudev-dev libnl-dev libmnl-dev libnfnetlink-dev
+libunwind-dev libbacktrace-dev libdw-dev gdb strace lsof psmisc procps file which
+gmp-dev mpfr-dev mpc-dev isl-dev
+catch2-dev gtest-dev benchmark-dev
+busybox libc zlib openssl ca-certificates tzdata bash dash coreutils util-linux sed grep gawk mawk findutils diffutils tar gzip xz zstd curl wget iproute2 dhcpcd openssh dropbear less vim nano shadow login passwd sudo doas systemd openrc syslogd cronie logrotate e2fsprogs dosfstools parted kmod make gcc binutils pkg-config autoconf automake libtool git python perl sqlite nginx lighttpd rsync tcpdump bind-utils htop tmux man-pages locales nodejs
+"""
+
+_seen = set(n for n, _, _, _ in PKGS)
+for _n in EXTRA_NAMES.split():
+    if _n in _seen:
+        continue
+    _seen.add(_n)
+    _c = cat_of(_n)
+    PKGS.append((_n, "0.0.0", _c, desc_of(_n, _c)))
+
+
 CATS = [
     ("lang", "语言与运行时"),
     ("build", "构建工具链"),
@@ -126,6 +309,7 @@ CATS = [
     ("db", "数据库"),
     ("media", "多媒体"),
     ("sec", "安全"),
+    ("lib", "开发库与头文件"),
     ("android", "安卓工具链"),
 ]
 

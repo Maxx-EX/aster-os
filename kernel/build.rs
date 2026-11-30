@@ -83,6 +83,8 @@ fn main() {
         ("ASTER_LT_ELF",         "USER_LT",       "../build/user/lt.elf"),
         ("ASTER_KLT_ELF",        "USER_KLT",      "../build/user/klt.elf"),
         ("ASTER_ASH_ELF",        "USER_ASH",      "../build/user/ash.elf"),
+        ("ASTER_AEDIT_ELF",      "USER_AEDIT",   "../build/user/aedit.elf"),
+        ("ASTER_ATERM_ELF",      "USER_ATERM",    "../build/user/aterm.elf"),
         ("ASTER_HELLOAPP_ELF",   "USER_HELLOAPP", "../build/user/helloapp.elf"),
         ("ASTER_APPDEMO_ELF",    "USER_APPDEMO",  "../build/user/appdemo.elf"),
         ("ASTER_AFILES_ELF",     "USER_AFILES",   "../build/user/afiles.elf"),

@@ -5,13 +5,13 @@
 // 想加一项设置，就在 PAGES 后面加一条、在 draw_page/hit 里各补一个分支。
 use crate::fb;
 
-pub const PAGES: usize = 9;
+pub const PAGES: usize = 10;
 pub const WALLS: usize = 5;
 
 static mut PAGE: usize = 0;
 static mut WALL: usize = 0;
 
-pub const NAV: [&str; PAGES] = ["关于", "显示", "权限", "用户", "空间", "更新", "电源", "控件", "监视"];
+pub const NAV: [&str; PAGES] = ["关于", "显示", "权限", "用户", "空间", "更新", "电源", "控件", "监视", "包"];
 
 pub fn page() -> usize {
     unsafe { PAGE }
@@ -140,6 +140,12 @@ pub fn hit(w: fb::Win, x: i32, y: i32) -> Option<Act> {
             }
             None
         }
+        9 => {
+            if pkg_click(x, y, w) {
+                return None;
+            }
+            return None;
+        }
         _ => None,
     }
 }
@@ -185,6 +191,7 @@ pub fn draw(w: fb::Win) {
         6 => draw_power(w, x, &mut y),
         7 => crate::uilab::draw(w),
         8 => draw_monitor(w, x, &mut y),
+        9 => draw_pkg(w, x, &mut y),
         _ => {}
     }
 }
@@ -537,4 +544,168 @@ fn draw_monitor(w: fb::Win, x: u32, y: &mut u32) {
     kv(x, *y, "窗口", "4 个 · app 窗 1 层", 0xdadde2); *y += 24;
     kv(x, *y, "内核版本", crate::update::CURRENT_VER, 0xdadde2); *y += 30;
     fb::draw_text_ui(x, *y, "数字每次重绘刷新；文件与应用包都来自 AFS 根目录", 0x6a7179);
+}
+
+/// P5-6c：包管理页 —— 真的能翻页、能切分类、点一行就装/卸
+static mut PG_TAB: usize = 0; // 0 全部 / 1 已装
+static mut PG_CAT: usize = 99; // 99 = 不限分类
+static mut PG_TOP: usize = 0;  // 列表滚动顶部
+static mut PG_SEL: usize = 0;
+static mut PG_MSG: &'static str = "";
+
+const PG_ROWS: usize = 12;
+const PG_ROWH: i32 = 23;
+
+fn pg_cat_name() -> &'static str {
+    unsafe {
+        if PG_CAT == 99 {
+            "全部"
+        } else {
+            crate::shell::pkg_cat_cn(crate::pkgidx::CATS[PG_CAT].0)
+        }
+    }
+}
+
+fn draw_pkg(w: fb::Win, x: u32, y: &mut u32) {
+    section(x, y, "包管理");
+    let (total, on) = crate::shell::pkg_stats();
+    let hits = crate::shell::pkg_hits(unsafe { PG_CAT }, unsafe { PG_TAB == 1 });
+    // 统计行
+    let mut b1 = [0u8; 24];
+    let n1 = put_num(&mut b1[..20], total as u64);
+    let t_s = core::str::from_utf8(&b1[..n1]).unwrap_or("0");
+    let mut b2 = [0u8; 24];
+    let n2 = put_num(&mut b2[..20], on as u64);
+    let o_s = core::str::from_utf8(&b2[..n2]).unwrap_or("0");
+    let mut b3 = [0u8; 24];
+    let n3 = put_num(&mut b3[..20], hits as u64);
+    let h_s = core::str::from_utf8(&b3[..n3]).unwrap_or("0");
+    let y0 = w.y as u32 + 90;
+    fb::draw_text_ui(x, y0, "索引 ", 0x6a7179);
+    fb::draw_text_ui(x + 44, y0, t_s, 0xdadde2);
+    fb::draw_text_ui(x + 86, y0, "· 已装 ", 0x6a7179);
+    fb::draw_text_ui(x + 138, y0, o_s, 0x46c46a);
+    fb::draw_text_ui(x + 172, y0, "· 命中 ", 0x6a7179);
+    fb::draw_text_ui(x + 230, y0, h_s, 0x5b99ff);
+
+    // tab
+    let ty = (w.y + 116) as u32;
+    let tab1 = unsafe { PG_TAB == 0 };
+    fb::rounded_rect(x as i32, ty as i32, 76, 30, 8, if tab1 { 0x243a5e } else { 0x1e2126 });
+    if tab1 {
+        fb::frame_rect(x, ty, 76, 30, 0x5b99ff);
+    }
+    fb::draw_text_ui(x + 20, ty + 9, "全部", if tab1 { 0xdadde2 } else { 0x9aa1a9 });
+    let tab2 = unsafe { PG_TAB == 1 };
+    fb::rounded_rect((x + 84) as i32, ty as i32, 76, 30, 8, if tab2 { 0x243a5e } else { 0x1e2126 });
+    if tab2 {
+        fb::frame_rect(x + 84, ty, 76, 30, 0x5b99ff);
+    }
+    fb::draw_text_ui(x + 104, ty + 9, "已装", if tab2 { 0xdadde2 } else { 0x9aa1a9 });
+    // 分类按钮
+    fb::rounded_rect((x + 170) as i32, ty as i32, 190, 30, 8, 0x1e2126);
+    fb::draw_text_ui(x + 182, ty + 9, "分类 ▸", 0x6a7179);
+    fb::draw_text_ui(x + 240, ty + 9, pg_cat_name(), 0xdadde2);
+    // 翻页
+    fb::rounded_rect((x + 376) as i32, ty as i32, 34, 30, 8, 0x1e2126);
+    fb::draw_text_ui(x + 388, ty + 9, "↑", 0x9aa1a9);
+    fb::rounded_rect((x + 418) as i32, ty as i32, 34, 30, 8, 0x1e2126);
+    fb::draw_text_ui(x + 430, ty + 9, "↓", 0x9aa1a9);
+
+    // 列表
+    let ly = (w.y + 162) as u32;
+    let lw = w.w - (x - w.x as u32) - 26;
+    let cat = unsafe { PG_CAT };
+    let only = unsafe { PG_TAB == 1 };
+    let top = unsafe { PG_TOP };
+    let sel = unsafe { PG_SEL };
+    for r in 0..PG_ROWS {
+        let ry = ly + r as u32 * PG_ROWH as u32;
+        let idx = match crate::shell::pkg_nth(cat, only, top + r) {
+            Some(i) => i,
+            None => break,
+        };
+        let p = &crate::pkgidx::PKGS[idx];
+        if r == sel {
+            fb::rounded_rect((x - 4) as i32, ry as i32 - 2, lw + 8, PG_ROWH as u32 - 2, 6, 0x1e2a3e);
+            fb::fill_rect(x - 4, ry - 2, 2, PG_ROWH as u32 - 2, 0x5b99ff);
+        }
+        let on_i = crate::shell::pkg_on(idx);
+        fb::circle((x + 2) as i32, (ry + 8) as i32, 3, if on_i { 0x46c46a } else { 0x555c66 }, 255);
+        fb::draw_text_ui(x + 14, ry, p.name, if on_i { 0xdadde2 } else { 0xc4c8ce });
+        fb::draw_text_ui(x + 240, ry, p.ver, 0x6a7179);
+        fb::draw_text_ui(x + 320, ry, crate::shell::pkg_cat_cn(&p.cat), 0x9aa1a9);
+        if on_i {
+            fb::draw_text_ui(x + lw - 44, ry, "已装", 0x46c46a);
+        }
+    }
+    // 滚动条
+    let sby = ly;
+    let sbh = (PG_ROWS as u32) * PG_ROWH as u32 - 2;
+    let sbx = (w.x + w.w as i32 - 18) as u32;
+    fb::rounded_rect(sbx as i32, sby as i32, 8, sbh, 4, 0x1b1e23);
+    let shown = (hits.min(PG_ROWS)) as u32;
+    let kh = if hits == 0 { sbh } else { (sbh * shown / hits as u32).max(24) };
+    let max_top = hits.saturating_sub(PG_ROWS) as u32;
+    let ky = if max_top == 0 { sby } else { sby + (sbh - kh) * top as u32 / max_top };
+    fb::rounded_rect(sbx as i32, ky as i32, 8, kh, 4, 0x5b99ff);
+
+    // 底部
+    let by = w.y as u32 + 460;
+    fb::draw_text_ui(x, by, "点一行 = 装 / 卸 · ↑↓ 翻 12 行 · 点分类换组", 0x6a7179);
+    let msg = unsafe { PG_MSG };
+    if !msg.is_empty() {
+        fb::draw_text_ui(x, by + 26, msg, 0x46c46a);
+    }
+}
+
+/// 包页的鼠标命中（直接在命中里改状态，和 uilab 一个路子）
+fn pkg_click(x: i32, y: i32, w: fb::Win) -> bool {
+    let cx = w.x + NAV_X + NAV_W + 18;
+    let ty = w.y + 116;
+    if y >= ty && y <= ty + 30 {
+        if x >= cx && x <= cx + 76 {
+            unsafe { PG_TAB = 0; PG_TOP = 0; PG_SEL = 0 };
+            return true;
+        }
+        if x >= cx + 84 && x <= cx + 160 {
+            unsafe { PG_TAB = 1; PG_TOP = 0; PG_SEL = 0 };
+            return true;
+        }
+        if x >= cx + 170 && x <= cx + 360 {
+            unsafe {
+                PG_CAT = if PG_CAT == 99 { 0 } else if PG_CAT + 1 >= crate::pkgidx::CATS.len() { 99 } else { PG_CAT + 1 };
+                PG_TOP = 0;
+                PG_SEL = 0;
+            }
+            return true;
+        }
+        if x >= cx + 376 && x <= cx + 410 {
+            unsafe { PG_TOP = PG_TOP.saturating_sub(PG_ROWS) };
+            return true;
+        }
+        if x >= cx + 418 && x <= cx + 452 {
+            let hits = crate::shell::pkg_hits(unsafe { PG_CAT }, unsafe { PG_TAB == 1 });
+            let max_top = hits.saturating_sub(PG_ROWS);
+            unsafe { PG_TOP = (PG_TOP + PG_ROWS).min(max_top) };
+            return true;
+        }
+        return false;
+    }
+    let ly = w.y + 162;
+    if y >= ly && y < ly + (PG_ROWS as i32) * PG_ROWH {
+        let r = ((y - ly) / PG_ROWH) as usize;
+        let idx = match crate::shell::pkg_nth(unsafe { PG_CAT }, unsafe { PG_TAB == 1 }, unsafe { PG_TOP } + r) {
+            Some(i) => i,
+            None => return false,
+        };
+        unsafe { PG_SEL = r };
+        match crate::shell::pkg_toggle(idx) {
+            Ok(true) => unsafe { PG_MSG = "已装入 AsterFS（144 字节包体落盘）" },
+            Ok(false) => unsafe { PG_MSG = "已卸载（磁盘上的 /pkg-*.ase 保留，v0 无 unlink）" },
+            Err(_) => unsafe { PG_MSG = "写盘失败：先 fmt + mkfs，或换 root" },
+        }
+        return true;
+    }
+    false
 }

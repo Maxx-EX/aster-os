@@ -1636,6 +1636,12 @@ pub fn run() -> ! {
                     Err(e) => println!("  启动失败：{}", e),
                 }
             }
+            "aterm" | "term2" => {
+                match crate::task::run_named("aterm", "") {
+                    Ok(tid) => println!("  应用窗终端起来了（任务 {}）：help / ls / cat · exit 退出", tid),
+                    Err(e) => println!("  启动失败：{}", e),
+                }
+            }
             "paint" | "appdemo" => {
                 // 一个 ELF 的 app：自己开窗、自己画、自己收事件
                 match crate::task::run_named("appdemo", "") {
@@ -1720,6 +1726,91 @@ use crate::pkgidx::{CATS, NPKG, PKGS};
 
 /// 本次运行里的安装状态：true 表示已落到 AsterFS 的 /pkg-<name>.ase
 static mut PKG_ON: [bool; NPKG] = [false; NPKG];
+
+/// 给设置页「包」用的统计
+pub fn pkg_stats() -> (usize, usize) {
+    let mut on = 0usize;
+    for v in unsafe { PKG_ON }.iter() {
+        if *v {
+            on += 1;
+        }
+    }
+    (NPKG, on)
+}
+
+pub fn pkg_cat_count(cat: &str) -> usize {
+    PKGS.iter().filter(|p| p.cat == cat).count()
+}
+
+pub fn pkg_cat_cn(cat: &str) -> &'static str {
+    for (k, v) in CATS.iter() {
+        if *k == cat {
+            return v;
+        }
+    }
+    "?"
+}
+
+/// 给设置页用：这个包装没装
+pub fn pkg_on(i: usize) -> bool {
+    unsafe { *PKG_ON.get_unchecked(i) }
+}
+
+/// 给设置页用：装 / 卸 一个包（真写 AsterFS 的 /pkg-<name>.ase）
+pub fn pkg_toggle(i: usize) -> Result<bool, &'static str> {
+    if i >= NPKG {
+        return Err("索引越界");
+    }
+    if unsafe { PKG_ON[i] } {
+        unsafe { PKG_ON[i] = false };
+        return Ok(false);
+    }
+    if !crate::blk::available() {
+        return Err("没有 virtio-blk");
+    }
+    let path = PKGS[i].path;
+    let fd = match crate::vfs::open(path, true) {
+        Ok(fd) => fd,
+        Err(_) => return Err("打开 /pkg-*.ase 失败"),
+    };
+    let n = crate::vfs::write(fd, PKGS[i].blob);
+    crate::vfs::close(fd);
+    if n < 0 {
+        return Err("写盘失败");
+    }
+    unsafe { PKG_ON[i] = true };
+    Ok(true)
+}
+
+/// 给设置页用：按分类号列第 k 个命中的索引（cat=99 表示不限）
+pub fn pkg_nth(cat: usize, only_on: bool, k: usize) -> Option<usize> {
+    let mut seen = 0usize;
+    for (i, p) in PKGS.iter().enumerate() {
+        if cat != 99 && crate::pkgidx::CATS[cat].0 != p.cat {
+            continue;
+        }
+        if only_on && !unsafe { *PKG_ON.get_unchecked(i) } {
+            continue;
+        }
+        if seen == k {
+            return Some(i);
+        }
+        seen += 1;
+    }
+    None
+}
+
+/// 给设置页用：命中数量
+pub fn pkg_hits(cat: usize, only_on: bool) -> usize {
+    PKGS
+        .iter()
+        .enumerate()
+        .filter(|(i, p)| {
+            (cat == 99 || crate::pkgidx::CATS[cat].0 == p.cat)
+                && (!only_on || unsafe { *PKG_ON.get_unchecked(*i) })
+        })
+        .count()
+}
 
 fn pkg_find(name: &str) -> Option<usize> {
     PKGS.iter().position(|p| p.name == name)
@@ -1823,82 +1914,83 @@ fn cmd_http(a: &str) {
     }
 }
 
+const PKG_PAGE: usize = 22;
+
+/// 分页打印包索引：cat 为空 = 不限分类
+fn pkg_page(cat: &str, only_on: bool, page: usize) {
+    let total = PKGS
+        .iter()
+        .enumerate()
+        .filter(|(i, p)| (cat.is_empty() || p.cat == cat) && (!only_on || unsafe { PKG_ON[*i] }))
+        .count();
+    let pages = if total == 0 { 1 } else { (total + PKG_PAGE - 1) / PKG_PAGE };
+    let pg = page.min(pages.saturating_sub(1));
+    let mut k = 0usize;
+    let lo = pg * PKG_PAGE;
+    let hi = lo + PKG_PAGE;
+    for (i, p) in PKGS.iter().enumerate() {
+        if !(cat.is_empty() || p.cat == cat) {
+            continue;
+        }
+        if only_on && !unsafe { PKG_ON[i] } {
+            continue;
+        }
+        if k >= lo && k < hi {
+            let m = unsafe { if PKG_ON[i] { "*" } else { " " } };
+            println!("  {}{:<20} {:<8} {:<8}", m, p.name, p.ver, pkg_cat_cn(&p.cat));
+        }
+        k += 1;
+        if k >= hi {
+            break;
+        }
+    }
+    println!(
+        "  —— 共 {} 个 · 第 {}/{} 页 · pkg list <页码> / <分类> / installed",
+        total,
+        pg + 1,
+        pages
+    );
+}
+
 fn cmd_pkg(a: &str) {
     let mut it = a.split_whitespace();
     let sub = it.next().unwrap_or("list");
     match sub {
         "list" | "" => {
-            // pkg list            → 分类概览
-            // pkg list <分类>      → 该分类明细
-            // pkg list installed  → 只列已装
-            let cat = it.next().unwrap_or("");
-            if cat.is_empty() {
-                let mut installed = 0usize;
-                for v in unsafe { PKG_ON }.iter() {
-                    if *v {
-                        installed += 1;
-                    }
-                }
-                println!("  Aster 包索引  {} 个 / {} 类，已装 {}", NPKG, CATS.len(), installed);
+            // pkg               → 概览 + 第 1 页全部包（敲一句就能看全量）
+            // pkg list 3        → 第 3 页
+            // pkg list net      → 某分类的全部
+            // pkg list installed→ 只看已装
+            let arg = it.next().unwrap_or("");
+            if arg.is_empty() {
+                let (total, on) = pkg_stats();
+                println!("  Aster 包索引  {} 个 / {} 类，抠在 AsterFS 里的已装 {}", total, CATS.len(), on);
                 for (c, label) in CATS.iter() {
-                    let mut n = 0usize;
-                    let mut on = 0usize;
-                    let mut sample = "";
+                    let n = PKGS.iter().filter(|p| p.cat == *c).count();
+                    let mut on_c = 0usize;
                     for (i, p) in PKGS.iter().enumerate() {
-                        if p.cat != *c {
-                            continue;
-                        }
-                        if n == 0 {
-                            sample = p.name;
-                        }
-                        n += 1;
-                        if unsafe { PKG_ON[i] } {
-                            on += 1;
+                        if p.cat == *c && unsafe { PKG_ON[i] } {
+                            on_c += 1;
                         }
                     }
-                    println!("  {:<8} {:<12} {:>2} 个   已装 {}{}", c, label, n, on, if n > 0 { "" } else { "" });
-                    let _ = sample;
+                    println!("    {:<6} {:<14} {:>3} 个   已装 {}", c, label, n, on_c);
                 }
-                println!("  用法: pkg list <分类> 看明细 · pkg search <词> · pkg install <名>");
-                println!("  分类: lang build vcs net edit sys db media sec android");
-                return;
-            }
-            let mut idx = [0usize; NPKG];
-            let mut n = 0usize;
-            for (i, p) in PKGS.iter().enumerate() {
-                let hit = if cat == "installed" {
-                    unsafe { PKG_ON[i] }
-                } else {
-                    p.cat == cat
-                };
-                if hit {
-                    idx[n] = i;
-                    n += 1;
+                if let Some(i) = pkg_find("git") {
+                    println!("  示例条目：git {} （pkg info git 看单个）", PKGS[i].ver);
                 }
+                println!("  下面全量（一行一个，* = 已装）：");
             }
-            if n == 0 {
-                println!("  {} 里没有包（或还没装东西）", cat);
-                return;
-            }
-            println!(
-                "  Aster 包索引  {} 共 {} 个",
-                if cat == "installed" { "已装" } else { cat_label(cat) },
-                n
-            );
-            let mut k = 0usize;
-            while k < n {
-                let p = &PKGS[idx[k]];
-                let m = unsafe { if PKG_ON[idx[k]] { "*" } else { " " } };
-                if k + 1 < n {
-                    let q = &PKGS[idx[k + 1]];
-                    let m2 = unsafe { if PKG_ON[idx[k + 1]] { "*" } else { " " } };
-                    println!("  {}{:<11}{:<8}{}{:<11}{:<8}", m, p.name, p.ver, m2, q.name, q.ver);
-                } else {
-                    println!("  {}{:<11}{:<8}", m, p.name, p.ver);
-                }
-                k += 2;
-            }
-            println!("  * = 已装    pkg info <名> 看详情 · pkg install <名> 装");
+            let (cat, only_on, page) = if arg.is_empty() {
+                ("", false, 0usize)
+            } else if arg == "installed" {
+                ("", true, 0usize)
+            } else if let Ok(n) = arg.parse::<usize>() {
+                ("", false, n)
+            } else {
+                (arg, false, 0usize)
+            };
+            pkg_page(cat, only_on, page);
+            println!("  用法: pkg list <页码> · pkg list <分类> · pkg list installed · pkg info <名> · pkg install <名>");
         }
         "search" => {
             let kw = it.next().unwrap_or("");

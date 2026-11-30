@@ -27,12 +27,17 @@ SECTIONS
         __payload_end = .;
     }
 
-    . = ALIGN(16);
+    /* 段间 4 KiB 对齐：为 MMU 按页给权限（只读/可写分离）铺路 */
+    . = ALIGN(4096);
     .data : {
         *(.data .data.*)
+        /* C 代码里的 GOT/PLT 引用兜底：位置相关的 .got 也要落进这里 */
+        *(.got .got.plt)
+        *(.igot .igot.plt)
+        *(.data.rel.ro .data.rel.ro.*)
     }
 
-    . = ALIGN(16);
+    . = ALIGN(4096);
     __bss_start = .;
     .bss : {
         *(.bss .bss.*)
@@ -42,6 +47,7 @@ SECTIONS
     __bss_end = .;
 
     . = ALIGN(4096);
+    __stack_bottom = .;
     . = . + 0x10000;          /* 64 KiB 引导栈 */
     __stack_top = .;
 

@@ -190,30 +190,45 @@ fn sim_from_tty() -> Option<(i32, i32)> {
     if crate::tty::fg() == 0 {
         return None;
     }
+    // 前缀 "sim click " 走注入；其余字符当键盘输入直接给 app，
+    // 这样串口也能"打字"进应用窗（编辑器/终端测试都靠它）。
+    const PFX: &[u8] = b"sim click ";
     let mut buf = [0u8; 16];
     let n = crate::tty::read(&mut buf);
     let mut res = None;
-    for i in 0..n {
-        let c = buf[i];
-        if c == b'\n' || c == b'\r' {
-            unsafe {
-                let line = &SIMB[..SIMN];
-                if line.starts_with(b"sim click ") {
-                    let mut it = line[10..].split(|b| *b == b' ');
-                    let x = it.next().and_then(parse_num);
-                    let y = it.next().and_then(parse_num);
-                    if let (Some(x), Some(y)) = (x, y) {
-                        res = Some((x, y));
-                    }
-                }
-                SIMN = 0;
-            }
-        } else {
-            unsafe {
-                if SIMN < SIMB.len() {
+    unsafe {
+        for i in 0..n {
+            let c = buf[i];
+            if SIMN < PFX.len() {
+                if c == PFX[SIMN] {
                     SIMB[SIMN] = c;
                     SIMN += 1;
+                    continue;
                 }
+                // 前缀失配：把攒下的字母原样吐给 app，再送当前字符
+                let k = SIMN;
+                SIMN = 0;
+                for j in 0..k {
+                    let _ = key(SIMB[j]);
+                }
+                if c != 0 {
+                    let _ = key(c);
+                }
+                continue;
+            }
+            // 前缀已完整：攒坐标，等换行解析
+            if c == b'\n' || c == b'\r' {
+                let line = &SIMB[..SIMN];
+                let mut it = line[PFX.len()..].split(|b| *b == b' ');
+                let x = it.next().and_then(parse_num);
+                let y = it.next().and_then(parse_num);
+                if let (Some(x), Some(y)) = (x, y) {
+                    res = Some((x, y));
+                }
+                SIMN = 0;
+            } else if SIMN < SIMB.len() {
+                SIMB[SIMN] = c;
+                SIMN += 1;
             }
         }
     }

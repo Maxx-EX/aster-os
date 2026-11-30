@@ -318,6 +318,8 @@ fn embed_lookup(name: &str) -> Option<&'static [u8]> {
         "ash" => (USER_ASH, USER_ASH_SIZE),
         "appdemo" => (USER_APPDEMO, USER_APPDEMO_SIZE),
         "helloapp" => (USER_HELLOAPP, USER_HELLOAPP_SIZE),
+        "aterm" => (USER_ATERM, USER_ATERM_SIZE),
+        "aedit" => (USER_AEDIT, USER_AEDIT_SIZE),
         "afiles" => (USER_AFILES, USER_AFILES_SIZE),
         _ => return None,
     };
