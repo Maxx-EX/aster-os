@@ -523,7 +523,13 @@ fn send_tcp(
 // 只做"发一个 GET、把响应整段收下来"这一件事：不做重传、不处理乱序
 // （QEMU slirp 是本地回环，丢包乱序基本不会出现；真跑公网要补）。
 
-pub const CLI_PORT: u16 = 49152;
+static mut CLI_PORT: u16 = 49152;
+
+/// 每次新连接换一个源端口：同一个 4 元组连两次，服务端的 TIME_WAIT
+/// 会把第二次 SYN 丢掉（表现为第一次成功、第二次 -3）
+pub fn local_port() -> u16 {
+    unsafe { CLI_PORT }
+}
 
 struct Cli {
     on: bool,
@@ -649,6 +655,10 @@ pub fn http_get(ip: [u8; 4], port: u16, path: &str, timeout_ms: u64) -> i32 {
     if !available() {
         return -1;
     }
+    unsafe {
+        CLI_PORT = 49152 + ((CLI_PORT - 49152 + 2) % 1200);
+    }
+    let lp = local_port();
     let mac = match route_mac(ip, 400) {
         Some(m) => m,
         None => return -2,
@@ -667,7 +677,7 @@ pub fn http_get(ip: [u8; 4], port: u16, path: &str, timeout_ms: u64) -> i32 {
         CLI_LEN = 0;
         let isn = CLI.seq;
         let dst_port = CLI.dst_port;
-        send_tcp(mac, ip, CLI_PORT, dst_port, isn, 0, TCP_SYN, &[]);
+        send_tcp(mac, ip, lp, dst_port, isn, 0, TCP_SYN, &[]);
         CLI.seq = isn.wrapping_add(1);
     }
 
@@ -701,7 +711,7 @@ pub fn http_get(ip: [u8; 4], port: u16, path: &str, timeout_ms: u64) -> i32 {
                 }
                 let s = CLI.seq;
                 let a = CLI.ack;
-                send_tcp(CLI.dst_mac, CLI.dst_ip, CLI_PORT, CLI.dst_port, s, a, TCP_ACK, &req[..n]);
+                send_tcp(CLI.dst_mac, CLI.dst_ip, lp, CLI.dst_port, s, a, TCP_ACK, &req[..n]);
                 CLI.seq = s.wrapping_add(n as u32);
                 sent_req = true;
             }
@@ -750,7 +760,7 @@ fn handle_tcp_client(src_mac: [u8; 6], src_ip: [u8; 4], src_port: u16, seq: u32,
             CLI.phase = 2;
             let s = CLI.seq;
             let a = CLI.ack;
-            send_tcp(src_mac, src_ip, CLI_PORT, CLI.dst_port, s, a, TCP_ACK, &[]);
+            send_tcp(src_mac, src_ip, local_port(), CLI.dst_port, s, a, TCP_ACK, &[]);
             return;
         }
         if CLI.phase < 2 {
@@ -770,13 +780,13 @@ fn handle_tcp_client(src_mac: [u8; 6], src_ip: [u8; 4], src_port: u16, seq: u32,
             }
             let s = CLI.seq;
             let a = CLI.ack;
-            send_tcp(src_mac, src_ip, CLI_PORT, CLI.dst_port, s, a, TCP_ACK, &[]);
+            send_tcp(src_mac, src_ip, local_port(), CLI.dst_port, s, a, TCP_ACK, &[]);
         }
         if flags & TCP_FIN != 0 {
             let a = CLI.ack.wrapping_add(1);
             CLI.ack = a;
             let s = CLI.seq;
-            send_tcp(src_mac, src_ip, CLI_PORT, CLI.dst_port, s, a, TCP_ACK | TCP_FIN, &[]);
+            send_tcp(src_mac, src_ip, local_port(), CLI.dst_port, s, a, TCP_ACK | TCP_FIN, &[]);
             CLI.seq = s.wrapping_add(1);
             CLI.phase = 3;
         }
@@ -799,7 +809,7 @@ fn handle_tcp(src_mac: [u8; 6], src_ip: [u8; 4], b: &[u8]) {
     let payload = &b[doff..];
 
     // 客户端方向的段先交给 CLI（dst_port 是本方临时端口）
-    if dst_port == CLI_PORT && unsafe { CLI.on } {
+    if dst_port == local_port() && unsafe { CLI.on } {
         handle_tcp_client(src_mac, src_ip, src_port, seq, flags, payload);
         return;
     }

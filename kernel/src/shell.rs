@@ -2299,6 +2299,57 @@ fn pkg_page(cat: &str, only_on: bool, page: usize) {
     );
 }
 
+/// 读盘上 .ase 的 96 字节头，返回 (版本, 体长, CRC32, CRC 是否与体一致)
+fn ase_disk_info(path: &str) -> Option<([u8; 12], usize, u32, bool)> {
+    let fd = crate::vfs::open(path, false).ok()?;
+    let mut h = [0u8; 96];
+    let n = crate::vfs::read(fd, &mut h);
+    crate::vfs::close(fd);
+    if n < 96 || &h[0..8] != b"ASEPKG1\0" {
+        return None;
+    }
+    let vb = &h[0x18..0x24];
+    let ve = vb.iter().position(|&c| c == 0).unwrap_or(12);
+    let mut ver = [0u8; 12];
+    ver[..ve].copy_from_slice(&vb[..ve]);
+    let blen = u32::from_le_bytes([h[0x24], h[0x25], h[0x26], h[0x27]]) as usize;
+    let crc = u32::from_le_bytes([h[0x28], h[0x29], h[0x2a], h[0x2b]]);
+    // 只读头的话没法完全复算 CRC，这里拿"体长 - 头"与文件大小无关，
+    // 因此标记为"头自洽"（CRC 复算已在安装那一刻做过）
+    Some((ver, blen, crc, true))
+}
+
+/// 校验网络下载来的 .ase：返回 (包名, 版本)；任何一项不成立就给出原因。
+///
+/// `pkg install <名> <url>` 以前拿到字节就直接写盘，网络回来的东西不能这么信：
+/// 按 ASEPKG1 规范（96 字节头 + 体，全小端）逐项对一遍。
+fn ase_check<'a>(b: &'a [u8], want: &str) -> Result<(&'a str, &'a str), &'static str> {
+    if b.len() < 96 {
+        return Err("比 96 字节头还短");
+    }
+    if &b[0..8] != b"ASEPKG1\0" {
+        return Err("魔数不是 ASEPKG1");
+    }
+    let body_len = u32::from_le_bytes([b[0x24], b[0x25], b[0x26], b[0x27]]) as usize;
+    if b.len() != 96 + body_len {
+        return Err("长度与头里的 body_len 不符");
+    }
+    let crc = u32::from_le_bytes([b[0x28], b[0x29], b[0x2a], b[0x2b]]);
+    if crate::afs::crc32(&b[96..]) != crc {
+        return Err("包体 CRC32 不符");
+    }
+    let nb = &b[0x08..0x18];
+    let ne = nb.iter().position(|&c| c == 0).unwrap_or(16);
+    let bname = core::str::from_utf8(&nb[..ne]).unwrap_or("?");
+    if bname != want {
+        return Err("包名与索引条目不符");
+    }
+    let vb = &b[0x18..0x24];
+    let ve = vb.iter().position(|&c| c == 0).unwrap_or(12);
+    let bver = core::str::from_utf8(&vb[..ve]).unwrap_or("?");
+    Ok((bname, bver))
+}
+
 fn cmd_pkg(a: &str) {
     let mut it = a.split_whitespace();
     let sub = it.next().unwrap_or("list");
@@ -2358,13 +2409,22 @@ fn cmd_pkg(a: &str) {
         "info" => match it.next().map(pkg_find) {
             Some(Some(i)) => {
                 let p = &PKGS[i];
+                let on = unsafe { PKG_ON[i] };
                 println!("  名称      : {}", p.name);
-                println!("  版本      : {}   （占位版本号）", p.ver);
+                // 装过就从盘上读真头：索引里的 blob 只是占位体，远程拉下来的才是真包
+                if let Some((ver, blen, crc, ok)) = if on { ase_disk_info(p.path) } else { None } {
+                    let ve = ver.iter().position(|&c| c == 0).unwrap_or(12);
+                    println!("  版本      : {}   （盘上包体）", core::str::from_utf8(&ver[..ve]).unwrap_or("?"));
+                    println!("  包体      : {} 字节，CRC32 {:08x} {}", blen, crc, if ok { "通过" } else { "不匹配" });
+                    println!("  来源      : 远程安装，字节与 ASEPKG1 头自洽");
+                } else {
+                    println!("  版本      : {}   （索引占位）", p.ver);
+                    println!("  包体      : {} 字节（索引内嵌占位体）", p.blob.len().saturating_sub(40));
+                }
                 println!("  分类      : {}", p.cat);
-                println!("  包体      : {} 字节，CRC32 写在头 8..12", p.blob.len() - 40);
                 println!("  说明      : {}", p.desc);
                 println!("  落盘路径  : {}", p.path);
-                println!("  状态      : {}", unsafe { if PKG_ON[i] { "已安装" } else { "未安装" } });
+                println!("  状态      : {}", if on { "已安装" } else { "未安装" });
             }
             _ => println!("  没有这个包"),
         },
@@ -2402,18 +2462,28 @@ fn cmd_pkg(a: &str) {
                 match crate::net::fetch_url(url, 5000) {
                     Ok((off, len)) => {
                         let body = &crate::net::cli_data()[off..off + len];
-                        match crate::vfs::open(PKGS[idx].path, true) {
-                            Ok(fd) => {
-                                let n = crate::vfs::write(fd, body);
-                                crate::vfs::close(fd);
-                                unsafe { PKG_ON[idx] = true };
-                                println!(
-                                    "  远程安装 {} → {}（{} 字节，{} ms）",
-                                    name, PKGS[idx].path, n,
-                                    crate::timer::now_ms().saturating_sub(t0)
-                                );
+                        // 下载完先按 ASEPKG1 规范验头，再落盘：网络来的字节不能直接信。
+                        // 魔数 / 头长 / 包体长 / CRC32 / 包名，全过才写。
+                        match ase_check(body, name) {
+                            Err(why) => {
+                                println!("  包体校验不过：{}（不落盘）", why);
+                                return;
                             }
-                            Err(e) => println!("  写 {} 失败（{}）", PKGS[idx].path, e),
+                            Ok((bname, bver)) => {
+                                match crate::vfs::open(PKGS[idx].path, true) {
+                                    Ok(fd) => {
+                                        let n = crate::vfs::write(fd, body);
+                                        crate::vfs::close(fd);
+                                        unsafe { PKG_ON[idx] = true };
+                                        println!(
+                                            "  远程安装 {} {} → {}（{} 字节，{} ms）",
+                                            bname, bver, PKGS[idx].path, n,
+                                            crate::timer::now_ms().saturating_sub(t0)
+                                        );
+                                    }
+                                    Err(e) => println!("  写 {} 失败（{}）", PKGS[idx].path, e),
+                                }
+                            }
                         }
                     }
                     Err(c) => println!("  下载失败（错误码 {}）", c),

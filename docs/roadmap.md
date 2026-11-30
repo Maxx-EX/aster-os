@@ -235,6 +235,8 @@ A 只碰内核，出错最多是"读不出来"，回退一行代码就能恢复�
 | PERF-4 | ✅ 窗口离屏合成 | 每窗一块离屏层，按 z 序 blit 合成；三窗口 18–20 ms → **2 ms**，单窗 1 ms |
 | PERF-5 | ✅ 只贴脏矩形 | `REPAINT` 并集 + 裁剪贴回；静止帧 **0 ms**（零拷贝），打字帧 0 ms（只贴两行）；拖动补旧矩形 |
 | PKG-2b | ✅ 包生态 80 个 | 10 类（lang/build/vcs/net/edit/sys/db/media/sec/android）；`pkg list <类>`、`pkg search`、`pkg list installed`；索引表由脚本生成 |
+| PKG-1c ✅ | 网络拉包 + 包体校验 | `pkg install <名> <url>` 现在是完整闭环：`fetch_url` 取字节 → 按 ASEPKG1 逐项验（魔数 / 头长 / `body_len` / 包体 CRC32 / 包名与索引一致）→ 全过才写盘，任一不过只打印原因、不落盘（实测把包体改一个字节：`包体校验不过：包体 CRC32 不符（不落盘）`）；`pkg info` 装过之后读盘上真头，显示真实版本与体长，不再报索引占位值；顺手修了连续两次下载必失败的老问题——客户端源端口原来写死 49152，服务端 TIME_WAIT 把第二个 SYN 丢掉，现在每次连接轮换源端口 |
+| NET-5 ✅ | 端到端取包 | QEMU `-device virtio-net-device` + hostfwd 双通：宿主 `curl :18088` 拿 guest 内置页 200；guest `pkg install git 10.0.2.2:9999/git.ase` 从宿主 HTTP 拉 647 字节包、647 B/36 ms 落盘。截图 `docs/qemu-net.png` |
 | NET-4 | ✅ DHCP + DNS | 手写 BOOTP/UDP：DISCOVER→OFFER→REQUEST→ACK 拿 10.0.2.15（1–2 ms）；DNS 查 A 记录（example.com 4 ms）；`web neverssl.com` 拉公网页面；跨网段按网关 MAC 转发 |
 
 **验收**：DNS 解析正确；`https://` 页面能拉下来；TLS 拒绝过期证书。

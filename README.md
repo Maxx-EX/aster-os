@@ -233,6 +233,17 @@ make shot        # 掉一张 PNG 到 build/screen.png
 
 协议栈是自研的：ARP（开机先喊三声让 slirp 记住我们的 MAC，否则它没有目的地址可填）、ICMP echo、TCP 三次握手/序号/ACK/关闭、HTTP/1.1 响应，页面是编译进镜像的中文 HTML。
 
+`pkg install <名> <url>` 走的就是这条栈：先按 ASEPKG1 规范验包体再落盘。
+
+```bash
+net                                        # 设备/MAC/IP/DNS/收发帧/连接数/网关 MAC
+dhcp                                       # DISCOVER → OFFER → REQUEST → ACK
+pkg install git 10.0.2.2:9999/git.ase      # 网络拉包：验魔数/头长/body_len/CRC32/包名
+pkg info git                               # 已装时读盘上真头，报真实版本与体长
+```
+
+坏包只报原因不落盘：`包体校验不过：包体 CRC32 不符（不落盘）`。连续拉两次也没问题——源端口每次换一个，不会被服务端 TIME_WAIT 的旧四元组挡住。
+
 ---
 
 ## 图形与远程
