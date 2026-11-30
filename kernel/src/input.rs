@@ -22,6 +22,18 @@ const KEY_LSHIFT: u16 = 42;
 const KEY_RSHIFT: u16 = 54;
 const KEY_SPACE: u16 = 57;
 const KEY_CAPS: u16 = 58;
+const KEY_RCTRL: u16 = 97;
+const KEY_HOME: u16 = 102;
+const KEY_UP: u16 = 103;
+const KEY_PGUP: u16 = 104;
+const KEY_LEFT: u16 = 105;
+const KEY_RIGHT: u16 = 106;
+const KEY_END: u16 = 107;
+const KEY_DOWN: u16 = 108;
+const KEY_PGDN: u16 = 109;
+const KEY_DEL: u16 = 111;
+const REL_WHEEL: u16 = 8;
+const REL_HWHEEL: u16 = 6;
 
 #[repr(C, align(4096))]
 struct QMem {
@@ -43,6 +55,9 @@ static mut RING_TAIL: usize = 0;
 
 static mut SHIFT: bool = false;
 static mut CAPS: bool = false;
+static mut CTRL: bool = false;
+static mut MS_EVENTS: u32 = 0;
+static mut WHEEL: i32 = 0;
 static mut EVENTS: u32 = 0; // 累计收到的事件数，便于诊断
 
 static mut MSMEM: QMem = QMem { raw: [0; 8192] };
@@ -83,7 +98,8 @@ fn device_name(dev: &Device) -> [u8; 16] {
 /// 读 virtio-input 的能力位图（VIRTIO_INPUT_CFG_EV_BITS）
 /// select=1(EV_BITS)、subsel=事件类型，返回该类型支持的事件码位图。
 fn ev_bits(dev: &Device, ev: u8) -> u32 {
-    dev.write_config_u8(0, 1);
+    const CFG_EV_BITS: u8 = 5; // VIRTIO_INPUT_CFG_EV_BITS（1 是 ID_NAME，以前写错读到 0）
+    dev.write_config_u8(0, CFG_EV_BITS);
     dev.write_config_u8(1, ev);
     let size = dev.read_config_u8(2) as usize;
     let mut m = 0u32;
@@ -114,7 +130,8 @@ fn bring_up(dev: &Device) -> bool {
     dev.set_status(st);
     st |= virtio::STATUS_DRIVER;
     dev.set_status(st);
-    dev.set_features(0);
+    // 现代 MMIO 设备必须收下 VIRTIO_F_VERSION_1（bit 32），否则队列不会被设备当真
+    dev.set_features(1u64 << 32);
     if dev.version == 2 {
         st |= virtio::STATUS_FEATURES_OK;
         dev.set_status(st);
@@ -253,6 +270,24 @@ pub fn available() -> bool {
     unsafe { KB_OK }
 }
 
+/// 诊断口径：(键盘事件数, 鼠标事件数, 键盘可用, 鼠标可用, 待取滚轮)
+pub fn stats() -> (u32, u32, bool, bool, i32) {
+    unsafe { (EVENTS, MS_EVENTS, KB_OK, MS_OK, WHEEL) }
+}
+
+pub fn shift_on() -> bool { unsafe { SHIFT } }
+pub fn caps_on() -> bool { unsafe { CAPS } }
+pub fn ctrl_on() -> bool { unsafe { CTRL } }
+
+/// 取走累计滚轮（正 = 向上滚）
+pub fn take_wheel() -> i32 {
+    unsafe {
+        let w = WHEEL;
+        WHEEL = 0;
+        w
+    }
+}
+
 /// 收事件（非阻塞）。shell 的空闲循环、桌面刷新循环都会调它。
 pub fn poll() {
     poll_kb();
@@ -274,7 +309,12 @@ fn poll_kb() {
         let typ = unsafe { u16::from_le_bytes([*buf, *buf.add(1)]) };
         let code = unsafe { u16::from_le_bytes([*buf.add(2), *buf.add(3)]) };
         let val = unsafe { u32::from_le_bytes([*buf.add(4), *buf.add(5), *buf.add(6), *buf.add(7)]) };
-        unsafe { EVENTS = EVENTS.wrapping_add(1) };
+        unsafe {
+            EVENTS = EVENTS.wrapping_add(1);
+            if EVENTS == 1 {
+                crate::println!("[IN] 键盘首个事件：typ={} code={} val={}（通路已打通）", typ, code, val);
+            }
+        }
 
         if typ == EV_KEY {
             key_event(code, val);
@@ -307,6 +347,7 @@ fn poll_ms() {
         let code = unsafe { u16::from_le_bytes([*buf.add(2), *buf.add(3)]) };
         let val = unsafe { u32::from_le_bytes([*buf.add(4), *buf.add(5), *buf.add(6), *buf.add(7)]) };
 
+        unsafe { MS_EVENTS = MS_EVENTS.wrapping_add(1) };
         mouse_event(typ, code, val);
 
         unsafe {
@@ -328,6 +369,8 @@ fn mouse_event(typ: u16, code: u16, val: u32) {
             match code {
                 0 => unsafe { MX = (MX + d).clamp(0, 1023) },
                 1 => unsafe { MY = (MY + d).clamp(0, 767) },
+                REL_WHEEL => unsafe { WHEEL = (WHEEL - d).clamp(-50, 50) },
+                REL_HWHEEL => {}
                 _ => {}
             }
         }
@@ -363,6 +406,10 @@ fn key_event(code: u16, val: u32) {
         unsafe { SHIFT = val != 0 };
         return;
     }
+    if code == KEY_LCTRL || code == KEY_RCTRL {
+        unsafe { CTRL = val != 0 };
+        return;
+    }
     if code == KEY_CAPS {
         if val == 1 {
             unsafe { CAPS = !CAPS };
@@ -378,9 +425,27 @@ fn key_event(code: u16, val: u32) {
         KEY_BKSP => return push(0x08),
         KEY_TAB => return push(b'\t'),
         KEY_ESC => return push(0x1B),
-        KEY_LCTRL => return,
         KEY_SPACE => return push(b' '),
+        KEY_DEL => return push(0x7F),
+        // 方向键复用 shell 的历史伪键（0x90 上一条 / 0x91 下一条）
+        KEY_UP => return push(0x90),
+        KEY_DOWN => return push(0x91),
+        KEY_LEFT => return push(0x92),
+        KEY_RIGHT => return push(0x93),
+        KEY_HOME => return push(0x94),
+        KEY_END => return push(0x95),
+        KEY_PGUP => return push(0x96),
+        KEY_PGDN => return push(0x97),
         _ => {}
+    }
+    // Ctrl+字母 → 控制字节（Ctrl+A=0x01 … Ctrl+Z=0x1A），编辑器/终端都认
+    if unsafe { CTRL } {
+        if let Some((c, _)) = key_to_char(code) {
+            let lc = c.to_ascii_lowercase();
+            if lc.is_ascii_alphabetic() {
+                return push(lc - b'a' + 1);
+            }
+        }
     }
     if let Some((plain, shifted)) = key_to_char(code) {
         let upper = unsafe { SHIFT ^ CAPS };

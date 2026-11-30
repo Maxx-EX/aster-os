@@ -570,7 +570,8 @@ img: sign $(LIBCDEMO_ELF) $(LIBDEMO_SO) $(SOTEST_ELF) $(LDASTER_SO) $(LDSO_ELF) 
 	    libdemo.so=$(LIBDEMO_SO) sotest=$(SOTEST_ELF) \
 	    ld-aster.so=$(LDASTER_SO) ldso=$(LDSO_ELF) libm.so=$(LIBM_SO) sotest2=$(SOTEST2_ELF) sotest3=$(SOTEST3_ELF) sotest4=$(SOTEST4_ELF) lt=$(LT_ELF) klt=$(KLT_ELF) ash=$(ASH_ELF) appdemo=$(APPDEMO_ELF) afiles=$(AFILES_ELF) aedit=$(AEDIT_ELF) helloapp=$(HELLOAPP_ELF) aterm=$(ATERM_ELF) \
 	    appdemo.asp=$(APPDEMO_ASP) afiles.asp=$(AFILES_ASP) aedit.asp=$(AEDIT_ASP) helloapp.asp=$(HELLOAPP_ASP) aterm.asp=$(ATERM_ASP) \
-	    libast.so=$(B)/tools/libast.so dlmain=$(B)/tools/dlmain.elf
+	    libast.so=$(B)/tools/libast.so dlmain=$(B)/tools/dlmain.elf \
+	    p1.aup=assets/patch/p1.aup
 
 # 引导器不再内嵌内核：自己由 QEMU 的 loader 装到 0x40180000（让开 0x40000000
 # 起 1 MiB 的 DTB），内核则从盘上 kernel.0..n 读进 0x40200000。 

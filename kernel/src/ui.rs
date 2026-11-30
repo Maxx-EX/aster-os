@@ -47,6 +47,18 @@ pub fn tick() {
 
     let mut want = handle_mouse();
 
+    // 滚轮：指针落在设置窗里才滚设置页（包页 3 行、格式页翻页）
+    let wheel = input::take_wheel();
+    if wheel != 0 && fb::win_state(1) == 1 {
+        let w = fb::win(1);
+        let (mx, my) = input::mouse_pos();
+        let inside = mx >= w.x && mx < w.x + w.w as i32
+            && my >= w.y && my < w.y + w.h as i32;
+        if inside && crate::settings::wheel(wheel) {
+            want = true;
+        }
+    }
+
     // 控件页的悬停高亮 + 键盘输入（输入框聚焦时字符先被它吃掉，不进终端）
     if crate::settings::page() == 7 && fb::win_state(1) == 1 {
         let w = fb::win(1);

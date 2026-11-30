@@ -91,6 +91,17 @@ fn read_line(buf: &mut [u8]) -> usize {
                     }
                 }
             }
+            0x03 => {
+                // Ctrl+C：丢掉当前行，回新提示符（不影响已提交的命令）
+                for _ in 0..n {
+                    crate::print!("\u{8} \u{8}");
+                }
+                n = 0;
+                crate::print!("^C\n");
+            }
+            0x92..=0x97 => {
+                // 左右/Home/End/PgUp/PgDn 已从 virtio 键盘翻译进来，行编辑暂不接管
+            }
             b'\r' | b'\n' => {
                 crate::print!("\n");
                 return n;
@@ -798,7 +809,9 @@ fn cmd_help() {
     println!("  bootframe <ms>  把动画某一时刻静态画出来（取证用）");
     println!("  ex        Extreme 权限（等同安卓 root，提示符变 #）");
     println!("  ex off    关闭 Extreme 权限");
-    println!("  sim       sim move x y | sim click x y | sim drag x1 y1 x2 y2（无头交互）");
+    println!("  sim       sim move x y | sim click x y | sim drag x1 y1 x2 y2（无头交互）
+  in        输入设备诊断（键盘/鼠标事件数、修饰键、滚轮）
+  aup <f>   校验 AUP1 更新包：长度 / CRC32 / EX3 指纹");
     println!("  wins      多窗口状态（位置/层序/焦点）");
     println!("  win on|off <n>  打开/关闭第 n 个窗口（0 终端 1 系统 2 网络）");
     println!("  fbinfo    framebuffer 基址/尺寸/stride");
@@ -844,6 +857,53 @@ fn cmd_info() {
         core::str::from_utf8_unchecked(core::slice::from_raw_parts(p, 9))
     });
     println!("  计时器     : {} Hz", freq());
+}
+
+/// AUP1 更新包校验（只读）：魔数 / 版本 / 长度 / CRC32 / EX3 绑定
+fn cmd_aup(a: &str) {
+    let path = a.trim();
+    if path.is_empty() {
+        println!("  用法: aup <文件.aup>  校验更新包：魔数 / 长度 / CRC32 / EX3 指纹");
+        return;
+    }
+    let mut head = [0u8; 28];
+    match crate::afs::read_file(path, &mut head) {
+        Ok(n) if n >= 28 => {}
+        Ok(_) => {
+            println!("  {} 太短，不是 AUP1 包", path);
+            return;
+        }
+        Err(e) => {
+            println!("  读不到 {}：{}", path, e);
+            return;
+        }
+    }
+    if &head[0..4] != b"AUP1" {
+        println!("  {} 魔数不是 AUP1（是 {:#x?}）", path, &head[0..4]);
+        return;
+    }
+    let ver = u16::from_le_bytes([head[4], head[5]]);
+    let build = u16::from_le_bytes([head[6], head[7]]);
+    let size = u32::from_le_bytes([head[8], head[9], head[10], head[11]]) as usize;
+    let crc = u32::from_le_bytes([head[12], head[13], head[14], head[15]]);
+    println!("  包     AUP1  ver 0x{:04x}  build {}  体 {} 字节  CRC32 {:08x}", ver, build, size, crc);
+    let ex3_ok = head[16..28] == crate::ex3::EX3[0..12];
+    println!("  EX3    {}（包 {:02x?}）", if ex3_ok { "与本机一致，可安装" } else { "与本机不符，拒绝安装" }, &head[16..28]);
+    if size <= 512 * 1024 {
+        let mut body = [0u8; 512 * 1024];
+        match crate::afs::read_file(path, &mut body) {
+            Ok(n) => {
+                let b = &body[28..n.min(size + 28)];
+                let got = crate::xce::crc32(b);
+                println!("  CRC    {}（实算 {:08x}，{} 字节）",
+                    if got == crc { "通过" } else { "失败" }, got, b.len());
+            }
+            Err(e) => println!("  包体读取失败：{}", e),
+        }
+    } else {
+        println!("  包体超过 512 KiB，只验头（完整 CRC 走刷机工具）");
+    }
+    println!("  结论   {}", if ex3_ok { "这个包可以交给 update 安装" } else { "换一台机器生成的包" });
 }
 
 fn cmd_mem() {
@@ -945,6 +1005,14 @@ pub fn run() -> ! {
         if line == "ex off" || line == "rex" {
             unsafe { EXTREME = false };
             println!("[EX] Extreme 已关闭");
+            continue;
+        }
+        if let Some(a) = line.strip_prefix("aup ") {
+            cmd_aup(a);
+            continue;
+        }
+        if line == "aup" {
+            cmd_aup("");
             continue;
         }
         if let Some(a) = line.strip_prefix("peek ") {
@@ -1226,6 +1294,18 @@ pub fn run() -> ! {
                     crate::fb::win(0).w, crate::fb::win(0).h,
                     crate::fb::win(1).w, crate::fb::win(1).h,
                     crate::fb::win(2).w, crate::fb::win(2).h);
+            }
+            "aup" => cmd_aup(line.strip_prefix("aup").unwrap_or("")),
+            "in" => {
+                let (kev, mev, kb_ok, ms_ok, wheel) = crate::input::stats();
+                let (mx, my) = crate::input::mouse_pos();
+                println!("  键盘  {}（事件 {}）", if kb_ok { "已就绪" } else { "无设备" }, kev);
+                println!("  鼠标  {}（事件 {}，滚轮 {}）  光标 ({}, {})",
+                    if ms_ok { "已就绪" } else { "无设备" }, mev, wheel, mx, my);
+                println!("  修饰  Shift {}  Caps {}  Ctrl {}",
+                    if crate::input::shift_on() { "开" } else { "关" },
+                    if crate::input::caps_on() { "开" } else { "关" },
+                    if crate::input::ctrl_on() { "开" } else { "关" });
             }
             "wins" => {
                 for (n, x, y, w, h, o) in crate::fb::dump_wins() {

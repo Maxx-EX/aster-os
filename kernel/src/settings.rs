@@ -17,6 +17,59 @@ pub fn page() -> usize {
     unsafe { PAGE }
 }
 
+/// 滚轮：正 = 向上滚（v0.9.5 起接 virtio 鼠标 EV_REL REL_WHEEL）。
+/// 包页一次滚 3 行、格式页一次翻一页。返回是否真的动了（决定要不要重绘）。
+pub fn wheel(dy: i32) -> bool {
+    if dy == 0 {
+        return false;
+    }
+    let p = page();
+    unsafe {
+        match p {
+            9 => {
+                let step = 3usize;
+                let n = crate::shell::pkg_hits(PG_CAT, PG_TAB == 1);
+                let rows = PG_ROWS_PER;
+                let max_top = if n <= rows { 0 } else { n - 1 };
+                let cur = PG_TOP.min(max_top);
+                let next = if dy > 0 { cur.saturating_sub(step) } else { (cur + step).min(max_top) };
+                if next == cur {
+                    return false;
+                }
+                PG_TOP = next;
+                if PG_SEL >= n {
+                    PG_SEL = 0;
+                }
+            }
+            10 => {
+                // 只有"全部"两组视图才需要翻页；单组视图上下滚选中项
+                if FM_GRP == 99 {
+                    let want: usize = if dy > 0 { 0 } else { 1 };
+                    if want == FM_PAGE {
+                        return false;
+                    }
+                    FM_PAGE = want;
+                    FM_SEL = 0;
+                } else {
+                    let cnt = crate::formats::gcount(FM_GRP as u8) as usize;
+                    if cnt == 0 {
+                        return false;
+                    }
+                    let sel = FM_SEL.min(cnt - 1);
+                    let next = if dy > 0 { sel.saturating_sub(1) } else { (sel + 1).min(cnt - 1) };
+                    if next == sel {
+                        return false;
+                    }
+                    FM_SEL = next;
+                }
+            }
+            _ => return false,
+        }
+    }
+    crate::fb::layer_invalidate(1);
+    true
+}
+
 pub fn set_page(p: usize) {
     if p < PAGES {
         unsafe { PAGE = p }
@@ -554,6 +607,7 @@ static mut PG_CAT: usize = 99; // 99 = 不限
 static mut PG_TOP: usize = 0;
 static mut PG_SEL: usize = 0;
 static mut PG_MSG: &'static str = "";
+static mut PG_ROWS_PER: usize = 10; // 与 draw_pkg 的 PG_ROWS 一致
 
 const PG_ROWS: usize = 10;
 const PG_ROWH: i32 = 27;

@@ -65,6 +65,30 @@ python3 tools/pkgtool.py asp build/myapp.elf build/myapp.asp --title "我的应�
 python3 tools/pkgtool.py inspect build/myapp.asp     # 校验偏移/长度并列出标题
 ```
 
+## 输入与补丁
+
+键盘走 virtio-input 真事件：方向键 / Delete / Home / End / PgUp / PgDn / 左右 Ctrl，
+Ctrl+字母翻成控制字节（Ctrl+C 清当前行、Ctrl+L 等交给对应程序）。鼠标滚轮
+（`EV_REL REL_WHEEL`）接进 UI：指针在设置窗里向上滚就往前翻、向下滚往后翻。
+
+```
+$ in
+  键盘  已就绪（事件 0）
+  鼠标  已就绪（事件 0，滚轮 0）  光标 (760, 600)
+  修饰  Shift 关  Caps 关  Ctrl 关
+```
+
+打补丁用 `.aup`（绑本机 EX3），打完先校验再交给 `update`：
+
+```
+$ aup p1.aup
+  包     AUP1  ver 0x0101  build 8  体 16352 字节  CRC32 a5453616
+  EX3    与本机一致，可安装
+  CRC    通过（实算 a5453616，16352 字节）
+```
+
+流程见 `docs/PATCH.md`。
+
 ## 包管理器体检
 
 `pkg check` 一次给出三项结论：互斥组冲突、依赖缺口、版本格式异常。安装时
