@@ -236,6 +236,7 @@ A 只碰内核，出错最多是"读不出来"，回退一行代码就能恢复�
 | PERF-5 | ✅ 只贴脏矩形 | `REPAINT` 并集 + 裁剪贴回；静止帧 **0 ms**（零拷贝），打字帧 0 ms（只贴两行）；拖动补旧矩形 |
 | PKG-2b | ✅ 包生态 80 个 | 10 类（lang/build/vcs/net/edit/sys/db/media/sec/android）；`pkg list <类>`、`pkg search`、`pkg list installed`；索引表由脚本生成 |
 | PKG-1c ✅ | 网络拉包 + 包体校验 | `pkg install <名> <url>` 现在是完整闭环：`fetch_url` 取字节 → 按 ASEPKG1 逐项验（魔数 / 头长 / `body_len` / 包体 CRC32 / 包名与索引一致）→ 全过才写盘，任一不过只打印原因、不落盘（实测把包体改一个字节：`包体校验不过：包体 CRC32 不符（不落盘）`）；`pkg info` 装过之后读盘上真头，显示真实版本与体长，不再报索引占位值；顺手修了连续两次下载必失败的老问题——客户端源端口原来写死 49152，服务端 TIME_WAIT 把第二个 SYN 丢掉，现在每次连接轮换源端口 |
+| AF-14 ✅ | 块层超时复位 | 慢机器（TCG / 云主机高负载）上 `virtio-blk` 请求按 5M 次自旋判超时，一次误判后旧描述符链还留在环里，used/avail 序号错位，之后每个请求都超时——表现是串口无限刷 `[BLK] 请求超时 lba=0`。现在超时改按真时间（1200 ms）判，超时立刻 `arm()` 整体复位设备（reset → ACK → DRIVER → FEATURES → 队列 → DRIVER_OK），失败才停用块层；日志前 3 次、之后每 64 次才打一行 |
 | NET-5 ✅ | 端到端取包 | QEMU `-device virtio-net-device` + hostfwd 双通：宿主 `curl :18088` 拿 guest 内置页 200；guest `pkg install git 10.0.2.2:9999/git.ase` 从宿主 HTTP 拉 647 字节包、647 B/36 ms 落盘。截图 `docs/qemu-net.png` |
 | NET-4 | ✅ DHCP + DNS | 手写 BOOTP/UDP：DISCOVER→OFFER→REQUEST→ACK 拿 10.0.2.15（1–2 ms）；DNS 查 A 记录（example.com 4 ms）；`web neverssl.com` 拉公网页面；跨网段按网关 MAC 转发 |
 

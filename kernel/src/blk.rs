@@ -31,13 +31,19 @@ static mut Q: Queue = Queue::empty();
 static mut HAVE: bool = false;
 static mut SECTORS: u64 = 0;
 static mut REQS: u32 = 0;
+static mut FAILS: u32 = 0;
 
 pub fn init() -> bool {
     let dev = match virtio::find(virtio::DEV_BLOCK, 0) {
         Some(d) => d,
         None => return false,
     };
+    arm(dev)
+}
 
+/// 把设备推到"能收请求"的状态（reset → ACK → DRIVER → FEATURES → 队列 → DRIVER_OK）。
+/// init 和超时复位共用这一条路径，避免两套时序走偏。
+fn arm(dev: virtio::Device) -> bool {
     dev.reset();
     let mut st = virtio::STATUS_ACK;
     dev.set_status(st);
@@ -80,6 +86,7 @@ pub fn init() -> bool {
     unsafe {
         DEV = Some(dev);
         HAVE = true;
+        FAILS = 0;
     }
     true
 }
@@ -119,20 +126,46 @@ unsafe fn request(write: bool, lba: u64) -> bool {
     Q.submit(0);
     dev.notify(0);
 
-    let mut spins = 0u32;
+    // 超时按"真时间"算，不按自旋次数：慢机器（TCG / 云环境高负载）上
+    // 5M 次 spin 可能根本不够一次 DMA 往返，旧计数法会误判并把队列彻底卡死。
+    let t0 = crate::timer::now_ms();
+    let mut timed_out = false;
     loop {
         if Q.pop_used().is_some() {
             break;
         }
-        spins += 1;
-        if spins > 5_000_000 {
-            crate::println!("[BLK] 请求超时 lba={}", lba);
-            return false;
+        if crate::timer::now_ms().saturating_sub(t0) > 1200 {
+            timed_out = true;
+            break;
         }
         core::hint::spin_loop();
     }
+    if timed_out {
+        FAILS += 1;
+        // 只在前几次和每 64 次打一行，别把串口刷满
+        if FAILS <= 3 || FAILS % 64 == 0 {
+            crate::println!("[BLK] 请求超时 lba={}（连续 {} 次，复位设备）", lba, FAILS);
+        }
+        // 超时后旧的描述符链可能还会回来，必须把设备整体复位，
+        // 否则 used ring 与 avail idx 对不上，之后每个请求都超时。
+        if !recover() {
+            unsafe { HAVE = false };
+            crate::println!("[BLK] 复位失败，块层停用（文件系统转为只读内存态）");
+        }
+        return false;
+    }
     REQS += 1;
+    unsafe { FAILS = 0 };
     STATUS == 0
+}
+
+/// 超时复位：拿现有设备句柄重走 arm，不重新 probe
+fn recover() -> bool {
+    let dev = match unsafe { DEV } {
+        Some(d) => d,
+        None => return false,
+    };
+    arm(dev)
 }
 
 pub fn read(lba: u64, buf: &mut [u8]) -> bool {
