@@ -17,6 +17,13 @@ use crate::tls_chain;
 use crate::tls_vec;
 
 extern "C" {
+    fn aster_aes128_cbc_encrypt(
+        out: *mut u8,
+        input: *const u8,
+        len: usize,
+        key: *const u8,
+        iv: *const u8,
+    ) -> i32;
     fn aster_aes128_cbc_decrypt(
         out: *mut u8,
         input: *const u8,
@@ -77,6 +84,19 @@ pub fn rsa_verify(n_der: &[u8], sig_der: &[u8], hash: &[u8; 32]) -> bool {
         return false;
     }
     bigint::rsa_verify_sha256(&n, &sig, hash)
+}
+
+pub fn aes_cbc_encrypt(key: &[u8; 16], iv: &[u8; 16], buf: &mut [u8]) -> bool {
+    let n = unsafe {
+        aster_aes128_cbc_encrypt(
+            buf.as_mut_ptr(),
+            buf.as_ptr(),
+            buf.len(),
+            key.as_ptr(),
+            iv.as_ptr(),
+        )
+    };
+    n == 0
 }
 
 pub fn aes_cbc_decrypt(key: &[u8; 16], iv: &[u8; 16], buf: &mut [u8]) -> Option<usize> {

@@ -175,14 +175,50 @@ pub fn san_matches(c: &Cert<'_>, host: &str) -> bool {
         Some(t) => t,
         None => return false,
     };
+    let mut host_ip = [0u8; 4];
+    let has_ip = parse_dotted(host, &mut host_ip);
     let mut names = der::children(&san);
     while let Some(n) = names.next() {
         // GeneralName 的 dNSName 是 [2] IA5String，tag 0x82，body 即字符串
         if n.tag == 0x82 && n.body == host.as_bytes() {
             return true;
         }
+        // iPAddress 是 [7]，tag 0x87，body 就是 4 字节
+        if n.tag == 0x87 {
+            if has_ip && n.body == host_ip {
+                return true;
+            }
+        }
     }
     false
+}
+
+/// 点分十进制 → 4 字节，给 IP SAN 比对用
+fn parse_dotted(h: &str, out: &mut [u8; 4]) -> bool {
+    let b = h.as_bytes();
+    let mut parts = [0u8; 4];
+    let mut n = 0usize;
+    let mut v = 0u32;
+    let mut digits = 0u32;
+    for &c in b {
+        if c == b'.' {
+            if digits == 0 || n >= 3 { return false; }
+            parts[n] = v as u8;
+            n += 1;
+            v = 0;
+            digits = 0;
+        } else if c.is_ascii_digit() {
+            v = v * 10 + (c - b'0') as u32;
+            digits += 1;
+            if v > 255 { return false; }
+        } else {
+            return false;
+        }
+    }
+    if digits == 0 || n != 3 { return false; }
+    parts[3] = v as u8;
+    out.copy_from_slice(&parts);
+    true
 }
 
 /// 取证书里的 CN（调试输出用）

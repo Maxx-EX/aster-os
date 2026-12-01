@@ -10,6 +10,7 @@
 #![allow(static_mut_refs)]
 
 use crate::virtio::{self, Avail, Desc, Queue, Used};
+use crate::virtio_pci;
 
 const QSIZE: u16 = 8;
 const RES_ID: u32 = 1;
@@ -28,6 +29,7 @@ struct Ring([u8; 8192]);
 static mut RING: Ring = Ring([0; 8192]);
 static mut Q: Queue = Queue::empty();
 static mut DEV: Option<virtio::Device> = None;
+static mut PCI: Option<virtio_pci::Dev> = None;
 static mut HAVE: bool = false;
 static mut W: u32 = 0;
 static mut H: u32 = 0;
@@ -71,14 +73,17 @@ fn hdr(ty: u32) {
 }
 
 unsafe fn ctrl(len: u32) -> Result<u32, &'static str> {
-    let dev = match DEV {
-        Some(d) => d,
-        None => return Err("gpu 未初始化"),
-    };
+    if DEV.is_none() && PCI.is_none() {
+        return Err("gpu 未初始化");
+    }
     Q.set(0, CMD.as_ptr() as u64, len, virtio::DESC_F_NEXT, 1);
     Q.set(1, RESP.as_mut_ptr() as u64, 24, virtio::DESC_F_WRITE, 0);
     Q.submit(0);
-    dev.notify(0);
+    if let Some(d) = DEV {
+        d.notify(0);
+    } else if let Some(p) = PCI {
+        p.kick(0);
+    }
     let mut spins = 0u32;
     loop {
         if Q.pop_used().is_some() {
@@ -191,6 +196,25 @@ fn flush(id: u32, x: u32, y: u32, w: u32, h: u32) -> bool {
 }
 
 pub fn init(fb_phys: u64, w: u32, h: u32) -> bool {
+    if virtio::find(virtio::DEV_GPU, 0).is_none() {
+        // virtio-mmio 没有 → 试 PCI（真实虚拟机基本都是这个形态）
+        let mut q = Queue::empty();
+        let ring = unsafe { core::ptr::addr_of_mut!(RING.0) as *mut u8 };
+        match virtio_pci::attach_gpu(&mut q, ring, QSIZE) {
+            Some(d) => {
+                unsafe {
+                    PCI = Some(d);
+                    Q = q;
+                }
+                crate::println!("[GPU] 走 virtio-pci 通道");
+                return bringup(w, h, fb_phys);
+            }
+            None => {
+                crate::println!("[GPU] 没找到 virtio-gpu（mmio/pci 都没有）");
+                return false;
+            }
+        }
+    }
     let dev = match virtio::find(virtio::DEV_GPU, 0) {
         Some(d) => d,
         None => return false,
@@ -236,7 +260,11 @@ pub fn init(fb_phys: u64, w: u32, h: u32) -> bool {
         dev.status(), dev.version, dev.device_features(), dev.queue_max(0)
     );
     unsafe { DEV = Some(dev) };
+    bringup(w, h, fb_phys)
+}
 
+/// 传输层已经挂好，接下来是通用的 2D 资源建立 + scanout
+fn bringup(w: u32, h: u32, fb_phys: u64) -> bool {
     if !create_2d(RES_ID, w, h) || !attach(RES_ID, fb_phys, w, h) {
         return false;
     }

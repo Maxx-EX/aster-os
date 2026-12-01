@@ -285,6 +285,18 @@ tls cert   # 解析内嵌测试证书链：CN / 有效期 / SAN / CA→leaf 链�
 
 ## 图形与远程
 
+**P6-7：GPU 走 PCI + virtio-pci，虚拟机里也能进桌面**
+
+以前内核只认 virtio-mmio（QEMU `virt` 的 `-device virtio-gpu-device`）。真实虚拟机给的是 **PCI 形态**的 `virtio-gpu-pci`（device id `0x1050`），内核根本枚举不到，于是就"只有串口、没有画面"。
+
+这一刀补上了完整的 PCI 通路（`kernel/src/virtio_pci.rs`）：
+- 从 DTB 里读 `pci-host-ecam-generic` 的 `reg` 拿到 ECAM 真实基址（QEMU 开 highmem 时在 `0x4010_0000_00`，超出内核 0–4 GiB 的常驻映射，`mmu::map_high_device` 现挂页表，否则第一次读配置空间就是 `ESR=0x96000010` 的同步外部中止）；
+- 扫 bus0 找 `vendor 0x1af4` 的显示设备，扫 capability 链拿 common / notify / device 三段窗口；
+- `-kernel` 直启没有固件分配 BAR（实测 BAR 全 0，写寄存器全落到地址 0、设备直接拒绝 `FEATURES_OK`），所以自己按 size 从 `0x1000_0000` 切窗口写进 BAR 并打开 memory decode；
+- 协商 `VIRTIO_F_VERSION_1`（bit32，modern PCI 强制项），队列内存仍复用 `virtio.rs` 的 `Queue`，notify 走 notify cfg。
+
+实测 `-device virtio-gpu-pci`：`[GPU-PCI] BAR4 <- 0x10000000 size=0x4000 64bit` → `[GPU] 走 virtio-pci 通道` → 1024×768 桌面正常上屏（`docs/qemu-gpu-pci.png`），`make test` 49 项 PASS / 0 FAIL。
+
 Aster 的图形不走 PCI 显卡：QEMU 的 `virt` 机器提供 **ramfb**——一块由 `fw_cfg` 配置的线性帧缓冲，内核只要把自己的内存地址和分辨率写进 `fw_cfg` 的 `etc/ramfb` 条目，QEMU 就把那块内存当屏幕显示。
 
 ```bash

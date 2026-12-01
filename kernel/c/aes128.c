@@ -130,8 +130,68 @@ int aster_aes128_cbc_decrypt(uint8_t *out, const uint8_t *in, size_t len,
         for (int i = 0; i < 16; i++) prev[i] = cur[i];
     }
     int pad = out[len - 1];
+    /* TLS 标准：末字节 = 填充长度（不含自己），即共 pad+1 个字节
+     * 本地自检向量用的是"末字节 = 填充字节数"，两种都认，先标准后本地。 */
+    if (pad >= 0 && (size_t)(pad + 1) <= len && pad < 16) {
+        int ok = 1;
+        for (int i = 0; i <= pad; i++)
+            if (out[len - 1 - i] != (uint8_t)pad) { ok = 0; break; }
+        if (ok) return (int)(len - (size_t)(pad + 1));
+    }
     if (pad < 1 || pad > 16 || (size_t)pad > len) return -1;
     for (int i = 0; i < pad; i++)
         if (out[len - 1 - i] != pad) return -1;
     return (int)(len - (size_t)pad);
+}
+
+static void sub_bytes(uint8_t s[16]) {
+    for (int i = 0; i < 16; i++) s[i] = sbox[s[i]];
+}
+
+static void shift_rows(uint8_t s[16]) {
+    /* 行 r 左移 r 格；状态按列存 */
+    uint8_t t[16];
+    for (int i = 0; i < 16; i++) t[i] = s[i];
+    for (int c = 0; c < 4; c++)
+        for (int r = 1; r < 4; r++)
+            s[4 * c + r] = t[4 * ((c + r) % 4) + r];
+}
+
+static void mix_columns(uint8_t s[16]) {
+    for (int c = 0; c < 4; c++) {
+        uint8_t a0 = s[4 * c], a1 = s[4 * c + 1], a2 = s[4 * c + 2], a3 = s[4 * c + 3];
+        s[4 * c + 0] = (uint8_t)(mul(a0, 2) ^ mul(a1, 3) ^ a2 ^ a3);
+        s[4 * c + 1] = (uint8_t)(a0 ^ mul(a1, 2) ^ mul(a2, 3) ^ a3);
+        s[4 * c + 2] = (uint8_t)(a0 ^ a1 ^ mul(a2, 2) ^ mul(a3, 3));
+        s[4 * c + 3] = (uint8_t)(mul(a0, 3) ^ a1 ^ a2 ^ mul(a3, 2));
+    }
+}
+
+static void encrypt_block(uint8_t s[16], const uint8_t rk[176]) {
+    add_round_key(s, rk);
+    for (int round = 1; round <= 9; round++) {
+        sub_bytes(s);
+        shift_rows(s);
+        mix_columns(s);
+        add_round_key(s, rk + 16 * round);
+    }
+    sub_bytes(s);
+    shift_rows(s);
+    add_round_key(s, rk + 160);
+}
+
+/* TLS 记录要往对端发密文，所以补上正向：CBC 加密，调用方自己补齐 16 字节块。 */
+int aster_aes128_cbc_encrypt(uint8_t *out, const uint8_t *in, size_t len,
+                             const uint8_t key[16], const uint8_t iv[16]) {
+    if (!out || !in || !key || !iv || len == 0 || (len % 16) != 0) return -1;
+    uint8_t rk[176];
+    key_expand(rk, key);
+    uint8_t prev[16];
+    for (int i = 0; i < 16; i++) prev[i] = iv[i];
+    for (size_t off = 0; off < len; off += 16) {
+        for (int i = 0; i < 16; i++) out[off + i] = in[off + i] ^ prev[i];
+        encrypt_block(out + off, rk);
+        for (int i = 0; i < 16; i++) prev[i] = out[off + i];
+    }
+    return 0;
 }

@@ -9,4 +9,8 @@
 int aster_aes128_cbc_decrypt(uint8_t *out, const uint8_t *in, size_t len,
                              const uint8_t key[16], const uint8_t iv[16]);
 
+/* AES-128-CBC 加密（len 必须是 16 的倍数，不做填充）。返回 0 成功。 */
+int aster_aes128_cbc_encrypt(uint8_t *out, const uint8_t *in, size_t len,
+                             const uint8_t key[16], const uint8_t iv[16]);
+
 #endif

@@ -54,6 +54,7 @@ mod bigint;
 mod der;
 mod x509;
 mod tls;
+mod tls_conn;
 mod tls_vec;
 mod tls_chain;
 mod sdhci;
@@ -73,6 +74,7 @@ mod timer;
 mod uart;
 mod virtio;
 mod virtio_gpu;
+mod virtio_pci;
 
 use core::arch::global_asm;
 use core::panic::PanicInfo;
@@ -192,6 +194,9 @@ pub extern "C" fn kernel_main(bi: *const BootInfo) -> ! {
 
     mmu::init();
     println!("[KERNEL] MMU 已开启（L1/L2/L3 三级页表，用户段 4KiB 页）");
+
+    // PCIe ECAM 在 QEMU virt 上落在 4 GiB 以上，必须先把窗口映射好再谈枚举
+    virtio_pci::init(info.dtb);
 
     gic::init();
     timer::allow_el0_counter();

@@ -1655,10 +1655,62 @@ pub fn run() -> ! {
                 println!("[GFX] 界面已重绘（{}x{}）", fb::width(), fb::height());
             }
             l if l == "tls" || l.starts_with("tls ") => {
+                if let Some(rest) = l.trim().strip_prefix("tls get ") {
+                    let u = rest.trim();
+                    let a = if let Some(p) = u.find("://") { &u[p + 3..] } else { u };
+                    let (hp, path) = match a.find('/') {
+                        Some(p) => (&a[..p], &a[p..]),
+                        None => (a, "/"),
+                    };
+                    let (h, po) = match hp.find(':') {
+                        Some(p) => (&hp[..p], hp[p + 1..].parse::<u16>().unwrap_or(443)),
+                        None => (hp, 443),
+                    };
+                    let ip = match crate::net::parse_ip(h) {
+                        Some(x) => x,
+                        None => match crate::net::resolve(h, 900) {
+                            Some(x) => x,
+                            None => {
+                                println!("  解析不了 {}", h);
+                                continue;
+                            }
+                        },
+                    };
+                    let t0 = crate::timer::now_ms();
+                    let r = crate::tls_conn::https_get(ip, po, h, path, 4000);
+                    let ms = crate::timer::now_ms().saturating_sub(t0);
+                    if r == 0 {
+                        let raw = crate::net::cli_data();
+                        println!("  TLS 握手 + GET 完成  {} B  {} ms", raw.len(), ms);
+                        let n = raw.len().min(200);
+                        let mut shown = [0u8; 200];
+                        shown[..n].copy_from_slice(&raw[..n]);
+                        println!("  首段: {}", core::str::from_utf8(&shown[..n]).unwrap_or("(二进制)"));
+                    } else {
+                        println!("  失败 {}", r);
+                    }
+                    continue;
+                }
                 if l.trim() == "tls cert" {
                     let ok = crate::tls::print_cert_report();
                     println!("  结论                  {}", if ok { "证书链可信" } else { "有断言不符" });
                     continue;
+                }
+                {
+                    let mut k = [0u8; 16];
+                    for i in 0..16 { k[i] = i as u8; }
+                    let iv = [0u8; 16];
+                    let mut b = [0u8; 16];
+                    for i in 0..16 { b[i] = (i as u8).wrapping_mul(0x11); }
+                    let ok = crate::tls::aes_cbc_encrypt(&k, &iv, &mut b);
+                    println!("  AES 加密向量          {}（{:02x}{:02x}{:02x}{:02x} 期望 69c4e0d8）", if ok && b[0] == 0x69 && b[3] == 0xd8 { "通过" } else { "失败" }, b[0], b[1], b[2], b[3]);
+                    let k2 = [0x2b,0x7e,0x15,0x16,0x28,0xae,0xd2,0xa6,0xab,0xf7,0x15,0x88,0x09,0xcf,0x4f,0x3c];
+                    let iv2 = [0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15];
+                    let mut p2 = [0u8; 64];
+                    for i in 0..16 { p2[i] = [0x6b,0xc1,0xbe,0xe2,0x2e,0x40,0x9f,0x96,0xe9,0x3d,0x7e,0x11,0x73,0x93,0x17,0x2a][i]; }
+                    for i in 0..16 { p2[16 + i] = [0xae,0x2d,0x8a,0x57,0x1e,0x03,0xac,0x9c,0x9e,0xb7,0x6f,0xac,0x45,0xaf,0x1e,0x03][i]; }
+                    let _ = crate::tls::aes_cbc_encrypt(&k2, &iv2, &mut p2);
+                    println!("  AES CBC 四块          {:02x}{:02x}{:02x}{:02x} / {:02x}{:02x}{:02x}{:02x}（期望 7649abac / da91857f）", p2[0], p2[1], p2[2], p2[3], p2[16], p2[17], p2[18], p2[19]);
                 }
                 let st = crate::tls::selftest();
                 println!("  RSA-2048/SHA-256 验签  {}", if st.rsa_ok { "通过" } else { "失败" });

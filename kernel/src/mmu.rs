@@ -26,6 +26,7 @@ static mut L2_RAM: PageTable = PageTable([0; 512]);
 static mut L2_LOW: PageTable = PageTable([0; 512]);
 static mut L3_USER_A: PageTable = PageTable([0; 512]);
 static mut L3_USER_B: PageTable = PageTable([0; 512]);
+static mut L2_HIGHDEV: PageTable = PageTable([0; 512]);
 
 const ATTR_NORMAL: u64 = 0;
 const ATTR_DEVICE: u64 = 1;
@@ -257,6 +258,36 @@ pub fn init() {
         asm!("msr sctlr_el1, {}", in(reg) sctlr);
         asm!("isb");
     }
+}
+
+/// 把一个 4 GiB 以上的设备窗口（比如 PCIe ECAM）挂进内核页表。
+/// QEMU virt 打开 highmem 后 ECAM 落在 0x4010_0000_00，超出内核 0..4 GiB 的常驻映射，
+/// 不补这一手，第一次读配置空间就是 synchronous external abort（实测 ESR=0x96000010）。
+pub fn map_high_device(base: u64, size: u64) -> bool {
+    if base < (1u64 << 32) || base % (2 << 20) != 0 || size == 0 {
+        return false;
+    }
+    let l1_idx = (base >> 30) as usize;
+    if l1_idx >= 512 {
+        return false;
+    }
+    let blocks = ((size + (2u64 << 20) - 1) / (2u64 << 20)) as usize;
+    let start = ((base >> 21) & 0x1ff) as usize;
+    if start + blocks > 512 {
+        return false;
+    }
+    unsafe {
+        let l2 = &mut L2_HIGHDEV.0;
+        for k in 0..blocks {
+            l2[start + k] = desc(base + ((k as u64) << 21), 0b01, ATTR_DEVICE, AP_EL1_RW, 0, 1);
+        }
+        L1_TABLE.0[l1_idx] = table_desc(l2.as_ptr() as u64);
+        asm!("dsb sy");
+        asm!("tlbi vmalle1is");
+        asm!("dsb sy");
+        asm!("isb");
+    }
+    true
 }
 
 pub fn enabled() -> bool {

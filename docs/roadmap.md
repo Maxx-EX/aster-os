@@ -409,6 +409,7 @@ Windows PE + x86-64 指令，在 ARM64 上必须过两关：
 - **NET-4 ✅ DHCP + DNS**：`net.rs` 补 UDP（`send_udp`/`handle_udp`），手写 BOOTP 跑 DISCOVER→OFFER→REQUEST→ACK（1–2 ms 拿到 10.0.2.15/网关/DNS），DNS 查 A 记录（4 ms），`web neverssl.com` 拉公网页面；顺带修了 TX 描述符从不 free_chain 的泄漏
 - **P6-5 ✅ 内置浏览器**：`html.rs` 自研分词与块级排版（h1/h2/hr/列表/段落折行/行内链接），`web.rs` 页面状态 + 行到像素 + 滚动 + 命中；第四窗口「浏览器」、dock 第四格、侧栏"浏览"；`web` 系列命令；首页内置可离线开，`web 10.0.2.2:8000/home.html` 走真 TCP 拉取，点链接跳转、拖动滚动均已实测
 - **P6-5+ ✅ 图片解码落进浏览器**：`img.rs` 自解 BMP/PNG（RGBA 反滤波 + 复用 inflate），内置星芒徽标真画出来；表格、`https` 仍是下一刀
+- **P6-7 ✅ virtio-gpu 走 PCI**：`virtio_pci.rs` 自建 ECAM 枚举（DTB 取基址 + `mmu::map_high_device`）、capability 解析（common/notify/device）、自分配 BAR（`-kernel` 无固件，BAR 全 0）、协商 `VIRTIO_F_VERSION_1`；`-device virtio-gpu-pci` 实测 `BAR4 <- 0x10000000 / 0x4000` → 1024×768 桌面正常上屏（`docs/qemu-gpu-pci.png`），虚拟机里不再黑屏
 - **P6-5b ✅ 地址栏能打字、PC 模式**：点地址栏进入编辑态并**全选**当前地址（第一下输入就覆盖，和桌面浏览器一致），回车 `open_addr`、Esc 取消、退格删字、光标跟着走；`shell::read_line` 里加了字符路由——窗口焦点在浏览器且地址栏编辑时，`input` 与 UART 两条来源的字符都先给 `web::key`，不再漏进 shell；dock 点「网页」一开就铺满桌面可用区（`fb::is_max` + `toggle_max`）；实测 `10.0.2.2:9999/test.html` 手输回车出页面、页内点「第二页」跳 `page2.html`、地址栏跟着变、后退可回
 - **IMG-1 ✅ 图片解码**：`kernel/src/img.rs` 自解 BMP(24/32bpp) 与 PNG(8bit RGB/RGBA，非隔行)，反滤波 Sub/Up/Average/Paeth，zlib 头剥掉复用 APK 的 `inflate`；三块大缓冲改由页帧分配器懒要，避开 `.bss` 撑爆导致的 `ADR_PREL_LO21` 超范围
 - **SEC-1 ✅ 用户与权限**：`auth.rs` 用户表（root/aster/guest + useradd 到 8 个）、inode 上的 `mode`(+2) 与 `uid`(+56)、`afs::read_file`/`write_file` 与 `vfs::open` 三道门、`whoami/users/su/chmod/chown/ls -l`；切 root 要 EXTREME

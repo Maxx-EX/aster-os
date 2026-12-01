@@ -1340,3 +1340,119 @@ pub fn resolve(name: &str, timeout_ms: u64) -> Option<[u8; 4]> {
         }
     }
 }
+
+// ── 裸 TCP 流（TLS 握手要在同一条连接上反复收发，HTTP 那条一问一答不够） ──
+// 复用 CLI 这套状态机，额外记一个读游标：CLI_LEN 之前的字节算已读。
+
+static mut CLI_RD: usize = 0;
+static mut STREAM_LP: u16 = 0;
+
+/// 建连。0 成功；-1 无网卡 -2 ARP 失败 -3 超时/RST
+pub fn tcp_open(ip: [u8; 4], port: u16, timeout_ms: u64) -> i32 {
+    if !available() {
+        return -1;
+    }
+    let mac = match route_mac(ip, 400) {
+        Some(m) => m,
+        None => return -2,
+    };
+    let lp = local_port();
+    unsafe {
+        STREAM_LP = lp;
+        CLI = Cli {
+            on: true,
+            phase: 1,
+            dst_ip: ip,
+            dst_mac: mac,
+            dst_port: port,
+            seq: 0x3333_0000u32.wrapping_add(crate::timer::freq_hz() as u32 & 0xffff),
+            ack: 0,
+            err: 0,
+        };
+        CLI_LEN = 0;
+        CLI_RD = 0;
+        let isn = CLI.seq;
+        send_tcp(mac, ip, lp, port, isn, 0, TCP_SYN, &[]);
+        CLI.seq = isn.wrapping_add(1);
+    }
+    let t0 = crate::timer::now_ms();
+    loop {
+        poll();
+        unsafe {
+            if CLI.phase == 2 {
+                return 0;
+            }
+            if CLI.phase == 0 {
+                return -3;
+            }
+        }
+        if crate::timer::now_ms().saturating_sub(t0) > timeout_ms {
+            return -3;
+        }
+    }
+}
+
+/// 发一段（按 MSS 1500-40 切块），全部发完返回 true
+pub fn tcp_write(data: &[u8]) -> bool {
+    let mut off = 0usize;
+    while off < data.len() {
+        let take = (data.len() - off).min(1400);
+        unsafe {
+            if CLI.phase != 2 {
+                return false;
+            }
+            let s = CLI.seq;
+            let a = CLI.ack;
+            send_tcp(CLI.dst_mac, CLI.dst_ip, STREAM_LP, CLI.dst_port, s, a, TCP_ACK, &data[off..off + take]);
+            CLI.seq = s.wrapping_add(take as u32);
+        }
+        off += take;
+    }
+    true
+}
+
+/// 等新字节；返回收到多少，0 超时，-1 连接断了
+pub fn tcp_read(out: &mut [u8], timeout_ms: u64) -> i32 {
+    let t0 = crate::timer::now_ms();
+    loop {
+        poll();
+        unsafe {
+            if CLI_LEN > CLI_RD {
+                let take = (CLI_LEN - CLI_RD).min(out.len());
+                out[..take].copy_from_slice(&CLI_BUF[CLI_RD..CLI_RD + take]);
+                CLI_RD += take;
+                return take as i32;
+            }
+            if CLI.phase == 0 || CLI.phase == 3 {
+                return -1;
+            }
+        }
+        if crate::timer::now_ms().saturating_sub(t0) > timeout_ms {
+            return 0;
+        }
+    }
+}
+
+pub fn tcp_close() {
+    unsafe {
+        if CLI.on && CLI.phase == 2 {
+            let s = CLI.seq;
+            let a = CLI.ack;
+            send_tcp(CLI.dst_mac, CLI.dst_ip, STREAM_LP, CLI.dst_port, s, a, TCP_ACK | TCP_FIN, &[]);
+            CLI.seq = s.wrapping_add(1);
+        }
+        CLI.on = false;
+        CLI.phase = 0;
+    }
+}
+
+/// 把明文响应塞回 CLI 缓冲，浏览器/命令行沿用同一套解析
+pub fn cli_store(data: &[u8]) -> usize {
+    unsafe {
+        let take = data.len().min(CLI_BUF_MAX);
+        CLI_BUF[..take].copy_from_slice(&data[..take]);
+        CLI_LEN = take;
+        CLI_RD = 0;
+        take
+    }
+}

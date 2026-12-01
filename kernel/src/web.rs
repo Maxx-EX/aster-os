@@ -15,6 +15,8 @@ static mut URL: [u8; 96] = [0; 96];
 static mut URLN: usize = 0;
 static mut TITLE: [u8; 128] = [0; 128];
 static mut TITLEN: usize = 0;
+static mut TLS_NOTE: [u8; 96] = [0; 96];
+static mut TLS_NL: usize = 0;
 static mut STATUS: u8 = 0; // 0 就绪 1 加载中 2 出错
 static mut ERRMSG: u8 = 0; // 1 无网络 2 拉取失败 3 地址不认
 static mut TOPS: [u32; html::MAX_LINES] = [0; html::MAX_LINES];
@@ -278,6 +280,15 @@ fn err_page(msg: &str) {
     fb::win_touch(3);
 }
 
+/// TLS 握手成功后由 tls_conn 写进来：页脚显示"证书：<CN>"
+pub fn set_tls_note(cn: &[u8]) {
+    unsafe {
+        let n = cn.len().min(TLS_NOTE.len());
+        TLS_NOTE[..n].copy_from_slice(&cn[..n]);
+        TLS_NL = n;
+    }
+}
+
 pub fn editing() -> bool { unsafe { EDITING } }
 
 /// 点地址栏：把当前地址原样放进输入框，光标在末尾
@@ -389,13 +400,7 @@ pub fn open_addr(addr: &str) -> bool {
 }
 
 pub fn open_addr_ex(addr: &str, push: bool) -> bool {
-    // https 目前只有基础件，握手还没接——这里如实说清楚，不假装能开
-    if let Some(rest) = addr.strip_prefix("https://") {
-        set_url(addr);
-        err_page("https 需要 TLS 握手，这一步还没接。先用 http:// 的站点（或本机测试页）。");
-        if push { hist_push(addr); }
-        return false;
-    }
+    let https = addr.starts_with("https://");
     let a = if let Some(p) = addr.find("://") {
         &addr[p + 3..]
     } else {
@@ -403,14 +408,14 @@ pub fn open_addr_ex(addr: &str, push: bool) -> bool {
     };
     // host[:port][/path]
     let mut host = a;
-    let mut port: u16 = 80;
+    let mut port: u16 = if https { 443 } else { 80 };
     let mut path = "/";
     if let Some(p) = a.find('/') {
         host = &a[..p];
         path = &a[p..];
     }
     if let Some(p) = host.find(':') {
-        port = host[p + 1..].parse().unwrap_or(80);
+        port = host[p + 1..].parse().unwrap_or(if https { 443 } else { 80 });
         host = &host[..p];
     }
     // 点分 IP 直接用；带字母的走 DNS（NET-4）
@@ -432,12 +437,21 @@ pub fn open_addr_ex(addr: &str, push: bool) -> bool {
     unsafe {
         STATUS = 1;
     }
-    let n = crate::net::http_get(ip, port, path, 3000);
+    unsafe { TLS_NL = 0; }
+    let n = if https {
+        crate::tls_conn::https_get(ip, port, host, path, 4000)
+    } else {
+        crate::net::http_get(ip, port, path, 3000)
+    };
     if n < 0 {
         err_page(match n {
             -2 => "ARP 拿不到对方 MAC（对端不在同一网段？）",
             -3 => "连不上或没收到数据（端口、路径对得上吗）",
             -4 => "响应超过 16 KiB 缓冲",
+            -10 => "TLS：连不上或握手半途断了（端口 443？服务端开了吗）",
+            -11 => "TLS：服务端选的密码套件不是 RSA + AES-128-CBC-SHA256，这一版只认这一种",
+            -12 => "TLS：证书链不在信任根里（只认 Aster Test Root CA），不假装安全",
+            -13 => "TLS：Finished 校验不过（密钥推导或抄本哈希对不上）",
             _ => "网络没就绪",
         });
         unsafe {
