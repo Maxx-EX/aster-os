@@ -21,6 +21,8 @@ const HS_MAX: usize = 8192;
 const OUT_MAX: usize = 4096;
 
 static mut IN: [u8; IN_MAX] = [0; IN_MAX];
+static mut SCR: [u8; REC_MAX] = [0; REC_MAX];
+static mut MB: [u8; REC_MAX + 16] = [0; REC_MAX + 16];
 static mut INL: usize = 0;
 static mut INP: usize = 0;
 
@@ -199,7 +201,7 @@ fn write_record(ty: u8, payload: &[u8]) -> bool {
 
 fn record_encrypt(ty: u8, key: &[u8; 16], mac_key: &[u8; 32], seq: u64, data: &[u8]) -> usize {
     // seq || type || ver || len || data 的 HMAC，再接明文做 AES-CBC
-    let mut mbuf = [0u8; 5 + 1024];
+    let mbuf = unsafe { &mut MB[..] };
     mbuf[0..8].copy_from_slice(&seq.to_be_bytes());
     mbuf[8] = ty;
     mbuf[9] = 0x03;
@@ -211,8 +213,9 @@ fn record_encrypt(ty: u8, key: &[u8; 16], mac_key: &[u8; 32], seq: u64, data: &[
     let mac = crate::dl::hmac(mac_key, &mbuf[..13 + data.len()]);
 
     let mut plain = [0u8; 1088];
-    plain[..32].copy_from_slice(&mac);
-    plain[32..32 + data.len()].copy_from_slice(data);
+    // OpenSSL(3.x) 拼装型 CBC 密码：明文排布是 data || MAC(32) || padding
+    plain[..data.len()].copy_from_slice(data);
+    plain[data.len()..data.len() + 32].copy_from_slice(&mac);
     let used = 32 + data.len();
     // PKCS#7 一定补：正好整块时再补一整块（16 字节，值 15）
     let padded = (used / 16 + 1) * 16;
@@ -270,7 +273,10 @@ fn record_decrypt(ty: u8, key: &[u8; 16], mac_key: &[u8; 32], seq: u64, raw: &[u
     let mut iv = [0u8; 16];
     iv.copy_from_slice(&raw[..16]);
     let body = &raw[16..];
-    let mut buf = [0u8; 1088];
+    if body.len() > REC_MAX {
+        return -1;
+    }
+    let buf = unsafe { &mut SCR[..] };
     buf[..body.len()].copy_from_slice(body);
     let n = match crate::tls::aes_cbc_decrypt(key, &iv, &mut buf[..body.len()]) {
         Some(n) => n,
@@ -279,9 +285,10 @@ fn record_decrypt(ty: u8, key: &[u8; 16], mac_key: &[u8; 32], seq: u64, raw: &[u
     if n < 32 {
         return -1;
     }
-    let got_mac = &buf[..32];
-    let data = &buf[32..n];
-    let mut mbuf = [0u8; 5 + 1024];
+    let dlen = n - 32;
+    let data = &buf[..dlen];
+    let got_mac = &buf[dlen..n];
+    let mbuf = unsafe { &mut MB[..] };
     mbuf[0..8].copy_from_slice(&seq.to_be_bytes());
     mbuf[8] = ty;
     mbuf[9] = 0x03;
@@ -380,6 +387,11 @@ fn rsa_encrypt_pms(n_der: &[u8], msg: &[u8; 48], out: &mut [u8]) -> bool {
 
 /// 主入口：拿一页 https。成功时把明文 HTTP 响应写进 net::CLI_BUF，返回 0
 pub fn https_get(ip: [u8; 4], port: u16, host: &str, path: &str, timeout_ms: u64) -> i32 {
+    https_get_mode(ip, port, host, path, timeout_ms, false)
+}
+
+/// `--insecure`：只给本地自签调试用，跳过证书链校验（正式路径永远校验）
+pub fn https_get_mode(ip: [u8; 4], port: u16, host: &str, path: &str, timeout_ms: u64, insecure: bool) -> i32 {
     rng_seed();
     unsafe {
         INL = 0; INP = 0; TRN = 0; PLAINN = 0; CSEQ = 0; SSEQ = 0; LEAFN = 0;
@@ -422,6 +434,9 @@ pub fn https_get(ip: [u8; 4], port: u16, host: &str, path: &str, timeout_ms: u64
                                 return -10;
                             }
                             set_srand(&body[2..34]);
+                            crate::print!("[SR] ");
+                            for b in body[2..34].iter() { crate::print!("{:02x}", *b); }
+                            crate::print!("\n");
                             let sid = body[34] as usize;
                             let cpos = 35 + sid;
                             if cpos + 2 > body.len() {
@@ -505,11 +520,14 @@ pub fn https_get(ip: [u8; 4], port: u16, host: &str, path: &str, timeout_ms: u64
             }
         };
         cn_len = crate::x509::common_name(leaf.subject, &mut leaf_cn);
-        if !crate::x509::verify_by(&leaf, &ca) {
+        if !insecure {
+        crate::print!("[TLS] 证书链校验（insecure={}）\n", insecure as u8);
+        }
+        if !insecure && !crate::x509::verify_by(&leaf, &ca) {
             crate::net::tcp_close();
             return -12;
         }
-        if !crate::x509::san_matches(&leaf, host) {
+        if !insecure && !crate::x509::san_matches(&leaf, host) {
             crate::net::tcp_close();
             return -12;
         }
@@ -721,7 +739,7 @@ pub fn https_get(ip: [u8; 4], port: u16, host: &str, path: &str, timeout_ms: u64
                 let r = r as usize;
                 unsafe {
                     let room = PLAIN.len() - PLAINN;
-                    let t = r.min(room);
+                    let t = r.min(room).min(out.len());
                     PLAIN[PLAINN..PLAINN + t].copy_from_slice(&out[..t]);
                     PLAINN += t;
                 }
