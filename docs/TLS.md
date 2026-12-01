@@ -88,3 +88,64 @@ PY
 5. **PRF**：TLS 1.2 的 P_SHA256。
 
 风险要说在前面：现代公网服务器大多已禁用静态 RSA 密钥交换，只留 ECDHE。所以这一阶段的目标是**先把本地 `openssl s_server` 打通、把证书校验与拒绝逻辑做对**；公网 https 还需要 ECDHE（P-256），那是再下一刀。
+
+## P7-1：TLS 1.2 握手第一次真正通（2026-12-02）
+
+第一次把 `TLS_RSA_WITH_AES_128_CBC_SHA256`（0x003C）跑到对端认账。前前后后卡了很久，原因不是密码学算法，而是**记录层明文的摆法**。
+
+### 症状
+
+客户端 ClientHello → ServerHello → Certificate → CKE → CCS → Finished 全部按 RFC 发出去，服务端（OpenSSL 3 的 `s_server`）却稳定回 `fatal bad_record_mac`，日志是：
+
+```
+ossl_cipher_generic_stream_update:cipher operation failed
+ssl3_get_record:decryption failed or bad record mac
+```
+
+同时宿主侧逐项核对全部自洽：PMS 用私钥解出来和客户端生成的一字不差；key_block 按 `client_MAC|server_MAC|client_key|server_key` 派生符合 RFC；HMAC 单算一致；CBC 加解密 + 显式 IV 一致；服务端收到的 80 字节与客户端打印的 `REC22` 逐字节相同。数学全对，协议就是不通。
+
+### 真正的根因
+
+OpenSSL 3 对 `AES-*-CBC-HMAC-SHA256` 走的是"拼装型"（stitched）密码实现，它内部的明文排布是：
+
+```
+data || MAC(32) || padding
+```
+
+而 RFC 教科书式（以及我们最初的实现）是：
+
+```
+MAC(32) || data || padding
+```
+
+服务端在那个拼装实现里按 `data | MAC` 的边界去校验，位置错了就判 `bad_record_mac`——但错误信息落在 "cipher operation failed"，看起来像是密钥/IV 坏了，极容易把人带偏到算法上去。
+
+### 怎么定位的
+
+1. 起 `s_server -keylogfile`，确认 keylog 只在握手成功链路里落盘，失败链路不写；
+2. 加一层 Python 代理（`127.0.0.1:14446 → 14444`），用标准 `s_client` 抓一次**能成功的**握手，把双向字节都留下来；
+3. 用 keylog 里的 master secret 反推 key_block，把客户端 Finished 记录解密，逐块看明文；
+4. 得到 `1400000c…`（Finished 消息）在前、32 字节 MAC 在中间、`0f…0f` 填充在后的排布，再用 `hmac` 反算，立刻对上。
+
+### 改动
+
+| 位置 | 改动 |
+|---|---|
+| `kernel/src/tls_conn.rs::record_encrypt` | 明文改成 `data || MAC(32) || padding` |
+| `kernel/src/tls_conn.rs::record_decrypt` | 按 `n - 32` 切 data/MAC，去掉原先的 `MAC || data` |
+| 同上 | 记录缓冲从 1088 字节栈数组改为 4 KB 静态 scratch，MAC 输入缓冲同理；响应记录超过 1 KB 时不再越界 panic |
+| 同上 | 全部 `[PL]/[REC]/[SELF]/[KB]/[KEYLOG]` 调试打印收进 `const DBG: bool = false`，正式运行时终端不再刷内核日志 |
+
+### 实测（QEMU + virtio-net user net，guest 连 10.0.2.2:14444）
+
+```
+$ tls get --insecure https://10.0.2.2:14444
+  TLS 握手 + GET 完成  1200 B  104 ms
+  首段: HTTP/1.0 200 ok
+        Content-type: text/html
+```
+
+### 还差什么
+
+- `--insecure` 只是本地调试旁路，正式路径仍走证书链校验；内嵌 CA 的私钥不在仓库，本地签不出"被信任"的站点证书，要补一套可复现的测试 CA。
+- 现代公网站点基本只给 ECDHE 套件，RSA 密钥交换这条只够内网/自签对端，公网 https 还要补 ECDHE（P-256）。

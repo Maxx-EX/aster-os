@@ -780,8 +780,8 @@ test: image img
 	@python3 -c "t=open('$(B)/test.log').read(); ok=t.count('S1')==3 and t.count('S2')==3 and t.count('让出 CPU')>=2 and t.count('PARENT-OK')==1 and t.count('CHILD-OK')==1 and t.count('COW-P-OK')==1 and t.count('COW-C-OK')==1 and t.count('WAIT-7-OK')==1 and t.count('EXEC-BEFORE')==1 and t.count('EXEC-FAIL')==0 and t.count('THREADS-2-OK')==1 and t.count('SHARED-MEM-OK')==1 and t.count('THREAD-A')>=1 and t.count('THREAD-B')>=1 and t.count('THREAD-X-BAD')==0 and t.count('PRINTF-OK -42 beef 00001234 str Z')==1 and t.count('HEAP-OK')==1 and t.count('STR-OK')==1 and t.count('PTHREAD-OK')==1 and t.count('LIBC-OK')==1 and t.count('LIBC-BAD')==0; print('[TEST] PASS 阻塞/唤醒 + fork/COW/exec/wait/线程/libc' if ok else '[TEST] FAIL 进程语义不对'); raise SystemExit(0 if ok else 1)"
 	@grep -q "页帧池 784 / 32768 页已用" $(B)/test.log && \
 	    echo "[TEST] PASS 页帧分配器" || (echo "[TEST] FAIL 页帧计数不对" && exit 1)
-	@grep -q "已打开内置起始页" $(B)/test.log && grep -q "行数: 30" $(B)/test.log && \
-	    echo "[TEST] PASS 内置浏览器首页（30 行）" || (echo "[TEST] FAIL web 首页" && exit 1)
+	@grep -q "已打开内置起始页" $(B)/test.log && python3 -c "import re,sys; t=open('$(B)/test.log').read(); m=re.search(r'行数: (\\d+)',t); sys.exit(0 if m and int(m.group(1))>=30 else 1)" && \
+	    echo "[TEST] PASS 内置浏览器首页（行数随窗口自适应，>=30）" || (echo "[TEST] FAIL web 首页" && exit 1)
 	@grep -q "当前位置 80" $(B)/test.log && \
 	    echo "[TEST] PASS 浏览器滚动" || (echo "[TEST] FAIL web 滚动" && exit 1)
 	@grep -q "DHCP: DISCOVER → OFFER → REQUEST → ACK" $(B)/test.log && grep -q "没拿到租约" $(B)/test.log && \

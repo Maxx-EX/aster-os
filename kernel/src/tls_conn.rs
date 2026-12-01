@@ -16,6 +16,8 @@ use crate::bigint;
 use crate::tls_chain;
 
 const REC_MAX: usize = 4096;
+/// TLS 调试打印开关（正式运行保持关闭，终端不刷内核日志）
+const DBG: bool = false;
 const IN_MAX: usize = 8192;
 const HS_MAX: usize = 8192;
 const OUT_MAX: usize = 4096;
@@ -232,6 +234,7 @@ fn record_encrypt(ty: u8, key: &[u8; 16], mac_key: &[u8; 32], seq: u64, data: &[
             return 0;
         }
     }
+    if DBG {
     crate::print!("[PL] ");
     for b in plain[..padded].iter() { crate::print!("{:02x}", *b); }
     crate::print!("\n[IV] ");
@@ -251,6 +254,7 @@ fn record_encrypt(ty: u8, key: &[u8; 16], mac_key: &[u8; 32], seq: u64, data: &[
             }
             None => crate::print!("[SELF] fail tail={:02x} head={:02x}{:02x}\n", back[padded - 1], back[0], back[1]),
         }
+    }
     }
     let total = 16 + padded;
     let mut hdr = [0u8; 5];
@@ -434,9 +438,11 @@ pub fn https_get_mode(ip: [u8; 4], port: u16, host: &str, path: &str, timeout_ms
                                 return -10;
                             }
                             set_srand(&body[2..34]);
-                            crate::print!("[SR] ");
-                            for b in body[2..34].iter() { crate::print!("{:02x}", *b); }
-                            crate::print!("\n");
+                            if DBG {
+                                crate::print!("[SR] ");
+                                for b in body[2..34].iter() { crate::print!("{:02x}", *b); }
+                                crate::print!("\n");
+                            }
                             let sid = body[34] as usize;
                             let cpos = 35 + sid;
                             if cpos + 2 > body.len() {
@@ -553,9 +559,11 @@ pub fn https_get_mode(ip: [u8; 4], port: u16, host: &str, path: &str, timeout_ms
         pms[i] = rnd();
     }
     unsafe {
-        crate::print!("[PMS] ");
-        for b in pms.iter() { crate::print!("{:02x}", *b); }
-        crate::print!("\n");
+        if DBG {
+            crate::print!("[PMS] ");
+            for b in pms.iter() { crate::print!("{:02x}", *b); }
+            crate::print!("\n");
+        }
     }
     let mut enc = [0u8; bigint::BYTES];
     if !rsa_encrypt_pms(n_der, &pms, &mut enc) {
@@ -565,9 +573,11 @@ pub fn https_get_mode(ip: [u8; 4], port: u16, host: &str, path: &str, timeout_ms
     let k = n_der.len();
     // body = 2 字节长度 + 密文；握手头 = 16(0x10) + 3 字节长度
     unsafe {
-        crate::print!("[CT] ");
-        for b in enc[bigint::BYTES - k..].iter() { crate::print!("{:02x}", *b); }
-        crate::print!("\n");
+        if DBG {
+            crate::print!("[CT] ");
+            for b in enc[bigint::BYTES - k..].iter() { crate::print!("{:02x}", *b); }
+            crate::print!("\n");
+        }
     }
     let body_len = 2 + k;
     let mut hs = [0u8; 320];
@@ -607,11 +617,13 @@ pub fn https_get_mode(ip: [u8; 4], port: u16, host: &str, path: &str, timeout_ms
     }
 
     unsafe {
-        crate::print!("[KEYLOG] CR ");
-        for b in CR.iter() { crate::print!("{:02x}", *b); }
-        crate::print!("\n[KEYLOG] MS ");
-        for b in master.iter() { crate::print!("{:02x}", *b); }
-        crate::print!("\n");
+        if DBG {
+            crate::print!("[KEYLOG] CR ");
+            for b in CR.iter() { crate::print!("{:02x}", *b); }
+            crate::print!("\n[KEYLOG] MS ");
+            for b in master.iter() { crate::print!("{:02x}", *b); }
+            crate::print!("\n");
+        }
     }
 
     // 客户端 Finished：PRF(master, "client finished", 抄本哈希)
@@ -624,18 +636,20 @@ pub fn https_get_mode(ip: [u8; 4], port: u16, host: &str, path: &str, timeout_ms
     transcript_add(&fin);
 
     unsafe {
-        crate::print!("[CHK] ");
-        for b in kb[64..80].iter() { crate::print!("{:02x}", *b); }
-        crate::print!(" vs ");
-        for b in CKEY.iter() { crate::print!("{:02x}", *b); }
-        crate::print!("\n");
-        crate::print!("[KB] ");
-        for b in kb.iter() { crate::print!("{:02x}", *b); }
-        crate::print!("\n[TH] ");
-        for b in th.iter() { crate::print!("{:02x}", *b); }
-        crate::print!("\n[CF] ");
-        for b in cf.iter() { crate::print!("{:02x}", *b); }
-        crate::print!("\n");
+        if DBG {
+            crate::print!("[CHK] ");
+            for b in kb[64..80].iter() { crate::print!("{:02x}", *b); }
+            crate::print!(" vs ");
+            for b in CKEY.iter() { crate::print!("{:02x}", *b); }
+            crate::print!("\n");
+            crate::print!("[KB] ");
+            for b in kb.iter() { crate::print!("{:02x}", *b); }
+            crate::print!("\n[TH] ");
+            for b in th.iter() { crate::print!("{:02x}", *b); }
+            crate::print!("\n[CF] ");
+            for b in cf.iter() { crate::print!("{:02x}", *b); }
+            crate::print!("\n");
+        }
     }
     if !write_record(20, &[0x01]) {
         crate::net::tcp_close();
@@ -643,9 +657,11 @@ pub fn https_get_mode(ip: [u8; 4], port: u16, host: &str, path: &str, timeout_ms
     }
     unsafe {
         CSEQ = 0;
-        crate::print!("[CK] ");
-        for b in CKEY.iter() { crate::print!("{:02x}", *b); }
-        crate::print!("\n");
+        if DBG {
+            crate::print!("[CK] ");
+            for b in CKEY.iter() { crate::print!("{:02x}", *b); }
+            crate::print!("\n");
+        }
         if record_encrypt(22, &CKEY, &CMAC, CSEQ, &fin) == 0 {
             crate::net::tcp_close();
             return -10;
