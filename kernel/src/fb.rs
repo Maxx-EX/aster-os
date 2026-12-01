@@ -1592,7 +1592,7 @@ pub fn cache_wall(ex3_short: &str) {
     fill_rect(0, 36, W, 1, 0x26292f);
     let mut hx = draw_text_ui(16, 10, "Aster", TEXT) + 10;
     hx = draw_text_ui(hx, 10, "星芒", TEXT2) + 14;
-    draw_text_ui(hx, 11, "v0.9.5  ARM64", DIM);
+    draw_text_ui(hx, 11, "v0.9.6  ARM64", DIM);
     let right = text_len_ui("EX3 ") + text_len_ui(ex3_short);
     draw_text_ui(W - right - 16, 11, "EX3 ", DIM);
     draw_text_ui(W - text_len_ui(ex3_short) - 16, 11, ex3_short, OK);
@@ -1806,8 +1806,16 @@ pub struct Win {
     pub open: bool,
 }
 
+/// 用户态终端（aterm）是否在跑：dock 第 0 格据此亮/暗
+static mut APPTERM_OPEN: bool = false;
+
+pub fn set_appterm(open: bool) {
+    unsafe { APPTERM_OPEN = open };
+}
+
 static mut WINS: [Win; NWIN] = [
-    Win { x: 138, y: 86, w: 748, h: 546, open: true },
+    // 终端窗退役：桌面终端现在由用户态 aterm 提供，这扇窗只在 `term` 调试时才开
+    Win { x: 138, y: 86, w: 748, h: 546, open: false },
     Win { x: 176, y: 78, w: 704, h: 548, open: false },
     Win { x: 604, y: 424, w: 372, h: 266, open: false },
     // 浏览器：内置，但先收在 dock，点一下"网页"格子就出来
@@ -1877,6 +1885,10 @@ static mut MINED: [bool; NWIN] = [false, true, true, true];
 /// 0 = 已关闭 / 1 = 在桌面 / 2 = 最小化进 dock
 pub fn win_state(i: usize) -> u8 {
     unsafe {
+        if i == 0 {
+            // 0 号格子是"用户态终端"的启动器，没有内核窗口也永远在 dock 上
+            return if APPTERM_OPEN { 1 } else { 2 };
+        }
         if WINS[i].open {
             1
         } else if MINED[i] {

@@ -42,14 +42,43 @@ fn uptime_ms() -> u64 {
     (ticks() as u128 * 1000 / f as u128) as u64
 }
 
+/// 桌面 dock 点「终端」时置位：由 shell 主循环（顶层，不在 ui 里递归）拉起用户态 aterm
+pub static mut WANT_TERM: bool = false;
+
+pub fn request_term() {
+    unsafe { WANT_TERM = true };
+}
+
+/// 拉起用户态终端：窗口、缓冲、命令全在 EL0 里跑，内核只搬帧
+fn launch_aterm() {
+    crate::fb::set_appterm(true);
+    crate::ui::redraw();
+    if let Err(e) = crate::task::run_named("aterm.asp", "") {
+        crate::println!("[APP] aterm 启动失败：{}", e);
+    }
+    crate::fb::set_appterm(false);
+    crate::ui::redraw();
+}
+
 fn read_line(buf: &mut [u8]) -> usize {
     let mut n = 0;
     loop {
+        if unsafe { WANT_TERM } {
+            unsafe { WANT_TERM = false };
+            launch_aterm();
+            continue;
+        }
         let mut c;
         loop {
             crate::net::poll();
             crate::input::poll();
             crate::ui::tick();
+            // dock 在等输入时被点：立刻拉起用户态终端，不打断当前编辑
+            if unsafe { WANT_TERM } {
+                unsafe { WANT_TERM = false };
+                launch_aterm();
+                continue;
+            }
             // 浏览器聚焦 + 地址栏在编辑：字符属于地址栏，不能落进 shell
             if crate::fb::focus() == 3 && crate::web::editing() {
                 while let Some(ch) = crate::input::read_char() {

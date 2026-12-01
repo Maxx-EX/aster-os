@@ -190,6 +190,13 @@ fn handle_mouse() -> bool {
         }
         // dock 上的窗口格子：点已聚焦的 → 最小化回 dock；点其它 → 打开并抬升
         if let Some(i) = fb::dock_hit(x, y) {
+            if pressed && i == 0 {
+                // 桌面终端改由用户态 aterm 承担，内核那扇窗退役
+                crate::shell::request_term();
+                crate::kb::set_open(false);
+                want = true;
+                continue;
+            }
             if pressed {
                 if fb::win_state(i) == 1 && fb::focus() == i {
                     fb::minimize_win(i);

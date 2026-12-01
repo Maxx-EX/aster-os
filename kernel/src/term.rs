@@ -17,6 +17,9 @@ static mut CELLS: [[u16; COLS]; ROWS] = [[0; COLS]; ROWS];
 static mut ROW: usize = 0;
 static mut COL: usize = 0;
 static mut DIRTY: bool = true;
+/// 内核运行记录（`[GPU] …` / `[BLK] …` 这类方括号开头的行）只走串口，
+/// 不进屏幕终端缓冲：用户要的是干净的命令行，不是开机流水账。
+static mut HIDE_LINE: bool = false;
 static mut LAST_DRAW: u64 = 0;
 
 /// 脏行范围（含端点），配合 PERF-3 的行级增量重绘。
@@ -145,6 +148,18 @@ fn put(cell: u16) {
 /// 写一段文本（UTF-8）。串口那边每写一次就调一次这里。
 pub fn write(s: &str) {
     for ch in s.chars() {
+        unsafe {
+            if HIDE_LINE {
+                if ch == '\n' {
+                    HIDE_LINE = false;
+                }
+                continue;
+            }
+            if COL == 0 && ch == '[' {
+                HIDE_LINE = true;
+                continue;
+            }
+        }
         match ch {
             '\n' => newline(),
             '\r' => unsafe { COL = 0 },
