@@ -664,6 +664,28 @@ pub fn present() {
 
 /// 只推一块矩形（光标这种小面积更新）
 pub fn present_rect(x: u32, y: u32, w: u32, h: u32) {
+    unsafe {
+        if x >= FB_W || y >= FB_H || w == 0 || h == 0 {
+            return;
+        }
+        let rw = w.min(FB_W - x);
+        let rh = h.min(FB_H - y);
+        if !GPU_MODE && BACK_PA != 0 && REAL_PA != 0 && BACK_PA != REAL_PA {
+            // ramfb / mailbox：只把这块矩形从后台拷到真帧缓冲，别为 16px 光标搬 3 MiB
+            let stride = (FB_W * 4) as usize;
+            let row = (rw * 4) as usize;
+            let mut r = 0u32;
+            while r < rh {
+                let off = (r as usize) * stride + (x as usize) * 4;
+                core::ptr::copy_nonoverlapping(
+                    (BACK_PA as usize + off) as *const u8,
+                    (REAL_PA as usize + off) as *mut u8,
+                    row,
+                );
+                r += 1;
+            }
+        }
+    }
     crate::virtio_gpu::present_rect(x, y, w, h);
 }
 
@@ -1592,7 +1614,7 @@ pub fn cache_wall(ex3_short: &str) {
     fill_rect(0, 36, W, 1, 0x26292f);
     let mut hx = draw_text_ui(16, 10, "Aster", TEXT) + 10;
     hx = draw_text_ui(hx, 10, "星芒", TEXT2) + 14;
-    draw_text_ui(hx, 11, "v0.9.6  ARM64", DIM);
+    draw_text_ui(hx, 11, "v0.9.7  ARM64", DIM);
     let right = text_len_ui("EX3 ") + text_len_ui(ex3_short);
     draw_text_ui(W - right - 16, 11, "EX3 ", DIM);
     draw_text_ui(W - text_len_ui(ex3_short) - 16, 11, ex3_short, OK);

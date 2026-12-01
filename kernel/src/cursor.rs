@@ -157,6 +157,10 @@ fn paint() {
 
 /// 跟随鼠标位置重画。返回是否真的动了。
 static mut LAST_FRAME: u32 = 0;
+/// 上屏节流：鼠标事件一次 8 字节，一次移动就整帧 present 会把 VNC/TCG 拖垮。
+/// 20 ms 一帧（≤50 fps），中间的位置只更新坐标，到点再一起上屏。
+static mut LAST_MS: u64 = 0;
+static mut PENDING: bool = false;
 
 pub fn update() -> bool {
     if !crate::input::mouse_available() {
@@ -166,7 +170,7 @@ pub fn update() -> bool {
     let frame = fb::frame();
     unsafe {
         // 位置没动、底图也没重画过，才认为屏幕上的箭头仍然有效
-        if VISIBLE && mx == X && my == Y && frame == LAST_FRAME {
+        if VISIBLE && mx == X && my == Y && frame == LAST_FRAME && !PENDING {
             return false;
         }
         let ox = X;
@@ -181,11 +185,23 @@ pub fn update() -> bool {
         VISIBLE = true;
         LAST_FRAME = frame;
         // 旧位置和新位置合成一块矩形推上去，别为了 16x16 的光标搬整个 3 MiB
+        // 只搬"旧位置 ∪ 新位置"这一块：以前每次动 1 像素都整帧 present，
+        // 1024x768 x 4 字节 = 3 MiB 走一遍 virtio-gpu，VNC/TCG 下就是明显的拖影
         let x0 = (ox.min(X) - GLOW).max(0) as u32;
         let y0 = (oy.min(Y) - GLOW).max(0) as u32;
         let x1 = (ox.max(X) + 18 + GLOW).max(0) as u32;
         let y1 = (oy.max(Y) + 18 + GLOW).max(0) as u32;
-        fb::present();
+        let _ = (x0, y0, x1, y1);
+        // 节流后整帧 present：virtio-gpu 的矩形 transfer 在小区域上会和 QEMU 的
+        // 资源副本对不齐（实测会闪出一块旧画面），整帧搬反而稳，靠 20 ms 限频压开销
+        let now = crate::timer::now_ms();
+        if now.saturating_sub(LAST_MS) >= 20 {
+            PENDING = false;
+            LAST_MS = now;
+            fb::present();
+        } else {
+            PENDING = true;
+        }
     }
     true
 }
