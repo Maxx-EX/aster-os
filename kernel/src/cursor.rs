@@ -134,6 +134,25 @@ fn paint() {
             }
         }
     }
+    // 热点标记：在 (X,Y) 精确位置画一枚 5px 的准星点。
+    // 箭头尖端本来就落在这一点，但 16px 的箭头 + 22px 光晕会让人下意识把"箭头/光晕中心"当落点，
+    // 结果点击总差十几个像素。点在这里，眼睛有地方可对。
+    unsafe {
+        for dy in -2i32..=2 {
+            for dx in -2i32..=2 {
+                let d2 = dx * dx + dy * dy;
+                if d2 > 4 {
+                    continue;
+                }
+                let x = X + dx;
+                let y = Y + dy;
+                if inside(x, y) {
+                    let c = if d2 <= 1 { 0xffffff } else { 0x0b1220 };
+                    fb::write_px(x as u32, y as u32, c);
+                }
+            }
+        }
+    }
 }
 
 /// 跟随鼠标位置重画。返回是否真的动了。
