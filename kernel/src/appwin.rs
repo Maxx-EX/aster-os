@@ -11,18 +11,24 @@
 
 use crate::mmu;
 
-pub const W: u32 = 320;
-pub const H: u32 = 200;
+pub const W: u32 = 640;
+pub const H: u32 = 390;
 /// 当前这扇窗的实际尺寸（app 可以开小于 320×200 的窗）
 static mut CW: u32 = W;
 static mut CH: u32 = H;
 pub const TITLE_H: i32 = 26;
 pub const BORDER: i32 = 4;
 pub const FRAME_BYTES: u64 = (W as u64) * (H as u64) * 4;
+pub const FRAME_PAGES: usize = (FRAME_BYTES as usize + 4095) / 4096;
 
-/// 桌面上的位置（固定：右下角悬浮，不和四个内置窗口抢）
-const X: i32 = 636;
-const Y: i32 = 366;
+/// 桌面上的位置：按实际窗口大小居中（大窗不再固定右下角）
+static mut X: i32 = 636;
+static mut Y: i32 = 366;
+
+#[inline]
+fn wx() -> i32 { unsafe { X } }
+#[inline]
+fn wy() -> i32 { unsafe { Y } }
 
 static mut OPEN: bool = false;
 static mut OWNER: u32 = 0;
@@ -36,12 +42,12 @@ static mut EVT: usize = 0;
 static mut CLOSING: bool = false;
 /// 帧缓冲 64 页的物理地址缓存（内核在 EL1 下不能直接读用户 VA，
 /// 这里按 pa 访问：内核 identity 映射覆盖物理 RAM）
-static mut PAS: [u64; 64] = [0; 64];
+static mut PAS: [u64; 256] = [0; 256];
 // 文字层：app 自己不便带字模，1075 把字符串登记下来，compose 在内容之上用
 // UI 字体画出来；1076 每帧开头清空，app 重建自己的文字即可。
-const TXT_MAX: usize = 24;
-static mut TXT: [(i32, i32, usize, u32, [u8; 40]); TXT_MAX] =
-    [(0, 0, 0, 0, [0; 40]); TXT_MAX];
+const TXT_MAX: usize = 64;
+static mut TXT: [(i32, i32, usize, u32, [u8; 80]); TXT_MAX] =
+    [(0, 0, 0, 0, [0; 80]); TXT_MAX];
 static mut TXTN: usize = 0;
 
 pub fn is_open() -> bool {
@@ -53,8 +59,8 @@ pub fn text(x: i32, y: i32, s: &str, color: u32) {
         if TXTN >= TXT_MAX || s.is_empty() {
             return;
         }
-        let n = s.len().min(39);
-        let mut buf = [0u8; 40];
+        let n = s.len().min(79);
+        let mut buf = [0u8; 80];
         buf[..n].copy_from_slice(&s.as_bytes()[..n]);
         TXT[TXTN] = (x, y, n, color, buf);
         TXTN += 1;
@@ -106,6 +112,11 @@ pub fn create(title: &str, w: u32, h: u32) -> i64 {
         }
         CW = w;
         CH = h;
+        let (fw, fh) = crate::fb::desktop_size();
+        let ww = w as i32 + BORDER * 2;
+        let hh = h as i32 + TITLE_H + BORDER;
+        X = ((fw as i32 - ww) / 2).max(8);
+        Y = ((fh as i32 - hh) / 2 - 24).max(44);
         OPEN = true;
         OWNER = crate::sched::current_id();
         FOCUSED = true;
@@ -128,7 +139,7 @@ pub fn map() -> i64 {
         Some(s) => s,
         None => return -22,
     };
-    let mut pas = [0u64; 64];
+    let mut pas = [0u64; 256];
     if !mmu::map_win_buf(sp, &mut pas) {
         return -12;
     }
@@ -144,8 +155,8 @@ fn blit() {
     if !unsafe { OPEN } {
         return;
     }
-    let dx = (X + BORDER) as u32;
-    let dy = (Y + TITLE_H + BORDER) as u32;
+    let dx = (wx() + BORDER) as u32;
+    let dy = (wy() + TITLE_H + BORDER) as u32;
     let pas = unsafe { PAS };
     let (cw, ch) = unsafe { (CW as usize, CH as usize) };
     for y in 0..ch {
@@ -163,8 +174,8 @@ fn blit() {
 /// 文字层：app 的界面文字用内核 UI 字体，不占用户帧缓冲。
 /// compose 与 app 自己 present 都要画（app present 不走 UI 重绘）。
 fn draw_text_layer() {
-    let bx = X + BORDER;
-    let by = Y + TITLE_H + BORDER;
+    let bx = wx() + BORDER;
+    let by = wy() + TITLE_H + BORDER;
     unsafe {
         for i in 0..TXTN {
             let (tx, ty, n, c, buf) = TXT[i];
@@ -184,7 +195,7 @@ static mut SIMB: [u8; 24] = [0; 24];
 static mut SIMN: usize = 0;
 
 /// app 前台时串口字符被前台从 stdin 抢走，shell 的 `sim` 命令轮不到执行。
-/// 这里在 pump 里捎带解析 "sim click X Y"，把鼠标注入回真实状态机，
+/// 这里在 pump 里捎带解析 "sim click wx() wy()"，把鼠标注入回真实状态机，
 /// 保证无显示环境下 app 的鼠标链路也能自动化回归。
 fn sim_from_tty() -> Option<(i32, i32)> {
     if crate::tty::fg() == 0 {
@@ -339,20 +350,20 @@ pub fn hit(x: i32, y: i32) -> Option<Hit> {
     let (cw, ch) = unsafe { (CW as i32, CH as i32) };
     let ww = cw + BORDER * 2;
     let hh = ch + TITLE_H + BORDER;
-    if x < X || x > X + ww || y < Y || y > Y + hh {
+    if x < wx() || x > wx() + ww || y < wy() || y > wy() + hh {
         return None;
     }
     // 关闭圆点：标题栏右侧
-    let cxb = X + ww - 20;
-    let cyb = Y + TITLE_H / 2;
+    let cxb = wx() + ww - 20;
+    let cyb = wy() + TITLE_H / 2;
     if (x - cxb) * (x - cxb) + (y - cyb) * (y - cyb) <= 64 {
         return Some(Hit::Close);
     }
-    if y < Y + TITLE_H {
+    if y < wy() + TITLE_H {
         return Some(Hit::Title);
     }
-    let bx = x - (X + BORDER);
-    let by = y - (Y + TITLE_H + BORDER);
+    let bx = x - (wx() + BORDER);
+    let by = y - (wy() + TITLE_H + BORDER);
     if bx >= 0 && bx < cw && by >= 0 && by < ch {
         Some(Hit::Body(bx, by))
     } else {
@@ -402,16 +413,16 @@ pub fn compose() {
     let (cw, ch) = unsafe { (CW as i32, CH as i32) };
     let ww = cw + BORDER * 2;
     let hh = ch + TITLE_H + BORDER;
-    crate::fb::drop_shadow(X - 6, Y - 6, (ww + 12) as u32, (hh + 12) as u32, 12);
-    crate::fb::rounded_rect(X, Y, ww as u32, hh as u32, 12, 0x191c22);
+    crate::fb::drop_shadow(wx() - 6, wy() - 6, (ww + 12) as u32, (hh + 12) as u32, 12);
+    crate::fb::rounded_rect(wx(), wy(), ww as u32, hh as u32, 12, 0x191c22);
     // 标题栏
-    crate::fb::rounded_rect(X, Y, ww as u32, TITLE_H as u32, 10, 0x20242c);
+    crate::fb::rounded_rect(wx(), wy(), ww as u32, TITLE_H as u32, 10, 0x20242c);
     let t = unsafe { core::str::from_utf8(&TITLE[..TLEN]).unwrap_or("app") };
-    crate::fb::draw_text_ui((X + 12) as u32, (Y + 6) as u32, t, 0xdadde2);
+    crate::fb::draw_text_ui((wx() + 12) as u32, (wy() + 6) as u32, t, 0xdadde2);
     // 关闭圆点
-    crate::fb::circle(X + ww - 20, Y + TITLE_H / 2, 6, 0xe2705f, 255);
+    crate::fb::circle(wx() + ww - 20, wy() + TITLE_H / 2, 6, 0xe2705f, 255);
     // 外框（把用户帧的边压住，避免溢出）
-    crate::fb::frame_rect((X + BORDER - 1) as u32, (Y + TITLE_H + BORDER - 1) as u32, (cw + 2) as u32, (ch + 2) as u32, 0x2e333a);
+    crate::fb::frame_rect((wx() + BORDER - 1) as u32, (wy() + TITLE_H + BORDER - 1) as u32, (cw + 2) as u32, (ch + 2) as u32, 0x2e333a);
     blit(); // 外层 ui::redraw 随后会统一 fb::present()
     draw_text_layer();
 }

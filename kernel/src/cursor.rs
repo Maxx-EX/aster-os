@@ -23,7 +23,10 @@ const EDGE_MASK: [u16; 16] = [
 
 static mut X: i32 = 760;
 static mut Y: i32 = 600;
-static mut SAVED: [[u32; 16]; 16] = [[0; 16]; 16];
+/// 光效半径：箭头外面一圈柔和光晕（鼠标跟随光效）
+const GLOW: i32 = 22;
+const PATCH: usize = (GLOW as usize) * 2 + 16;
+static mut SAVED: [[u32; PATCH]; PATCH] = [[0; PATCH]; PATCH];
 static mut VISIBLE: bool = false;
 
 /// 桌面要重绘了：先把旧箭头擦回背景，再让整屏重画覆盖。
@@ -48,10 +51,10 @@ fn inside(x: i32, y: i32) -> bool {
 
 fn save() {
     unsafe {
-        for r in 0..16 {
-            for c in 0..16 {
-                let x = X + c as i32;
-                let y = Y + r as i32;
+        for r in 0..PATCH {
+            for c in 0..PATCH {
+                let x = X + c as i32 - GLOW;
+                let y = Y + r as i32 - GLOW;
                 SAVED[r][c] = if inside(x, y) { fb::read_px(x as u32, y as u32) } else { 0 };
             }
         }
@@ -60,10 +63,10 @@ fn save() {
 
 fn restore() {
     unsafe {
-        for r in 0..16 {
-            for c in 0..16 {
-                let x = X + c as i32;
-                let y = Y + r as i32;
+        for r in 0..PATCH {
+            for c in 0..PATCH {
+                let x = X + c as i32 - GLOW;
+                let y = Y + r as i32 - GLOW;
                 if inside(x, y) {
                     fb::write_px(x as u32, y as u32, SAVED[r][c]);
                 }
@@ -72,7 +75,43 @@ fn restore() {
     }
 }
 
+/// 柔和光晕：以箭头尖端为圆心，alpha 按平方衰减，颜色跟壁纸光晕同色系
+fn glow() {
+    unsafe {
+        let r2max = (GLOW * GLOW) as f32;
+        let mut dy = -GLOW;
+        while dy <= GLOW {
+            let mut dx = -GLOW;
+            while dx <= GLOW {
+                let x = X + dx;
+                let y = Y + dy;
+                if inside(x, y) {
+                    let d2 = (dx * dx + dy * dy) as f32;
+                    if d2 < r2max {
+                        let t = 1.0 - d2 / r2max;
+                        let a = (t * t * 0.85 * 255.0) as u32;
+                        if a > 2 {
+                            let base = fb::read_px(x as u32, y as u32);
+                            let br = (base >> 16) & 0xff;
+                            let bg = (base >> 8) & 0xff;
+                            let bb = base & 0xff;
+                            // 冷色光：偏青蓝（78,150,220），叠在背景上做加色混合
+                            let nr = (br + ((78u32 * a) / 255)).min(255);
+                            let ng = (bg + ((150u32 * a) / 255)).min(255);
+                            let nb = (bb + ((220u32 * a) / 255)).min(255);
+                            fb::write_px(x as u32, y as u32, (nr << 16) | (ng << 8) | nb);
+                        }
+                    }
+                }
+                dx += 1;
+            }
+            dy += 1;
+        }
+    }
+}
+
 fn paint() {
+    glow();
     unsafe {
         for r in 0..16usize {
             let er = EDGE_MASK[r];
@@ -123,10 +162,10 @@ pub fn update() -> bool {
         VISIBLE = true;
         LAST_FRAME = frame;
         // 旧位置和新位置合成一块矩形推上去，别为了 16x16 的光标搬整个 3 MiB
-        let x0 = ox.min(X).max(0) as u32;
-        let y0 = oy.min(Y).max(0) as u32;
-        let x1 = (ox.max(X) + 18).max(0) as u32;
-        let y1 = (oy.max(Y) + 18).max(0) as u32;
+        let x0 = (ox.min(X) - GLOW).max(0) as u32;
+        let y0 = (oy.min(Y) - GLOW).max(0) as u32;
+        let x1 = (ox.max(X) + 18 + GLOW).max(0) as u32;
+        let y1 = (oy.max(Y) + 18 + GLOW).max(0) as u32;
         fb::present();
     }
     true

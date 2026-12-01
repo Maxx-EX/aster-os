@@ -10,11 +10,13 @@
 #include <aster/stdio.h>
 #include <aster/sys.h>
 
-#define WIN_W 320
-#define WIN_H 200
-#define ROWS 10
-#define COLS 38
+/* P6-9：从 320×200 的小窗扩成 640×390 的真终端（帧缓冲 1 MiB / 256 页） */
+#define WIN_W 640
+#define WIN_H 390
+#define ROWS 20
+#define COLS 76
 #define SYS_WIN_CREATE 1070
+/* 640×390 的帧缓冲已经是 1 MiB，内核侧按 256 页铺 */
 #define SYS_WIN_MAP 1071
 #define SYS_WIN_PRESENT 1072
 #define SYS_WIN_POLL 1073
@@ -107,7 +109,7 @@ static void paint(void) {
     }
     ast_sys1(SYS_WIN_TEXT_CLEAR, 0);
     for (int i = 0; i < nline; i++) {
-        text_at(6, 4 + i * 17, lines[i]);
+        text_at(8, 6 + i * 18, lines[i]);
     }
     char pbuf[COLS + 6];
     int n = 0;
@@ -119,7 +121,7 @@ static void paint(void) {
     }
     pbuf[n++] = '_';
     pbuf[n] = 0;
-    text_at(6, 4 + nline * 17, pbuf);
+    text_at(8, 6 + nline * 18, pbuf);
     ast_sys3(SYS_WIN_PRESENT, 0, 0, 0);
 }
 

@@ -299,24 +299,12 @@ pub fn frosted_rect(x: i32, y: i32, w: u32, h: u32, tint: u32, alpha: u32, cell:
     while yy < h {
         let mut xx = 0u32;
         while xx < w {
-            let cx = (x + xx as i32 + cell as i32 / 2).clamp(0, f.w as i32 - 1) as u32;
-            let cy = (y + yy as i32 + cell as i32 / 2).clamp(0, f.h as i32 - 1) as u32;
-            let mut r = 0u32;
-            let mut g = 0u32;
-            let mut b = 0u32;
-            let step = cell as i32;
-            let pts = [(0i32, 0i32), (-step, 0), (step, 0), (0, -step), (0, step)];
-            for (dx, dy) in pts {
-                let sx = (cx as i32 + dx).clamp(0, f.w as i32 - 1) as u32;
-                let sy = (cy as i32 + dy).clamp(0, f.h as i32 - 1) as u32;
-                let c = read_wall(f, sx, sy);
-                r += (c >> 16) & 0xff;
-                g += (c >> 8) & 0xff;
-                b += c & 0xff;
-            }
-            r /= 5;
-            g /= 5;
-            b /= 5;
+            let cx = (x + xx as i32 + cell as i32 / 2).clamp(0, f.w as i32 - 1);
+            let cy = (y + yy as i32 + cell as i32 / 2).clamp(0, f.h as i32 - 1);
+            let c = blur_px(cx, cy);
+            let r = (c >> 16) & 0xff;
+            let g = (c >> 8) & 0xff;
+            let b = c & 0xff;
             let mr = (r * (255 - a) + tr * a) / 255;
             let mg = (g * (255 - a) + tg * a) / 255;
             let mb = (b * (255 - a) + tb * a) / 255;
@@ -1506,6 +1494,10 @@ pub fn set_win_pos(x: i32, y: i32) {
 }
 
 static mut WALL: [u32; 1024 * 768] = [0; 1024 * 768];
+/// 壁纸的 1/4 分辨率模糊缓存（256×192）。
+/// 毛玻璃直接采这块，比每帧对窗口面积做多抽样便宜一个数量级，
+/// 而且 4×4 块平均本身就是低通，玻璃下面透出来的光晕是糊开的而不是抖的。
+static mut WALL_BLUR: [u32; 256 * 192] = [0; 256 * 192];
 
 fn wall_addr() -> u64 {
     unsafe { core::ptr::addr_of!(WALL) as u64 }
@@ -1564,6 +1556,37 @@ pub fn cache_wall(ex3_short: &str) {
     glow_rect(620, 30, 420, 300, glow1, 14);
     glow_rect(60, 430, 380, 280, glow2, 12);
 
+    // 星野：一颗种子一路 LCG，每次开机同一片星空（不闪、不占运行开销）
+    let mut seed: u32 = 0x2f6b_1a7d;
+    let mut i = 0u32;
+    while i < 260 {
+        seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+        let sx = (seed >> 8) % W;
+        seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+        let sy = 38 + (seed >> 8) % (H - 100);
+        let bright = ((seed >> 20) & 0x3f) as u32 + 40;
+        // 亮度越低越偏冷蓝，亮星偏白
+        let c = if bright > 80 {
+            0xdfe9ff
+        } else if bright > 60 {
+            0x9fb4d8
+        } else {
+            0x5d6c88
+        };
+        fill_rect(sx, sy, 1, 1, c);
+        // 少量亮星给个十字星芒，别整片都是点
+        if bright > 86 {
+            fill_rect(sx.saturating_sub(2), sy, 5, 1, 0x8296bb);
+            fill_rect(sx, sy.saturating_sub(2), 1, 5, 0x8296bb);
+        }
+        i += 1;
+    }
+    // 三团大光晕，玻璃叠上去才有"雾里透光"
+    glow_rect(760, 120, 300, 260, 0x6fa8ff, 10);
+    glow_rect(180, 90, 260, 220, 0x3f6fd0, 9);
+
+    build_blur();
+
     // 顶栏
     fill_rect(0, 0, W, 36, TOPBAR);
     fill_rect(0, 36, W, 1, 0x26292f);
@@ -1588,6 +1611,77 @@ pub fn cache_wall(ex3_short: &str) {
     // 窗口格子由 draw_dock_items() 每帧画（打开/最小化状态会变）
 
     set_base(saved);
+}
+
+/// 4×4 块平均，把壁纸压成 256×192 的模糊底，供毛玻璃采样
+fn build_blur() {
+    let fw = W as usize;
+    let mut by = 0usize;
+    while by < 192 {
+        let mut bx = 0usize;
+        while bx < 256 {
+            let mut r = 0u32;
+            let mut g = 0u32;
+            let mut b = 0u32;
+            let mut dy = 0usize;
+            while dy < 4 {
+                let y = by * 4 + dy;
+                if y >= H as usize {
+                    break;
+                }
+                let mut dx = 0usize;
+                while dx < 4 {
+                    let x = bx * 4 + dx;
+                    if x >= fw {
+                        break;
+                    }
+                    let c = unsafe { WALL[y * fw + x] };
+                    r += (c >> 16) & 0xff;
+                    g += (c >> 8) & 0xff;
+                    b += c & 0xff;
+                    dx += 1;
+                }
+                dy += 1;
+            }
+            let v = (r / 16) << 16 | (g / 16) << 8 | (b / 16);
+            unsafe {
+                WALL_BLUR[by * 256 + bx] = v;
+            }
+            bx += 1;
+        }
+        by += 1;
+    }
+}
+
+/// 从模糊缓存里取一点（2×2 双线性近似，避免块感）
+fn blur_px(x: i32, y: i32) -> u32 {
+    let bx = (x.max(0) as u32) / 4;
+    let by = (y.max(0) as u32) / 4;
+    let x0 = bx.min(254) as usize;
+    let y0 = by.min(190) as usize;
+    unsafe {
+        let a = WALL_BLUR[y0 * 256 + x0];
+        let b = WALL_BLUR[y0 * 256 + x0 + 1];
+        let c = WALL_BLUR[(y0 + 1) * 256 + x0];
+        let d = WALL_BLUR[(y0 + 1) * 256 + x0 + 1];
+        let fx = ((x.max(0) as u32) % 4) as u32;
+        let fy = ((y.max(0) as u32) % 4) as u32;
+        let mix = |p: u32, q: u32, t: u32| -> u32 {
+            let pr = (p >> 16) & 0xff;
+            let qr = (q >> 16) & 0xff;
+            let pg = (p >> 8) & 0xff;
+            let qg = (q >> 8) & 0xff;
+            let pb = p & 0xff;
+            let qb = q & 0xff;
+            let r = (pr * (4 - t) + qr * t) / 4;
+            let g = (pg * (4 - t) + qg * t) / 4;
+            let bl = (pb * (4 - t) + qb * t) / 4;
+            (r << 16) | (g << 8) | bl
+        };
+        let top = mix(a, b, fx);
+        let bot = mix(c, d, fx);
+        mix(top, bot, fy)
+    }
 }
 
 /// 把静态层的一段拷回屏幕。拖拽时只拷两块矩形，不用整屏重算
@@ -2192,7 +2286,7 @@ fn draw_one_layer(i: usize, shadow: bool) {
         return;
     }
     set_layer(lp, w.w, w.h, w.x, w.y);
-    frosted_rect(w.x, w.y, w.w, w.h, WIN_BG, 232, 6);
+    frosted_rect(w.x, w.y, w.w, w.h, WIN_BG, 204, 8);
     frosted_corners(w.x, w.y, w.w, w.h, 14);
     draw_title(i, w, active, title);
     draw_body(i, w);
@@ -2207,7 +2301,7 @@ fn draw_one_ex(i: usize, shadow: bool) {
     let title = win_title(i);
 
     if !shadow {
-        frosted_rect(w.x, w.y, w.w, w.h, WIN_BG, 232, 6);
+        frosted_rect(w.x, w.y, w.w, w.h, WIN_BG, 204, 8);
         frosted_corners(w.x, w.y, w.w, w.h, 14);
         draw_title(i, w, active, title);
         draw_body(i, w);
@@ -2232,7 +2326,7 @@ fn draw_one_ex(i: usize, shadow: bool) {
         0x000000,
         if active { 22 } else { 16 },
     );
-    frosted_rect(w.x, w.y, w.w, w.h, WIN_BG, 232, 6);
+    frosted_rect(w.x, w.y, w.w, w.h, WIN_BG, 204, 8);
     frosted_corners(w.x, w.y, w.w, w.h, 14);
 
     draw_title(i, w, active, title);
