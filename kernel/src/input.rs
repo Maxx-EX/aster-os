@@ -75,6 +75,11 @@ const BTN_RIGHT: u16 = 0x111;
 const BTN_MIDDLE: u16 = 0x112;
 
 static mut MX: i32 = 760;
+/// 相对鼠标的增益：真实鼠标/USB 透传给的位移常常"太肉"，1.0 走 1 像素在 1024 宽的屏上像拖泥带水
+const REL_GAIN_NUM: i32 = 10;
+const REL_GAIN_DEN: i32 = 10;
+static mut REMX: i32 = 0;
+static mut REMY: i32 = 0;
 static mut MY: i32 = 600;
 static mut MBTN: u8 = 0;
 
@@ -367,19 +372,30 @@ fn mouse_event(typ: u16, code: u16, val: u32) {
             // val 是相对位移，可能为负（u32 回绕）
             let d = val as i32;
             match code {
-                0 => unsafe { MX = (MX + d).clamp(0, 1023) },
-                1 => unsafe { MY = (MY + d).clamp(0, 767) },
+                0 => unsafe {
+                    let acc = d * REL_GAIN_NUM + REMX;
+                    MX = (MX + acc / REL_GAIN_DEN).clamp(0, crate::fb::width() as i32 - 1);
+                    REMX = acc % REL_GAIN_DEN;
+                },
+                1 => unsafe {
+                    let acc = d * REL_GAIN_NUM + REMY;
+                    MY = (MY + acc / REL_GAIN_DEN).clamp(0, crate::fb::height() as i32 - 1);
+                    REMY = acc % REL_GAIN_DEN;
+                },
                 REL_WHEEL => unsafe { WHEEL = (WHEEL - d).clamp(-50, 50) },
                 REL_HWHEEL => {}
                 _ => {}
             }
         }
         EV_ABS => {
-            // 绝对坐标设备（QEMU virtio-tablet / VNC 指针）：0..32767 映射到屏幕
-            let v = (val as u64).min(32767) as i64;
+            // 绝对坐标设备（QEMU virtio-tablet / VNC 指针）：0..32767 映射到"当下这块屏幕"
+            // 以前把 1024x768 写死，换成别的分辨率（比如 1280x800 的云桌面）就整片偏掉
+            let w = crate::fb::width() as i64;
+            let h = crate::fb::height() as i64;
+            let v = (val as i64).clamp(0, 32767);
             match code {
-                ABS_X => unsafe { MX = ((v * 1023) / 32767) as i32 },
-                ABS_Y => unsafe { MY = ((v * 767) / 32767) as i32 },
+                ABS_X => unsafe { MX = ((v * (w - 1)) / 32767).clamp(0, w - 1) as i32 },
+                ABS_Y => unsafe { MY = ((v * (h - 1)) / 32767).clamp(0, h - 1) as i32 },
                 _ => {}
             }
         }
@@ -589,8 +605,8 @@ pub fn take_click() -> Option<(i32, i32, bool)> {
 
 pub fn inject_move_to(x: i32, y: i32) {
     unsafe {
-        MX = x.clamp(0, 1023);
-        MY = y.clamp(0, 767);
+        MX = x.clamp(0, crate::fb::width() as i32 - 1);
+        MY = y.clamp(0, crate::fb::height() as i32 - 1);
     }
     crate::cursor::invalidate();
 }
