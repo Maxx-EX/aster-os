@@ -1860,6 +1860,8 @@ pub fn minimize_win(i: usize) {
 }
 
 /// 最大化/还原：记住原几何，铺到桌面可用区（让出顶栏与 dock）
+pub fn is_max(i: usize) -> bool { unsafe { MAXED[i] } }
+
 pub fn toggle_max(i: usize) {
     win_touch_all();
     ask_shadow();

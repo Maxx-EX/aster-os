@@ -22,6 +22,17 @@ static mut TOTAL: u32 = 0;
 static mut VIEW_H: u32 = 0;
 static mut VIEW_W: u32 = 0;
 
+// 地址栏可编辑 + 后退历史（电脑模式的基本手感）
+static mut EDITING: bool = false;
+static mut SEL: bool = false; // 全选态：点进地址栏时选中整条，第一次输入就覆盖
+static mut BUF: [u8; 160] = [0; 160];
+static mut BLEN: usize = 0;
+const HIST_MAX: usize = 8;
+static mut HURL: [[u8; 96]; HIST_MAX] = [[0; 96]; HIST_MAX];
+static mut HN: [usize; HIST_MAX] = [0; HIST_MAX];
+static mut HCUR: usize = 0;
+static mut HCNT: usize = 0;
+
 fn row_h(kind: u8) -> u32 {
     match kind {
         1 => 34,
@@ -267,8 +278,124 @@ fn err_page(msg: &str) {
     fb::win_touch(3);
 }
 
-/// 打开地址：`10.0.2.2:8088/` 或 `http://10.0.2.2:8088/x`
+pub fn editing() -> bool { unsafe { EDITING } }
+
+/// 点地址栏：把当前地址原样放进输入框，光标在末尾
+pub fn begin_edit() {
+    unsafe {
+        let cur = url_str();
+        BLEN = 0;
+        for b in cur.as_bytes() {
+            if BLEN + 2 >= BUF.len() { break; }
+            BUF[BLEN] = *b;
+            BLEN += 1;
+        }
+        EDITING = true;
+        SEL = true;
+    }
+    fb::win_touch(3);
+}
+
+pub fn cancel_edit() {
+    unsafe { EDITING = false; }
+    fb::win_touch(3);
+}
+
+/// 地址栏按键：返回是否消费。Enter 打开、Esc 取消、退格删一个字符。
+pub fn key(c: u8) -> bool {
+    unsafe {
+        if !EDITING {
+            return false;
+        }
+        match c {
+            0x1b => {
+                EDITING = false;
+                SEL = false;
+            }
+            b'\r' | b'\n' => {
+                EDITING = false;
+                SEL = false;
+                if BLEN > 0 {
+                    let mut sv = [0u8; 160];
+                    sv[..BLEN].copy_from_slice(&BUF[..BLEN]);
+                    // 打开失败也要把地址留在栏里，方便改了再试
+                    open_addr(core::str::from_utf8(&sv[..BLEN]).unwrap_or(""));
+                }
+            }
+            0x7f | 0x08 => {
+                if SEL { BLEN = 0; SEL = false; }
+                else if BLEN > 0 { BLEN -= 1; }
+            }
+            _ => {
+                if (0x20..=0x7e).contains(&c) && BLEN + 1 < BUF.len() {
+                    if SEL { BLEN = 0; SEL = false; }
+                    BUF[BLEN] = c;
+                    BLEN += 1;
+                }
+            }
+        }
+    }
+    fb::win_touch(3);
+    true
+}
+
+fn hist_push(u: &str) {
+    unsafe {
+        // 在当前位置之后写入，并把旧的"前进"记录截掉
+        if HCNT > 0 && HCUR + 1 < HCNT {
+            HCNT = HCUR + 1;
+        }
+        if HCNT == HIST_MAX {
+            // 满了整体左移一格
+            for i in 1..HIST_MAX {
+                HURL[i - 1] = HURL[i];
+                HN[i - 1] = HN[i];
+            }
+            HCNT = HIST_MAX - 1;
+        }
+        let idx = HCNT;
+        HURL[idx] = [0; 96];
+        HN[idx] = 0;
+        for b in u.as_bytes() {
+            if HN[idx] + 1 >= 96 { break; }
+            HURL[idx][HN[idx]] = *b;
+            HN[idx] += 1;
+        }
+        HCUR = idx;
+        HCNT += 1;
+    }
+}
+
+pub fn can_back() -> bool { unsafe { HCUR > 0 } }
+
+pub fn back() -> bool {
+    if !can_back() {
+        return false;
+    }
+    unsafe {
+        HCUR -= 1;
+        let n = HN[HCUR];
+        let u = core::str::from_utf8(&HURL[HCUR][..n]).unwrap_or("");
+        let mut sv = [0u8; 96];
+        sv[..n].copy_from_slice(&HURL[HCUR][..n]);
+        let _ = u;
+        open_addr_ex(core::str::from_utf8(&sv[..n]).unwrap_or(""), false)
+    }
+}
+
+/// 打开地址：`10.0.2.2:8088/`、`http://…`，也认 `aster://home`
 pub fn open_addr(addr: &str) -> bool {
+    open_addr_ex(addr, true)
+}
+
+pub fn open_addr_ex(addr: &str, push: bool) -> bool {
+    // https 目前只有基础件，握手还没接——这里如实说清楚，不假装能开
+    if let Some(rest) = addr.strip_prefix("https://") {
+        set_url(addr);
+        err_page("https 需要 TLS 握手，这一步还没接。先用 http:// 的站点（或本机测试页）。");
+        if push { hist_push(addr); }
+        return false;
+    }
     let a = if let Some(p) = addr.find("://") {
         &addr[p + 3..]
     } else {
@@ -333,6 +460,7 @@ pub fn open_addr(addr: &str) -> bool {
     load_images();
     relayout();
     set_url(addr);
+    if push { hist_push(addr); }
     set_title_from_doc();
     unsafe {
         STATUS = 0;
@@ -376,13 +504,33 @@ pub fn draw(x: u32, y: u32, w: u32, h: u32) {
 
     // 地址栏：[首页] 地址 网址 …… 标题 ●就绪
     fb::fill_rect(x + 8, y + 3, w - 16, 1, 0x2a2f37);
-    let home_x = x + 10;
+    let back_x = x + 10;
+    let back_on = can_back();
+    fb::draw_text_ui(back_x, y + 9, "< 后退", if back_on { fb::ACCENT } else { fb::DIM });
+    let home_x = x + 58;
     fb::draw_text_ui(home_x, y + 9, "首页", fb::ACCENT);
     fb::fill_rect(home_x + 40, y + 7, 1, 16, 0x2a2f37);
     let u = url_str();
     fb::draw_text_ui(home_x + 48, y + 9, "地址 ", fb::DIM);
     let ulen = home_x + 48 + fb::text_len_ui("地址 ");
-    fb::draw_text_ui(ulen, y + 9, u, fb::TEXT);
+    unsafe {
+        if EDITING {
+            let b = core::str::from_utf8(&BUF[..BLEN]).unwrap_or("");
+            fb::fill_rect(ulen - 2, y + 5, (w - (ulen - x) - 90).min(600), 22, 0x1b2430);
+            if SEL && BLEN > 0 {
+                // 全选态：整条地址铺一层选中色，和 PC 浏览器点地址栏一致
+                fb::fill_rect(ulen, y + 7, fb::text_len_ui(b) + 2, 18, 0x2f5d86);
+            }
+            fb::draw_text_ui(ulen + 2, y + 9, b, fb::TEXT);
+            let cx = ulen + 2 + fb::text_len_ui(b);
+            fb::fill_rect(cx + 1, y + 9, 1, 16, fb::ACCENT);
+            if BLEN == 0 {
+                fb::draw_text_ui(ulen + 2, y + 9, "输入网址后回车", fb::DIM);
+            }
+        } else {
+            fb::draw_text_ui(ulen, y + 9, u, fb::TEXT);
+        }
+    }
     let st = unsafe { STATUS };
     let (dot, lab) = match st {
         1 => (fb::WARN, "加载中"),

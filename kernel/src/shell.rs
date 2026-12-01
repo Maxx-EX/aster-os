@@ -50,12 +50,24 @@ fn read_line(buf: &mut [u8]) -> usize {
             crate::net::poll();
             crate::input::poll();
             crate::ui::tick();
+            // 浏览器聚焦 + 地址栏在编辑：字符属于地址栏，不能落进 shell
+            if crate::fb::focus() == 3 && crate::web::editing() {
+                while let Some(ch) = crate::input::read_char() {
+                    crate::web::key(ch);
+                }
+            }
             if let Some(ch) = crate::input::read_char() {
                 c = ch;
                 break;
             }
             if uart::rx_ready() {
-                c = uart::getc().unwrap_or(0);
+                let u = uart::getc().unwrap_or(0);
+                // 串口/物理串口也是键盘，地址栏在编辑就归它
+                if crate::fb::focus() == 3 && crate::web::editing() {
+                    crate::web::key(u);
+                    continue;
+                }
+                c = u;
                 break;
             }
             core::hint::spin_loop();

@@ -99,6 +99,16 @@ pub fn tick() {
 /// 控件页的键盘：只在设置窗口聚焦、无前台任务时把字符交给 uilab
 fn handle_lab_keys() -> bool {
     let mut want = false;
+    // 浏览器聚焦时，地址栏编辑态接管键盘；不在编辑就原样留给终端
+    if fb::focus() == 3 {
+        if crate::web::editing() {
+            while let Some(c) = input::read_char() {
+                crate::web::key(c);
+                want = true;
+            }
+        }
+        return want;
+    }
     // 用户 app 有焦点时先把字符交给它（事件队列），其余照旧
     if crate::appwin::focused() {
         while let Some(c) = input::read_char() {
@@ -181,6 +191,10 @@ fn handle_mouse() -> bool {
                     fb::minimize_win(i);
                 } else {
                     fb::show_win(i);
+                    // 浏览器按 PC 习惯一开就铺满桌面可用区
+                    if i == 3 && !fb::is_max(3) {
+                        fb::toggle_max(3);
+                    }
                 }
                 crate::kb::set_open(false);
                 want = true;
@@ -209,16 +223,25 @@ fn handle_mouse() -> bool {
                     crate::kb::set_open(true);
                     want = true;
                 }
-                // 浏览器地址栏左侧的"首页"：点一下回内置起始页
-                if i == 3
-                    && y >= w0.y + 44
-                    && y <= w0.y + 82
-                    && x >= w0.x + 14
-                    && x <= w0.x + 52
-                {
-                    crate::web::open_home();
-                    want = true;
-                    continue;
+                // 浏览器地址栏：后退 / 首页 / 点地址进编辑态
+                if i == 3 && y >= w0.y + 44 && y <= w0.y + 82 {
+                    if x >= w0.x + 8 && x <= w0.x + 52 {
+                        if crate::web::back() {
+                            want = true;
+                            continue;
+                        }
+                    } else if x >= w0.x + 56 && x <= w0.x + 96 {
+                        crate::web::open_home();
+                        want = true;
+                        continue;
+                    } else if x > w0.x + 100 && x < w0.x + w0.w as i32 - 70 {
+                        crate::web::begin_edit();
+                        if !crate::kb::open() {
+                            crate::kb::set_open(true);
+                        }
+                        want = true;
+                        continue;
+                    }
                 }
                 // 浏览器内容区：带 href 的行先记下目标，松手时没怎么动才跳，
                 // 这样手指压着链接也能上下拖动滚动
