@@ -46,6 +46,10 @@ pub fn tick() {
     }
 
     let mut want = handle_mouse();
+    // 窗口弹出的微缩放：动效期间每帧都要重画（几何在变，绘制管线自会重贴那层）
+    if fb::animate() {
+        want = true;
+    }
 
     // 滚轮：指针落在设置窗里才滚设置页（包页 3 行、格式页翻页）
     let wheel = input::take_wheel();

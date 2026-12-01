@@ -1629,6 +1629,71 @@ pub fn restore_wall(x: u32, y: u32, w: u32, h: u32) {
     }
 }
 
+// ---------------- 窗口弹出动效（微缩放 0.92 → 1.0） ----------------
+// 只在"窗口第一次露脸 / 从 dock 还原"的 220 ms 内改几何，
+// 绘制管线本来就会因为 geo_changed 重画那一层，不需要额外的动画通道。
+static mut ANIM_T0: [u64; NWIN] = [0; NWIN];
+static mut ANIM_TO: [Win; NWIN] = [Win { x: 0, y: 0, w: 0, h: 0, open: false }; NWIN];
+
+pub fn anim_start(i: usize) {
+    let to = unsafe { WINS[i] };
+    if to.w < 120 || to.h < 100 {
+        return;
+    }
+    unsafe {
+        ANIM_TO[i] = to;
+        ANIM_T0[i] = crate::timer::now_ms() + 1; // 0 是"没在动"的哨兵
+        WINS[i] = scaled(to, 0.92);
+    }
+}
+
+fn scaled(to: Win, s: f32) -> Win {
+    let w = ((to.w as f32) * s) as u32;
+    let h = ((to.h as f32) * s) as u32;
+    Win {
+        x: to.x + ((to.w - w) / 2) as i32,
+        y: to.y + ((to.h - h) / 2) as i32,
+        w,
+        h,
+        open: to.open,
+    }
+}
+
+/// 每帧推进一次；返回 true 表示还在动（调用方要重画）
+pub fn animate() -> bool {
+    let now = crate::timer::now_ms();
+    let mut active = false;
+    for i in 0..NWIN {
+        let t0 = unsafe { ANIM_T0[i] };
+        if t0 == 0 {
+            continue;
+        }
+        let to = unsafe { ANIM_TO[i] };
+        if now < t0 {
+            active = true;
+            continue;
+        }
+        let dt = now - t0;
+        if dt >= 220 {
+            unsafe {
+                WINS[i] = to;
+                ANIM_T0[i] = 0;
+            }
+            ask_shadow();
+            continue;
+        }
+        // ease-out：先快后慢，缩放尾巴收得干净
+        let p = (dt as f32) / 220.0;
+        let e = 1.0 - (1.0 - p) * (1.0 - p);
+        let s = 0.92 + 0.08 * e;
+        unsafe {
+            WINS[i] = scaled(to, s);
+        }
+        active = true;
+    }
+    active
+}
+
 static mut LAST_TASKS: u32 = 0;
 static mut LAST_KB: u64 = 0;
 
@@ -1953,6 +2018,7 @@ pub fn show_win(i: usize) {
         WINS[i].open = true;
         MINED[i] = false;
     }
+    anim_start(i);
     // 浏览器第一次露脸就先装一页内置首页，别让地址栏和内容区空着
     if i == 3 && crate::web::url_str().is_empty() {
         crate::web::open_home();
