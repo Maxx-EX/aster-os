@@ -650,6 +650,22 @@ pub fn init() -> bool {
 
 /// 把当前帧推上屏幕。ramfb 由 QEMU 自己采样，这里是空操作；
 /// virtio-gpu 需要显式 transfer + flush，也正因为如此帧才完整。
+/// 把后台缓冲整块抹成底色：开机动画的残影可能留在 BACK 或壁纸缓存里，
+/// 进桌面前强制重建一次，别让"Splash 字样"糊在桌面上（实测就是这一块）。
+pub fn wipe_back() {
+    unsafe {
+        if BACK_PA != 0 {
+            let n = (FB_W * FB_H * 4) as usize;
+            let mut i = 0usize;
+            while i < n {
+                core::ptr::write_volatile((BACK_PA as usize + i) as *mut u32, 0x0014_1619);
+                i += 4;
+            }
+        }
+    }
+    ask_wall();
+}
+
 pub fn present() {
     unsafe {
         // GPU 模式：resource 就挂在 BACK_PA 上，transfer 直接读它，不用拷
@@ -1614,7 +1630,7 @@ pub fn cache_wall(ex3_short: &str) {
     fill_rect(0, 36, W, 1, 0x26292f);
     let mut hx = draw_text_ui(16, 10, "Aster", TEXT) + 10;
     hx = draw_text_ui(hx, 10, "星芒", TEXT2) + 14;
-    draw_text_ui(hx, 11, "v0.9.7  ARM64", DIM);
+    draw_text_ui(hx, 11, "v1.0.0  ARM64", DIM);
     let right = text_len_ui("EX3 ") + text_len_ui(ex3_short);
     draw_text_ui(W - right - 16, 11, "EX3 ", DIM);
     draw_text_ui(W - text_len_ui(ex3_short) - 16, 11, ex3_short, OK);

@@ -307,7 +307,26 @@ pub fn present_rect(x: u32, y: u32, w: u32, h: u32) {
     if rw == 0 || rh == 0 {
         return;
     }
-    if transfer(RES_ID, x, y, rw, rh) && flush(RES_ID, x, y, rw, rh) {
+    // QEMU 的 TRANSFER_TO_HOST_2D 里 offset 才是"源起点"：只给 x/y 而 offset=0，
+    // 它会把资源左上角那块搬过来（实测光标块里出现顶栏的 "Aster" 字样）。
+    // 所以这里把源偏移算进 offset，矩形坐标归零，flush 仍用真实位置。
+    let off = (y as u64) * (fw as u64) * 4 + (x as u64) * 4;
+    if transfer_at(RES_ID, off, rw, rh) && flush(RES_ID, x, y, rw, rh) {
         unsafe { PRESENTS += 1 };
+    }
+}
+
+fn transfer_at(id: u32, off: u64, w: u32, h: u32) -> bool {
+    hdr(CMD_TRANSFER);
+    w32(24, 0);
+    w32(28, 0);
+    w32(32, w);
+    w32(36, h);
+    w64(40, off);
+    w32(48, id);
+    w32(52, 0);
+    match unsafe { ctrl(56) } {
+        Ok(t) if t == RESP_OK_NODATA => true,
+        _ => false,
     }
 }

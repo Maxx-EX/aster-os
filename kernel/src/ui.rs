@@ -139,6 +139,11 @@ fn handle_lab_keys() -> bool {
 }
 
 pub fn redraw() {
+    crate::cursor::forget();
+    // 关键：每次整屏重画都把壁纸整块贴回。以前只贴"脏区"，光标擦除留下的
+    // 旧像素（开机那一刻存下的 Splash）不在脏区里，于是一直留在后台缓冲里，
+    // 被保存成"底图"后再贴出来 —— 就是那块跟着鼠标跑的 Aster 字。
+    fb::ask_wall();
     crate::shell::render_dashboard();
     // 用户 app 的窗口画在最后（最上层）
     crate::appwin::compose();

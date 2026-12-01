@@ -189,6 +189,56 @@ static void cmd_ls(void) {
     out(t);
 }
 
+
+/* apps：把根目录里 .asp 应用包挑出来——用户态自己读目录，不靠内核 shell */
+static void cmd_apps(void) {
+    long fd = ast_open("/", 0);
+    if (fd < 0) {
+        out("apps: 打不开根目录");
+        return;
+    }
+    unsigned char buf[32 * 16];
+    int n, cnt = 0;
+    char row[COLS + 2];
+    int rl = 0;
+    row[0] = 0;
+    out("AFS 里的应用包（launch 由内核 shell 拉起）：");
+    while ((n = (int)ast_sys3(SYS_READDIR, fd, (long)buf, sizeof(buf))) > 0) {
+        int per = n / 32;
+        for (int i = 0; i < per; i++) {
+            unsigned char *e = buf + i * 32;
+            int nl = e[6] | (e[7] << 8);
+            if (nl < 5 || nl > 24) {
+                continue;
+            }
+            if (!(e[8 + nl - 4] == '.' && e[8 + nl - 3] == 'a' && e[8 + nl - 2] == 's' &&
+                  e[8 + nl - 1] == 'p')) {
+                continue;
+            }
+            if (rl + nl + 1 > COLS) {
+                row[rl] = 0;
+                out(row);
+                rl = 0;
+            }
+            if (rl > 0) {
+                row[rl++] = ' ';
+            }
+            for (int k = 0; k < nl; k++) {
+                row[rl++] = (char)e[8 + k];
+            }
+            cnt++;
+        }
+    }
+    ast_sys1(SYS_CLOSE, fd);
+    if (rl > 0) {
+        row[rl] = 0;
+        out(row);
+    }
+    if (cnt == 0) {
+        out("(0 个，镜像里应该带 helloapp/afiles/appdemo/aterm)");
+    }
+}
+
 static void cmd_cat(const char *name) {
     long fd = ast_open(name, 0);
     if (fd < 0) {
@@ -337,6 +387,7 @@ static void run(const char *s) {
         out("  mem           内存与帧缓冲");
         out("  formats       支持的 21 种格式（读 /formats.txt）");
         out("  pkg [词]      包索引 310 个（读 /pkgs.txt，可过滤）");
+        out("  apps          列出 AFS 里的 .asp 应用包");
         out("  clear         清屏");
         out("  exit          关窗退出");
         out("ash 还在桌面终端窗口（真 tty + fork/exec）");
@@ -353,6 +404,10 @@ static void run(const char *s) {
     if (eqs(s, "exit") || eqs(s, "quit")) {
         ast_sys1(SYS_WIN_CLOSE, 0);
         ast_sys1(SYS_EXIT, 0);
+        return;
+    }
+    if (eqs(s, "apps")) {
+        cmd_apps();
         return;
     }
     if (eqs(s, "formats")) {
@@ -382,7 +437,7 @@ static void run(const char *s) {
         return;
     }
     if (eqs(s, "mem")) {
-        out("帧缓冲 256 KiB · 应用窗 320x200");
+        out("帧缓冲 1 MiB · 应用窗 640x390");
         out("物理页池 32768 页（128 MiB）");
         return;
     }

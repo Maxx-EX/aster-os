@@ -32,6 +32,15 @@ static mut VISIBLE: bool = false;
 /// 桌面要重绘了：先把旧箭头擦回背景，再让整屏重画覆盖。
 /// 只置一个 false 是不够的——旧的箭头像素还留在后台帧里，
 /// 随后一次 present 就会把它推到屏幕上，形成"一串光标"的残影。
+/// 整屏重画之前用：丢掉已保存的底图，但**不要**把它写回屏幕。
+/// 否则开机那一刻存下的旧底图（Splash 字样）会在桌面画好之后被贴回去，
+/// 屏幕上就残留一块"Aster"。VISIBLE=false 之后下一拍 update 会重新 save 最新底图。
+pub fn forget() {
+    unsafe {
+        VISIBLE = false;
+    }
+}
+
 pub fn invalidate() {
     unsafe {
         if VISIBLE {
@@ -175,6 +184,12 @@ pub fn update() -> bool {
         }
         let ox = X;
         let oy = Y;
+        // 桌面整屏重画过（frame 变了）：底图已换新，绝不能把旧 PATCH 贴回去。
+        // 以前这里照旧 restore，而 restore 之后紧接着 save 又把刚贴回的旧像素
+        // 当成"新底图"存下 → 一次中毒，此后每帧都在画那块旧 Splash。
+        if frame != LAST_FRAME {
+            VISIBLE = false;
+        }
         if VISIBLE {
             restore();
         }
@@ -191,14 +206,14 @@ pub fn update() -> bool {
         let y0 = (oy.min(Y) - GLOW).max(0) as u32;
         let x1 = (ox.max(X) + 18 + GLOW).max(0) as u32;
         let y1 = (oy.max(Y) + 18 + GLOW).max(0) as u32;
-        let _ = (x0, y0, x1, y1);
-        // 节流后整帧 present：virtio-gpu 的矩形 transfer 在小区域上会和 QEMU 的
-        // 资源副本对不齐（实测会闪出一块旧画面），整帧搬反而稳，靠 20 ms 限频压开销
+        let w = x1.saturating_sub(x0);
+        let h = y1.saturating_sub(y0);
         let now = crate::timer::now_ms();
-        if now.saturating_sub(LAST_MS) >= 20 {
+        if now.saturating_sub(LAST_MS) >= 12 {
             PENDING = false;
             LAST_MS = now;
-            fb::present();
+            // 只搬光标这一块（旧∪新），1024x768 整帧是 3 MiB，这块通常不到 10 KiB
+            fb::present_rect(x0, y0, w, h);
         } else {
             PENDING = true;
         }

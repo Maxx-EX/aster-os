@@ -298,6 +298,10 @@ pub extern "C" fn kernel_main(bi: *const BootInfo) -> ! {
 
     let tag = ex3::EX3_TAG;
     fb::cache_wall(&tag[tag.len().saturating_sub(8)..]);
+    // 开机动画可能在 BACK / 壁纸缓存里留下字与框：重建缓存 + 抹净后台，再画桌面
+    fb::recache_wall();
+    fb::wipe_back();
+    crate::cursor::forget();
     shell::render_dashboard();
     // P5-6f：把格式表与包索引导出成 AFS 文本（应用窗终端 aterm 的 formats / pkg 读它）
     if crate::blk::available() {
