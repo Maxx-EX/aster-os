@@ -134,10 +134,10 @@ pub mod user_va {
     /// 库槽数量：每槽 12 KiB 代码 + 32 KiB 数据，相邻槽间隔 0xB000
     // EL0 链接器：内核把 .so 原文摊在这块，用户态自己解析、自己打重定位
     /// P5-5 应用框架：用户窗口的帧缓冲（EL0 可读写，内核 present 时按物理页搬）
-    pub const WIN_BUF: u64 = 0x4450_0000;
-    /// 1 MiB = 256 页：够 640×390 的应用窗（320×200 那版只用 64 页）
-    pub const WIN_BUF_SIZE: u64 = 0x100000;
-    pub const WIN_BUF_PAGES: usize = 256;
+    pub const WIN_BUF: u64 = 0x4480_0000;
+    /// 2 MiB = 512 页：720×480 的窗口（1.38 MB）也放得下
+    pub const WIN_BUF_SIZE: u64 = 0x200000;
+    pub const WIN_BUF_PAGES: usize = 512;
     pub const LOAD_BUF: u64 = 0x4445_2000;
     pub const LOAD_BUF_SIZE: u64 = 0x4000;   // 16 KiB，够放常见 .so
 
@@ -336,6 +336,7 @@ pub struct Space {
     pub l1: u64,
     pub l2: u64,
     pub l3: u64,
+    pub l3w: u64,
     pub code: u64,
     pub data: u64,
     pub stack: u64,
@@ -353,6 +354,7 @@ impl Space {
         l1: 0,
         l2: 0,
         l3: 0,
+        l3w: 0,
         code: 0,
         data: 0,
         stack: 0,
@@ -396,6 +398,7 @@ pub fn new_space() -> Option<Space> {
 
     let idx = ((user_va::CODE - (1u64 << 30)) / (2 << 20)) as usize; // 34
     nl2[idx] = table_desc(l3);
+
 
     // 代码：EL0/EL1 都只读但可执行（AP=0b11 + UXN=0）。内核加载镜像时
     // 走的是内核自己那张表的 2 MiB 块映射（EL1 RW），照样写得进去。
@@ -483,6 +486,7 @@ pub fn new_space() -> Option<Space> {
         l1,
         l2,
         l3,
+        l3w: 0,
         code,
         data,
         stack,
@@ -572,11 +576,33 @@ pub fn map_win_buf(sp: &mut Space, pas: &mut [u64; user_va::WIN_BUF_PAGES]) -> b
         return false;
     }
     let vi = 4 + 2 * user_va::LIB_SLOTS;
+    if sp.l3w == 0 {
+        let pa = match crate::frame::alloc() { Some(p) => p, None => return false };
+        unsafe { core::ptr::write_bytes(pa as *mut u8, 0, 0x1000) };
+        sp.l3w = pa;
+        let iw = ((user_va::WIN_BUF - (1u64 << 30)) / (2 << 20)) as usize;
+        pt_at(sp.l2)[iw] = table_desc(pa);
+        tlb_flush();
+    }
     let mut va = user_va::WIN_BUF;
     let end = user_va::WIN_BUF + user_va::WIN_BUF_SIZE;
     let mut i = 0usize;
     while va < end {
-        match map_user_page(sp, va, AP_ALL_RW, 1) {
+        let wi = ((va - user_va::WIN_BUF) >> 12) as usize;
+        let d = pt_at(sp.l3w)[wi];
+        let mapped = if d & 0b11 == 0b11 {
+            Some(d & PA_MASK)
+        } else {
+            match crate::frame::alloc() {
+                Some(pa) => {
+                    unsafe { core::ptr::write_bytes(pa as *mut u8, 0, 0x1000) };
+                    pt_at(sp.l3w)[wi] = desc(pa, 0b11, ATTR_NORMAL, AP_ALL_RW, 1, 1);
+                    Some(pa)
+                }
+                None => None,
+            }
+        };
+        match mapped {
             Some(pa) => {
                 if i < pas.len() {
                     pas[i] = pa;
@@ -747,7 +773,19 @@ pub fn drop_space(sp: &Space) {
             l3[i] = 0;
         }
     }
-    for pa in [sp.l1, sp.l2, sp.l3] {
+    if sp.l3w != 0 {
+    unsafe {
+        let l3w = pt_at(sp.l3w);
+        for i in 0..512 {
+            let d = l3w[i];
+            if d & 0b11 == 0b11 {
+                crate::frame::free(d & !0xFFF);
+            }
+            l3w[i] = 0;
+        }
+    }
+    }
+    for pa in [sp.l1, sp.l2, sp.l3, sp.l3w] {
         if pa != 0 {
             crate::frame::free(pa);
         }

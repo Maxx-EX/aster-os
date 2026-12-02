@@ -11,8 +11,8 @@
 
 use crate::mmu;
 
-pub const W: u32 = 640;
-pub const H: u32 = 390;
+pub const W: u32 = 720;
+pub const H: u32 = 480;
 /// 当前这扇窗的实际尺寸（app 可以开小于 320×200 的窗）
 static mut CW: u32 = W;
 static mut CH: u32 = H;
@@ -42,7 +42,7 @@ static mut EVT: usize = 0;
 static mut CLOSING: bool = false;
 /// 帧缓冲 64 页的物理地址缓存（内核在 EL1 下不能直接读用户 VA，
 /// 这里按 pa 访问：内核 identity 映射覆盖物理 RAM）
-static mut PAS: [u64; 256] = [0; 256];
+static mut PAS: [u64; mmu::user_va::WIN_BUF_PAGES] = [0; mmu::user_va::WIN_BUF_PAGES];
 // 文字层：app 自己不便带字模，1075 把字符串登记下来，compose 在内容之上用
 // UI 字体画出来；1076 每帧开头清空，app 重建自己的文字即可。
 const TXT_MAX: usize = 192;  // 富文本界面：一屏几十个 token 也不掉字
@@ -139,7 +139,7 @@ pub fn map() -> i64 {
         Some(s) => s,
         None => return -22,
     };
-    let mut pas = [0u64; 256];
+    let mut pas = [0u64; mmu::user_va::WIN_BUF_PAGES];
     if !mmu::map_win_buf(sp, &mut pas) {
         return -12;
     }

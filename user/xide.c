@@ -29,8 +29,8 @@ static inline void xide_win_text_rgb(int x, int y, const char *s, unsigned int r
     ast_sys4(AST_WIN_TEXT_RGB, x, y, (long)s, (long)rgb);
 }
 
-#define WIN_W 624
-#define WIN_H 382
+#define WIN_W 704
+#define WIN_H 458
 #define LH 20
 #define AW 10   /* UI 字体 ASCII 宽（内核 font_ui::UI_W = 10） */
 #define TOP 78
