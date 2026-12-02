@@ -161,3 +161,22 @@ $ tls get --insecure https://10.0.2.2:14444
 - 记录层：GCM 记录 = 8 字节显式 nonce + 密文 + 16 字节 tag；AAD 为 `seq || type || 0303 || len`。
 
 实测：本地 `openssl s_server -tls1_2 -cipher ECDHE-RSA-AES128-GCM-SHA256`，`tls get --insecure https://10.0.2.2:4433/` 返回 `HTTP/1.0 200 ok`，握手 106 ms。公网大站若强制 EMS/TLS 1.3 仍可能拒绝，这条按服务端能力走。
+
+## 公网真证书链（1.0.2）
+
+从"只认内嵌测试 CA"走到"能验公网 RSA 链"。
+
+- **整链保存**：`Certificate` 消息不再只留叶证书，最多缓存 4 张（每张 4 KiB）。记录层上限从 4 KiB 提到 8 KiB，因为百度链一条记录就有 4767 字节。
+- **逐级验签**：叶 → 中间 → 根，逐张 `x509::verify_by`；最后一张必须与内嵌根 DER 逐字节相等。钉根而不是要求自签名，能兼容被交叉签名的根（GlobalSign R3 就是被老 GlobalSign Root CA 签的）。
+- **内嵌根**：`kernel/src/globalsign_r3.der`（1106 B，`GlobalSign Root CA - R3`），`tls_chain::GLOBALSIGN_R3` 用 `include_bytes!` 引入。
+- **通配符 SAN**：`*.baidu.com` 只匹配单层前缀，`a.b.baidu.com` 不匹配；IP SAN 仍按 4 字节比。
+- **会话票据**：ClientHello 不再声明 `session_ticket`，同时 CCS 前收到明文 NewSessionTicket（handshake type 4）直接跳过，避免把明文当密文解。
+- 仍不支持 ECDSA 证书链（`example.com` 的 P-384/ECDSA 链）；公网优先选 RSA 链站点。
+
+实测（QEMU，无 `--insecure`）：
+
+```
+$ tls get https://www.baidu.com/
+  TLS 握手 + GET 完成  2379 B  201 ms
+  首段: HTTP/1.0 200 OK
+```

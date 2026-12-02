@@ -180,8 +180,22 @@ pub fn san_matches(c: &Cert<'_>, host: &str) -> bool {
     let mut names = der::children(&san);
     while let Some(n) = names.next() {
         // GeneralName 的 dNSName 是 [2] IA5String，tag 0x82，body 即字符串
-        if n.tag == 0x82 && n.body == host.as_bytes() {
-            return true;
+        if n.tag == 0x82 {
+            let name = n.body;
+            if name == host.as_bytes() {
+                return true;
+            }
+            // 通配符：*.baidu.com 只匹配单层前缀
+            if name.len() > 2 && name[0] == b'*' && name[1] == b'.' {
+                let suffix = &name[1..];
+                let hb = host.as_bytes();
+                if hb.len() > suffix.len() && hb.ends_with(suffix) {
+                    let pre = &hb[..hb.len() - suffix.len()];
+                    if !pre.contains(&b'.') && !pre.is_empty() {
+                        return true;
+                    }
+                }
+            }
         }
         // iPAddress 是 [7]，tag 0x87，body 就是 4 字节
         if n.tag == 0x87 {
