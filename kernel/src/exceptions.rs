@@ -87,10 +87,18 @@ pub static mut EXEC_ARGVA: core::cell::Cell<u64> = core::cell::Cell::new(0);
 static mut EXEC_ARGLEN: u64 = 0;
 
 /// exec 成功后由 task::exec_current_args 调用：统一返回值赋值之后再把 x0/x1 还原成参数
+static mut EXEC_ARGSTR: [u8; 64] = [0; 64];
+static mut EXEC_ARGSNL: usize = 0;
+
 pub fn note_exec_args(argva: u64, len: u64) {
     unsafe {
         EXEC_ARGVA.set(argva);
         EXEC_ARGLEN = len;
+        let n = (len as usize).min(63);
+        for i in 0..n {
+            EXEC_ARGSTR[i] = core::ptr::read_volatile((argva as *const u8).add(i));
+        }
+        EXEC_ARGSNL = n;
     }
 }
 
@@ -713,6 +721,20 @@ pub extern "C" fn svc_handler(esr: u64, frame: *mut u64) -> u64 {
                             crate::appwin::text(a0 as i32, a1 as i32, s, 0);
                             len as i64
                         }
+                    }
+                }
+            }
+            1090 => {
+                // 取 exec 带来的参数串：1090(buf, cap) → 长度
+                if a0 == 0 || a1 <= 0 || !sched::user_ptr_writable(a0, a1 as u64) {
+                    -14i64
+                } else {
+                    unsafe {
+                        let n = EXEC_ARGSNL.min(a1 as usize - 1);
+                        let p = a0 as *mut u8;
+                        for i in 0..n { core::ptr::write_volatile(p.add(i), EXEC_ARGSTR[i]); }
+                        core::ptr::write_volatile(p.add(n), 0);
+                        n as i64
                     }
                 }
             }

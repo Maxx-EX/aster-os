@@ -30,6 +30,27 @@ static unsigned short types[MAXENT];
 static int count = 0;
 static int sel = 0;
 static int top = 0;
+static int last_row = -1;
+
+static int ends_xn(const char *s) {
+    int n = 0;
+    while (s[n]) n++;
+    return n > 3 && s[n-3] == '.' && s[n-2] == 'x' && s[n-1] == 'n';
+}
+
+/* 双击/回车打开：.xn 交给工作台，别的 .asp 直接跑 */
+static void open_selected(void) {
+    if (sel < 0 || sel >= count) return;
+    char *nm = names[sel];
+    if (ends_xn(nm)) {
+        ast_execve_args("/xide", nm);
+    } else {
+        int n = 0; while (nm[n]) n++;
+        if (n > 4 && nm[n-4] == '.' && nm[n-3] == 'a' && nm[n-2] == 's' && nm[n-1] == 'p') {
+            ast_execve(nm);
+        }
+    }
+}
 
 static void px(int x, int y, unsigned int c) {
     if (x >= 0 && x < WIN_W && y >= 0 && y < WIN_H) {
@@ -176,7 +197,7 @@ static void paint(void) {
     for (int k = nl - 1; k >= 0; k--) {
         line[len++] = num[k];
     }
-    const char *q2 = "  j/k  q 退";
+    const char *q2 = "  j/k Enter q退";
     for (const char *q = q2; *q; q++) {
         line[len++] = *q;
     }
@@ -231,7 +252,9 @@ int main(void) {
             if (ev[0] == 2) {
                 int row = (ev[2] - LIST_Y) / ROW_H;
                 if (row >= 0 && row < VIS) {
-                    set_sel(top + row);
+                    int idx = top + row;
+                    if (idx == last_row) { open_selected(); }
+                    else { last_row = idx; set_sel(idx); }
                 }
                 paint();
             } else if (ev[0] == 1) {
@@ -244,7 +267,7 @@ int main(void) {
                     set_sel(sel - 1);
                     paint();
                 } else if (ev[1] == '\n' || ev[1] == '\r') {
-                    // 回车：把选中项名字放大到状态栏（这里直接重画提示）
+                    open_selected();
                     paint();
                 }
             }

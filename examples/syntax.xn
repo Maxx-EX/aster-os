@@ -1,0 +1,27 @@
+fn main() {
+    let a = 12;
+    let b = 10;
+    let c = a & b;
+    print("and=", c, "\n");
+    print("or=", a | b, "\n");
+    print("xor=", a ^ b, "\n");
+    let sh = 1 << 5;
+    print("shl=", sh, "\n");
+    print("shr=", 256 >> 3, "\n");
+    print("not=", ~0, "\n");
+    let m = a > b ? 7 : 9;
+    print("tern=", m, "\n");
+    let i = 0;
+    let s = 0;
+    do {
+        s += i;
+        i += 1;
+    } while (i < 5);
+    print("do=", s, "\n");
+    let k = 0;
+    loop {
+        k += 1;
+        if (k >= 3) { break; }
+    }
+    print("loop=", k, "\n");
+}

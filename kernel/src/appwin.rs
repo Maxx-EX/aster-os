@@ -144,6 +144,13 @@ pub fn map() -> i64 {
         return -12;
     }
     unsafe { PAS = pas };
+    // exec 接 app 时物理页可能带着上一个应用的字：开窗先清零
+    unsafe {
+        let p = mmu::user_va::WIN_BUF as *mut u8;
+        for i in 0..(FRAME_BYTES as usize) {
+            core::ptr::write_volatile(p.add(i), 0);
+        }
+    }
     crate::println!("[APP] 帧缓冲 {:#x}，{} 字节", mmu::user_va::WIN_BUF, FRAME_BYTES);
     mmu::user_va::WIN_BUF as i64
 }

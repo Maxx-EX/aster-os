@@ -32,7 +32,7 @@ import sys
 import tempfile
 
 KEYWORDS = {"let", "fn", "return", "if", "else", "while", "for", "print",
-            "break", "continue", "true", "false"}
+            "break", "continue", "true", "false", "do", "loop"}
 
 TEMP_SLOTS = 8
 
@@ -100,15 +100,15 @@ def tokenize(src):
             i = j + 1
             continue
         two = src[i:i + 2]
-        if two in ("==", "!=", "<=", ">=", "&&", "||", "+=", "-=", "*=", "/="):
+        if two in ("==", "!=", "<=", ">=", "&&", "||", "+=", "-=", "*=", "/=", "<<", ">>"):
             toks.append(Tok("op", two, line))
             i += 2
             continue
-        if c in "+-*/%<>!=&|":
+        if c in "+-*/%<>!=&|~^":
             toks.append(Tok("op", c, line))
             i += 1
             continue
-        if c in "(){}[];,":
+        if c in "(){}[];,?:":
             toks.append(Tok("sym", c, line))
             i += 1
             continue
@@ -216,6 +216,16 @@ class Parser:
                 self.eat()
                 cond = self.expr()
                 return ("while", cond, self.block())
+            if tk.val == "do":
+                self.eat()
+                body = self.block()
+                self.eat("kw", "while")
+                cond = self.expr()
+                self.end()
+                return ("do", body, cond)
+            if tk.val == "loop":
+                self.eat()
+                return ("loop", self.block())
             if tk.val == "for":
                 self.eat()
                 self.eat("sym", "(")
@@ -255,7 +265,7 @@ class Parser:
                 self.end()
                 return ("print", args)
         # 赋值：x = … / x += …  或  a[i] = …
-        if tk.kind == "id" and self.peek(1).val in ("=", "+=", "-=", "*=", "/="):
+        if tk.kind == "id" and self.peek(1).val in ("=", "+=", "-=", "*=", "/=", "<<", ">>"):
             name = self.eat().val
             op = self.eat("op").val
             e = self.expr()
@@ -278,7 +288,13 @@ class Parser:
         return ("expr", e)
 
     def expr(self):
-        return self.logor()
+        e = self.logor()
+        if self.accept("?"):
+            a = self.expr()
+            self.eat("sym", ":")
+            b = self.expr()
+            return ("cond", e, a, b)
+        return e
 
     def logor(self):
         e = self.logand()
@@ -288,10 +304,31 @@ class Parser:
         return e
 
     def logand(self):
-        e = self.eq()
+        e = self.bor()
         while self.peek().val == "&&":
             self.eat()
             e = ("logand", e, self.eq())
+        return e
+
+    def bor(self):
+        e = self.bxor()
+        while self.peek().val == "|":
+            self.eat()
+            e = ("bin", "|", e, self.bxor())
+        return e
+
+    def bxor(self):
+        e = self.band()
+        while self.peek().val == "^":
+            self.eat()
+            e = ("bin", "^", e, self.band())
+        return e
+
+    def band(self):
+        e = self.eq()
+        while self.peek().val == "&":
+            self.eat()
+            e = ("bin", "&", e, self.eq())
         return e
 
     def eq(self):
@@ -316,8 +353,15 @@ class Parser:
         return e
 
     def mul(self):
-        e = self.unary()
+        e = self.shift()
         while self.peek().val in ("*", "/", "%"):
+            op = self.eat().val
+            e = ("bin", op, e, self.shift())
+        return e
+
+    def shift(self):
+        e = self.unary()
+        while self.peek().val in ("<<", ">>"):
             op = self.eat().val
             e = ("bin", op, e, self.unary())
         return e
@@ -329,6 +373,9 @@ class Parser:
         if self.peek().val == "!":
             self.eat()
             return ("not", self.unary())
+        if self.peek().val == "~":
+            self.eat()
+            return ("un", "~", self.unary())
         return self.primary()
 
     def primary(self):
@@ -595,6 +642,26 @@ class Codegen:
             self.emit(f"{lcont}:")
             self.emit(f"    b {ltop}")
             self.emit(f"{lend}:")
+        elif k == "do":
+            body, cond = st[1], st[2]
+            ltop, lcont, lend = self.new(), self.new(), self.new()
+            self.emit(f"{ltop}:")
+            self.loops.append((lend, lcont))
+            self.gen_block(body)
+            self.loops.pop()
+            self.emit(f"{lcont}:")
+            self.gen_expr(cond)
+            self.emit(f"    cbnz x0, {ltop}")
+            self.emit(f"{lend}:")
+        elif k == "loop":
+            ltop, lcont, lend = self.new(), self.new(), self.new()
+            self.emit(f"{ltop}:")
+            self.loops.append((lend, lcont))
+            self.gen_block(st[1])
+            self.loops.pop()
+            self.emit(f"{lcont}:")
+            self.emit(f"    b {ltop}")
+            self.emit(f"{lend}:")
         elif k == "for":
             _, cond, step, body = st[1], st[2], st[3], st[4]
             if st[1]:
@@ -664,9 +731,18 @@ class Codegen:
             self.emit(f"    sub x9, x29, #{self.abase(s[0])}")
             self.emit("    add x9, x9, x0, lsl #3")
             self.emit("    ldr x0, [x9]")
+        elif k == "cond":
+            lelse, lend = self.new(), self.new()
+            self.gen_expr(e[1])
+            self.emit(f"    cbz x0, {lelse}")
+            self.gen_expr(e[2])
+            self.emit(f"    b {lend}")
+            self.emit(f"{lelse}:")
+            self.gen_expr(e[3])
+            self.emit(f"{lend}:")
         elif k == "un":
             self.gen_expr(e[2])
-            self.emit("    neg x0, x0")
+            self.emit("    neg x0, x0" if e[1] == "-" else "    mvn x0, x0")
         elif k == "not":
             self.gen_expr(e[1])
             self.emit("    cmp x0, #0\n    cset x0, eq")
@@ -712,6 +788,16 @@ class Codegen:
                 self.emit("    cmp x1, x0\n    cset x0, gt")
             elif op == ">=":
                 self.emit("    cmp x1, x0\n    cset x0, ge")
+            elif op == "&":
+                self.emit("    and x0, x1, x0")
+            elif op == "|":
+                self.emit("    orr x0, x1, x0")
+            elif op == "^":
+                self.emit("    eor x0, x1, x0")
+            elif op == "<<":
+                self.emit("    lslv x0, x1, x0")
+            elif op == ">>":
+                self.emit("    asrv x0, x1, x0")
             else:
                 raise SyntaxError(f"没实现的运算符 {op}")
         elif k == "call":

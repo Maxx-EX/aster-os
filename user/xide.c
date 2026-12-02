@@ -45,7 +45,18 @@ static char buf[MAXBUF];
 static int blen = 0;
 static int cur = 0;      /* 光标字节下标 */
 static int scroll = 0;   /* 首个可见行 */
-static int lang = 0;     /* 0 Xing · 1 C · 2 C++ · 3 Rust · 4 ASM */
+static int lang = 0;
+static char open_path[80] = "";
+static int open_len = 0;
+
+static int ends_with(const char *s, const char *t) {
+    int a = 0, b = 0;
+    while (s[a]) a++;
+    while (t[b]) b++;
+    if (b > a) return 0;
+    for (int i = 0; i < b; i++) if (s[a - b + i] != t[i]) return 0;
+    return 1;
+}     /* 0 Xing · 1 C · 2 C++ · 3 Rust · 4 ASM */
 static char status[80] = "就绪";
 static int status_ok = 1;
 
@@ -166,7 +177,7 @@ static const char *LNAME[5] = {"XING", "C", "C++", "RUST", "ASM"};
 static const char *LPATH[5] = {"/xing.xn", "/main.c", "/app.cpp", "/lib.rs", "/boot.S"};
 
 static const char *KW_XING[] = {"let", "fn", "return", "if", "else", "while", "for",
-                                "print", "break", "continue", "true", "false", 0};
+                                "print", "break", "continue", "true", "false", "do", "loop", 0};
 static const char *KW_C[] = {"int", "char", "void", "long", "short", "unsigned", "signed",
                              "for", "while", "if", "else", "return", "struct", "typedef",
                              "const", "static", "sizeof", "break", "continue", "switch",
@@ -383,7 +394,7 @@ static void paint(void) {
         xide_win_text_rgb(tx + 9, 12, LNAME[l], fg);
         tx += w + 5;
     }
-    const char *F = LPATH[lang];
+    const char *F = open_len > 0 ? open_path : LPATH[lang];
     xide_win_text_rgb(W - 20 - strw(F), 12, F, 0x6b7684);
     const char *K = "Ctrl+L 换语言 · Ctrl+S 保存 · Esc 退出";
     xide_win_text_rgb(20, 36, K, 0x6b7684);
@@ -480,8 +491,9 @@ static void set_status(const char *m, int ok) {
 static void load_lang(int l) {
     lang = l;
     blen = 0; cur = 0; scroll = 0;
+    const char *path = open_len > 0 ? open_path : LPATH[l];
     const char *sp = l == 1 ? SAMPLE_C : l == 2 ? SAMPLE_CPP : l == 3 ? SAMPLE_RUST : l == 4 ? SAMPLE_ASM : SAMPLE;
-    long fd = ast_open(LPATH[l], 0);
+    long fd = ast_open(path, 0);
     if (fd >= 0) {
         long n = ast_read((int)fd, buf, MAXBUF - 1);
         ast_close((int)fd);
@@ -494,7 +506,7 @@ static void load_lang(int l) {
 }
 
 static void save(void) {
-    long fd = ast_open(LPATH[lang], 1);
+    long fd = ast_open(open_len > 0 ? open_path : LPATH[lang], 1);
     if (fd < 0) { set_status("! 没有 AsterFS，存不了", 0); return; }
     ast_write((int)fd, buf, (unsigned)blen);
     ast_close((int)fd);
@@ -507,8 +519,17 @@ int main(void) {
     W = WIN_W;
     H = WIN_H;
 
-    /* 有文件就接着编辑，没有就用当前语言模板 */
-    load_lang(0);
+    /* 从文件管理器双击进来时带路径：按扩展名选语言 */
+    open_len = (int)ast_exec_arg(open_path, sizeof(open_path));
+    if (open_len < 0) open_len = 0;
+    int init_lang = 0;
+    if (open_len > 0) {
+        if (ends_with(open_path, ".c")) init_lang = 1;
+        else if (ends_with(open_path, ".cpp")) init_lang = 2;
+        else if (ends_with(open_path, ".rs")) init_lang = 3;
+        else if (ends_with(open_path, ".S") || ends_with(open_path, ".s")) init_lang = 4;
+    }
+    load_lang(init_lang);
     if (blen <= 0) {
         int k = 0;
         while (SAMPLE[k] && k < MAXBUF - 1) { buf[k] = SAMPLE[k]; k++; }
@@ -531,7 +552,7 @@ int main(void) {
             else if (c == '\n') insert(cur, '\n');
             else if (c == 0x09) { insert(cur, ' '); insert(cur, ' '); insert(cur, ' '); insert(cur, ' '); }
             else if (c == 0x13) { save(); }
-            else if (c == 0x0C) { load_lang((lang + 1) % 5); }
+            else if (c == 0x0C) { open_len = 0; load_lang((lang + 1) % 5); }
             else if (c == 0x90 || c == 0x91) {
                 int tgt = (c == 0x90) ? cl - 1 : cl + 1;
                 if (tgt >= 0 && tgt < n_lines()) {

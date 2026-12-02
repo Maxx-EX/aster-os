@@ -60,6 +60,8 @@ __attribute__((noreturn)) static inline void ast_exit(int code) {
 static inline long ast_sleep(long ms) { return ast_sys1(SYS_SLEEP, ms); }
 static inline long ast_fork(void) { return ast_sys0(SYS_FORK); }
 static inline long ast_execve(const char *path) { return ast_sys1(SYS_EXECVE, (long)path); }
+static inline long ast_execve_args(const char *path, const char *args) { return ast_sys2(SYS_EXECVE, (long)path, (long)args); }
+static inline long ast_exec_arg(char *buf, long cap) { return ast_sys2(1090, (long)buf, cap); }
 static inline long ast_wait(long pid) { return ast_sys1(SYS_WAIT, pid); }
 static inline long ast_clone(long entry, long arg, long sp, long tls) {
     return ast_sys4(SYS_CLONE, entry, arg, sp, tls);

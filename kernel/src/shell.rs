@@ -1867,7 +1867,11 @@ pub fn run() -> ! {
             "date" => cmd_date(),
             "apps" | "app list" => cmd_apps(),
             l if l.starts_with("launch ") && l.len() > 7 => {
-                let name = l[7..].trim();
+                let all = l[7..].trim();
+                let (name, extra) = match all.find(' ') {
+                    Some(k) => (&all[..k], all[k + 1..].trim()),
+                    None => (all, ""),
+                };
                 let mut pb = [0u8; 32];
                 let n = name.len().min(27);
                 pb[..n].copy_from_slice(name.as_bytes());
@@ -1877,7 +1881,7 @@ pub fn run() -> ! {
                     pb[n..n + 4].copy_from_slice(b".asp");
                     core::str::from_utf8(&pb[..n + 4]).unwrap_or(name)
                 };
-                match crate::task::run_named(fname, "") {
+                match crate::task::run_named(fname, extra) {
                     Ok(tid) => println!("  已启动 {}（任务 {}）", fname, tid),
                     Err(e) => {
                         // 名字没对上包：在 AFS 里按前缀找（launch hello → helloapp.asp）
