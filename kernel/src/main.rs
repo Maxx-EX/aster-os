@@ -51,6 +51,8 @@ pub static XCE_DEMO: &[u8] = include_bytes!("../../assets/xce/demo.xce");
 pub static UPD_DEMO: &[u8] = include_bytes!("../../assets/upd/update.aup");
 mod net;
 mod bigint;
+mod p256;
+mod gcm;
 mod der;
 mod x509;
 mod tls;

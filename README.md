@@ -496,3 +496,6 @@ EX3 = HMAC-SHA256(K, BOOT_ID ‖ "EX3" ‖ build_id ‖ nonce)
 ## 许可
 
 MIT，见 [LICENSE](LICENSE)。所有代码为本项目原创，密码学实现（SHA-256 / HMAC-SHA256）也是自己实现，没有引用外部库。
+
+- TLS 1.2：`ECDHE_RSA_AES128_GCM_SHA256`（P-256 + AES-GCM），RSA/AES-CBC 兜底。
+- `.xui` 声明式 UI 语言：`tools/xui.py` 编译成 C，和星语同一个发行包。

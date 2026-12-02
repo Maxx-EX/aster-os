@@ -37,6 +37,16 @@ static mut CMAC: [u8; 32] = [0; 32];
 static mut SMAC: [u8; 32] = [0; 32];
 static mut CSEQ: u64 = 0;
 static mut SSEQ: u64 = 0;
+static mut SUITE: u16 = 0;
+static mut IS_GCM: bool = false;
+static mut CSALT: [u8; 4] = [0; 4];
+static mut SSALT: [u8; 4] = [0; 4];
+static mut SKE_PARAMS: [u8; 160] = [0; 160];
+static mut SKE_PARAMSN: usize = 0;
+static mut SKE_SIG: [u8; 512] = [0; 512];
+static mut SKE_SIGN: usize = 0;
+static mut CLI_PRIV: [u8; 32] = [0; 32];
+static mut CLI_PUB: [u8; 64] = [0; 64];
 
 static mut TRANSCRIPT: [u8; HS_MAX] = [0; HS_MAX];
 static mut TRN: usize = 0;
@@ -202,6 +212,36 @@ fn write_record(ty: u8, payload: &[u8]) -> bool {
 }
 
 fn record_encrypt(ty: u8, key: &[u8; 16], mac_key: &[u8; 32], seq: u64, data: &[u8]) -> usize {
+    if unsafe { IS_GCM } {
+        let mut exp = [0u8; 8];
+        exp.copy_from_slice(&seq.to_be_bytes());
+        let mut nonce = [0u8; 12];
+        unsafe { nonce[..4].copy_from_slice(&CSALT); }
+        nonce[4..].copy_from_slice(&exp);
+        let mut aad = [0u8; 13];
+        aad[..8].copy_from_slice(&seq.to_be_bytes());
+        aad[8] = ty;
+        aad[9] = 0x03;
+        aad[10] = 0x03;
+        let dl = data.len() as u16;
+        aad[11] = (dl >> 8) as u8;
+        aad[12] = dl as u8;
+        let mut ct = [0u8; 1200];
+        let mut tag = [0u8; 16];
+        crate::gcm::seal(key, &nonce, &aad, data, &mut ct[..data.len()], &mut tag);
+        let mut hdr = [0u8; 5];
+        hdr[0] = ty;
+        hdr[1] = 0x03;
+        hdr[2] = 0x03;
+        let l = (8 + data.len() + 16) as u16;
+        hdr[3] = (l >> 8) as u8;
+        hdr[4] = l as u8;
+        return if crate::net::tcp_write(&hdr)
+            && crate::net::tcp_write(&exp)
+            && crate::net::tcp_write(&ct[..data.len()])
+            && crate::net::tcp_write(&tag)
+        { 8 + data.len() + 16 } else { 0 };
+    }
     // seq || type || ver || len || data 的 HMAC，再接明文做 AES-CBC
     let mbuf = unsafe { &mut MB[..] };
     mbuf[0..8].copy_from_slice(&seq.to_be_bytes());
@@ -271,6 +311,28 @@ fn record_encrypt(ty: u8, key: &[u8; 16], mac_key: &[u8; 32], seq: u64, data: &[
 
 /// 解一条记录，成功返回载荷长度；失败 -1
 fn record_decrypt(ty: u8, key: &[u8; 16], mac_key: &[u8; 32], seq: u64, raw: &[u8], out: &mut [u8]) -> i32 {
+    if unsafe { IS_GCM } {
+        if raw.len() < 24 {
+            return -1;
+        }
+        let ctlen = raw.len() - 24;
+        let mut nonce = [0u8; 12];
+        unsafe { nonce[..4].copy_from_slice(&SSALT); }
+        nonce[4..].copy_from_slice(&raw[..8]);
+        let mut aad = [0u8; 13];
+        aad[..8].copy_from_slice(&seq.to_be_bytes());
+        aad[8] = ty;
+        aad[9] = 0x03;
+        aad[10] = 0x03;
+        aad[11] = ((ctlen as u16) >> 8) as u8;
+        aad[12] = ctlen as u8;
+        let mut tag = [0u8; 16];
+        tag.copy_from_slice(&raw[8 + ctlen..]);
+        if !crate::gcm::open(key, &nonce, &aad, &raw[8..8 + ctlen], &tag, out) {
+            return -1;
+        }
+        return ctlen as i32;
+    }
     if raw.len() < 32 || (raw.len() % 16) != 0 {
         return -1;
     }
@@ -319,8 +381,9 @@ fn client_hello(host: &str) -> usize {
     unsafe { CR.copy_from_slice(&b[n..n + 32]); }
     n += 32;
     b[n] = 0; n += 1;
-    b[n] = 0x00; b[n + 1] = 0x02; n += 2;
-    b[n] = 0x00; b[n + 1] = 0x3c; n += 2;
+    b[n] = 0x00; b[n + 1] = 0x04; n += 2;
+    b[n] = 0xc0; b[n + 1] = 0x2f; n += 2; // ECDHE_RSA_AES128_GCM_SHA256
+    b[n] = 0x00; b[n + 1] = 0x3c; n += 2; // RSA_AES128_CBC_SHA256 兜底
     b[n] = 0x01; b[n + 1] = 0x00; n += 2;
 
     let ext_at = n;
@@ -339,6 +402,16 @@ fn client_hello(host: &str) -> usize {
         b[elen_at] = (el >> 8) as u8; b[elen_at + 1] = el as u8;
     }
 
+    // supported_groups：只要 P-256
+    b[n] = 0x00; b[n + 1] = 0x0a; n += 2;
+    b[n] = 0x00; b[n + 1] = 0x04; n += 2;
+    b[n] = 0x00; b[n + 1] = 0x02; n += 2;
+    b[n] = 0x00; b[n + 1] = 0x17; n += 2;
+    // ec_point_formats：uncompressed
+    b[n] = 0x00; b[n + 1] = 0x0b; n += 2;
+    b[n] = 0x00; b[n + 1] = 0x02; n += 2;
+    b[n] = 0x01; b[n + 1] = 0x00; n += 2;
+
     // signature_algorithms：只声明 RSA/PKCS#1 v1.5（sha256 为主，sha1 兜底）
     b[n] = 0x00; b[n + 1] = 0x0d; n += 2;
     b[n] = 0x00; b[n + 1] = 0x06; n += 2;
@@ -353,6 +426,9 @@ fn client_hello(host: &str) -> usize {
     let hl = n - 4;
     b[1] = (hl >> 16) as u8; b[2] = (hl >> 8) as u8; b[3] = hl as u8;
     let rec = &b[..n];
+    crate::print!("[CH] ");
+    for x in rec.iter() { crate::print!("{:02x}", *x); }
+    crate::print!("\n");
     transcript_add(rec);
     if write_record(22, rec) { n } else { 0 }
 }
@@ -449,11 +525,12 @@ pub fn https_get_mode(ip: [u8; 4], port: u16, host: &str, path: &str, timeout_ms
                                 return -10;
                             }
                             cipher = u16::from_be_bytes([body[cpos], body[cpos + 1]]);
-                            if cipher != 0x003c {
+                            if cipher != 0x003c && cipher != 0xc02f {
                                 crate::print!("[TLS] 服务端套件 {:04x}\n", cipher);
                                 crate::net::tcp_close();
                                 return -11;
                             }
+                            unsafe { SUITE = cipher; IS_GCM = cipher == 0xc02f; }
                         }
                         11 => {
                             // Certificate: 3 字节总长，然后逐张 3 字节长
@@ -483,8 +560,38 @@ pub fn https_get_mode(ip: [u8; 4], port: u16, host: &str, path: &str, timeout_ms
                         }
                         14 => done = true,
                         12 => {
-                            // ServerKeyExchange：RSA 套件不该有
-                            return -11;
+                            // ServerKeyExchange（仅 ECDHE）：curve/named/point + sig
+                            if !unsafe { IS_GCM } {
+                                return -11;
+                            }
+                            if body.len() < 4 + 65 {
+                                return -11;
+                            }
+                            if body[0] != 3 || body[1] != 0x00 || body[2] != 0x17 || body[3] != 65 {
+                                return -11;
+                            }
+                            let p = &body[4..69];
+                            if p[0] != 0x04 {
+                                return -11;
+                            }
+                            unsafe {
+                                for i in 0..32 { CLI_PUB[i] = p[1 + i]; CLI_PUB[32 + i] = p[33 + i]; }
+                            }
+                            let rest = &body[69..];
+                            if rest.len() < 4 {
+                                return -11;
+                            }
+                            let alg = u16::from_be_bytes([rest[0], rest[1]]);
+                            let sl = u16::from_be_bytes([rest[2], rest[3]]) as usize;
+                            if alg != 0x0401 || 4 + sl > rest.len() || sl > 512 {
+                                return -11;
+                            }
+                            unsafe {
+                                SKE_PARAMS[..69].copy_from_slice(&body[..69]);
+                                SKE_PARAMSN = 69;
+                                SKE_SIG[..sl].copy_from_slice(&rest[4..4 + sl]);
+                                SKE_SIGN = sl;
+                            }
                         }
                         _ => {}
                     }
@@ -501,7 +608,7 @@ pub fn https_get_mode(ip: [u8; 4], port: u16, host: &str, path: &str, timeout_ms
         }
     }
 
-    if !got_cert || cipher != 0x003c {
+    if !got_cert || (cipher != 0x003c && cipher != 0xc02f) {
         crate::print!("[TLS] 没拿到证书或套件不配 cert={} cipher={:04x}\n", got_cert as u8, cipher);
         crate::net::tcp_close();
         return -11;
@@ -551,13 +658,57 @@ pub fn https_get_mode(ip: [u8; 4], port: u16, host: &str, path: &str, timeout_ms
         return -12;
     }
 
-    // 预主密钥：version(2) + 46 随机
+    // 预主密钥：GCM 走 ECDHE，否则沿用 RSA 加密的 48 字节
     let mut pms = [0u8; 48];
     pms[0] = 0x03;
     pms[1] = 0x03;
     for i in 2..48 {
         pms[i] = rnd();
     }
+    let mut cke = [0u8; 96];
+    let cke_len;
+    if unsafe { IS_GCM } {
+        // 验 SKE 签名：CR || SRAND || curve+point
+        let mut sb = [0u8; 32 + 32 + 160];
+        unsafe {
+            sb[..32].copy_from_slice(&CR);
+            sb[32..64].copy_from_slice(&SRAND);
+            sb[64..64 + SKE_PARAMSN].copy_from_slice(&SKE_PARAMS[..SKE_PARAMSN]);
+        }
+        let h = crate::dl::sha256(&sb[..64 + unsafe { SKE_PARAMSN }]);
+        if !crate::tls::rsa_verify(n_der, unsafe { &SKE_SIG[..SKE_SIGN] }, &h) {
+            crate::print!("[TLS] ServerKeyExchange 签名不对\n");
+            crate::net::tcp_close();
+            return -13;
+        }
+        // 客户端临时私钥 + 公钥
+        let mut d = [0u8; 32];
+        for i in 0..32 { d[i] = rnd(); }
+        d[0] &= 0x7f;
+        let mut px = [0u8; 32];
+        let mut py = [0u8; 32];
+        crate::p256::keypair(&d, &mut px, &mut py);
+        unsafe {
+            CLI_PRIV = d;
+            let _ = (px, py);
+        }
+        let peer = unsafe { CLI_PUB };
+        let mut pax = [0u8; 32];
+        let mut pay = [0u8; 32];
+        pax.copy_from_slice(&peer[..32]);
+        pay.copy_from_slice(&peer[32..]);
+        let mut shared = [0u8; 32];
+        if !crate::p256::on_curve(&pax, &pay) || !crate::p256::shared(&d, &pax, &pay, &mut shared) {
+            crate::net::tcp_close();
+            return -12;
+        }
+        pms[..32].copy_from_slice(&shared);
+        cke[0] = 65;      // ECPoint 长度（1 字节）
+        cke[1] = 0x04;
+        cke[2..34].copy_from_slice(&px);
+        cke[34..66].copy_from_slice(&py);
+        cke_len = 66;
+    } else {
     unsafe {
         if DBG {
             crate::print!("[PMS] ");
@@ -571,7 +722,6 @@ pub fn https_get_mode(ip: [u8; 4], port: u16, host: &str, path: &str, timeout_ms
         return -12;
     }
     let k = n_der.len();
-    // body = 2 字节长度 + 密文；握手头 = 16(0x10) + 3 字节长度
     unsafe {
         if DBG {
             crate::print!("[CT] ");
@@ -579,16 +729,19 @@ pub fn https_get_mode(ip: [u8; 4], port: u16, host: &str, path: &str, timeout_ms
             crate::print!("\n");
         }
     }
-    let body_len = 2 + k;
+    cke[..2].copy_from_slice(&[0x00, k as u8]);
+    cke[2..2 + k].copy_from_slice(&enc[..k]);
+    cke_len = 2 + k;
+    }
+    let body_len = cke_len;
     let mut hs = [0u8; 320];
     hs[0] = 0x10;
     hs[1] = ((body_len >> 16) & 0xff) as u8;
     hs[2] = ((body_len >> 8) & 0xff) as u8;
     hs[3] = (body_len & 0xff) as u8;
-    hs[4] = ((k >> 8) & 0xff) as u8;
-    hs[5] = (k & 0xff) as u8;
-    hs[6..6 + k].copy_from_slice(&enc[..k]);
+    hs[4..4 + cke_len].copy_from_slice(&cke[..cke_len]);
     let hs = &hs[..4 + body_len];
+
     transcript_add(hs);
     if !write_record(22, hs) {
         crate::net::tcp_close();
@@ -602,17 +755,25 @@ pub fn https_get_mode(ip: [u8; 4], port: u16, host: &str, path: &str, timeout_ms
         seed[32..].copy_from_slice(&SRAND);
     }
     let mut master = [0u8; 48];
-    prf(&pms, b"master secret", &seed, &mut master);
+    let pms_len = if unsafe { IS_GCM } { 32 } else { 48 };
+    prf(&pms[..pms_len], b"master secret", &seed, &mut master);
     let mut kb = [0u8; 96];
     let mut seed2 = [0u8; 64];
     seed2[..32].copy_from_slice(&seed[32..]);
     seed2[32..].copy_from_slice(&seed[..32]);
     prf(&master, b"key expansion", &seed2, &mut kb);
     unsafe {
-        CMAC.copy_from_slice(&kb[0..32]);
-        SMAC.copy_from_slice(&kb[32..64]);
-        CKEY.copy_from_slice(&kb[64..80]);
-        SKEY.copy_from_slice(&kb[80..96]);
+        if IS_GCM {
+            CKEY.copy_from_slice(&kb[0..16]);
+            SKEY.copy_from_slice(&kb[16..32]);
+            CSALT.copy_from_slice(&kb[32..36]);
+            SSALT.copy_from_slice(&kb[36..40]);
+        } else {
+            CMAC.copy_from_slice(&kb[0..32]);
+            SMAC.copy_from_slice(&kb[32..64]);
+            CKEY.copy_from_slice(&kb[64..80]);
+            SKEY.copy_from_slice(&kb[80..96]);
+        }
         MASTER = master;
     }
 

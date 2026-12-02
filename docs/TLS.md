@@ -149,3 +149,15 @@ $ tls get --insecure https://10.0.2.2:14444
 
 - `--insecure` 只是本地调试旁路，正式路径仍走证书链校验；内嵌 CA 的私钥不在仓库，本地签不出"被信任"的站点证书，要补一套可复现的测试 CA。
 - 现代公网站点基本只给 ECDHE 套件，RSA 密钥交换这条只够内网/自签对端，公网 https 还要补 ECDHE（P-256）。
+
+## ECDHE + AES-GCM（1.0.1）
+
+现在默认报 `ECDHE_RSA_AES128_GCM_SHA256`（0xC02F），RSA 静态套件只留作兜底。
+
+- **P-256**（`kernel/src/p256.rs`）：4×u64 Montgomery，`n0=1`；Jacobian 倍点 + 仿射混合加，标量乘从最高位起 double-and-add；公钥、ECDH 共享 X、曲线方程校验都齐。用 RFC 6979 的测试私钥对过公钥坐标，`on_curve` 为真。
+- **AES-128-GCM**（`kernel/src/gcm.rs`）：GHASH 的 128 位移位乘 + CTR，nonce 为 4 字节固定 salt + 8 字节显式；AES 块直接复用 C 侧 CBC（零 IV 单块）。
+- 握手：`ClientHello` 增加 `supported_groups`（secp256r1）与 `ec_point_formats`；解析 `ServerKeyExchange` 的 curve/point/signature，用叶证书 RSA 公钥验 `CR || SRAND || params` 的 PKCS#1 v1.5 SHA-256 签名；`ClientKeyExchange` 发 65 字节 uncompressed 点（1 字节长度 + 04 + x + y）。
+- 密钥块：GCM 的 40 字节布局（client key 16 / server key 16 / client salt 4 / server salt 4），与 CBC 分支分开取。
+- 记录层：GCM 记录 = 8 字节显式 nonce + 密文 + 16 字节 tag；AAD 为 `seq || type || 0303 || len`。
+
+实测：本地 `openssl s_server -tls1_2 -cipher ECDHE-RSA-AES128-GCM-SHA256`，`tls get --insecure https://10.0.2.2:4433/` 返回 `HTTP/1.0 200 ok`，握手 106 ms。公网大站若强制 EMS/TLS 1.3 仍可能拒绝，这条按服务端能力走。
