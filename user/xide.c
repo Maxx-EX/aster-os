@@ -32,9 +32,10 @@ static inline void xide_win_text_rgb(int x, int y, const char *s, unsigned int r
 #define WIN_W 624
 #define WIN_H 382
 #define LH 20
-#define TOP 74
+#define AW 10   /* UI 字体 ASCII 宽（内核 font_ui::UI_W = 10） */
+#define TOP 78
 #define LEFT 54
-#define VIS_ROWS ((WIN_H - TOP - 58) / LH)
+#define VIS_ROWS ((WIN_H - TOP - 62) / LH)
 #define MAXBUF 4096
 
 static unsigned int *fb;
@@ -108,11 +109,16 @@ static int tw(const char *s, int n) {
     int w = 0;
     for (int i = 0; i < n; i++) {
         unsigned char c = (unsigned char)s[i];
-        if (c < 0x80) w += 8;            /* ASCII */
+        if (c < 0x80) w += AW;           /* ASCII */
         else if (c < 0xC0) continue;     /* 续字节不占宽 */
         else w += 16;                    /* 宽字符（一个汉字一档） */
     }
     return w;
+}
+
+static int strw(const char *s) {
+    int n = 0; while (s[n]) n++;
+    return tw(s, n);
 }
 
 static int is_kw(const char *s, int n) {
@@ -147,7 +153,7 @@ static void draw_code(int x, int y, const char *line, int n) {
     while (i < n) {
         char c = line[i];
         if (c == ' ' || c == '\t') {
-            x += (c == '\t') ? 32 : 8;
+            x += (c == '\t') ? AW * 4 : AW;
             i++;
             continue;
         }
@@ -206,13 +212,13 @@ static void draw_code(int x, int y, const char *line, int n) {
         if (is_opc(c)) {
             char tmp[2] = {c, 0};
             xide_win_text_rgb(x, y, tmp, 0xd6a4ff);
-            x += 8;
+            x += AW;
             i++;
             continue;
         }
         char tmp[2] = {c, 0};
         xide_win_text_rgb(x, y, tmp, 0x8b949e);
-        x += 8;
+        x += AW;
         i++;
     }
 }
@@ -290,15 +296,22 @@ static void paint(void) {
         fill(0, y, W, 1, mix(0x14161b, 0x0b0d11, y * 255 / (int)(H - 1)));
     }
     /* 顶部 */
-    fill(0, 0, W, 52, 0x161a21);
-    fill(0, 51, W, 1, 0x262c36);
-    xide_win_text_rgb(20, 12, "星语 Xing · 工作台", 0xe6edf3);
-    xide_win_text_rgb(20, 30, "let · if · while · for · fn · print · a[8]", 0x6b7684);
-    xide_win_text_rgb(W - 168, 12, "Ctrl+S 保存 · Esc 退出", 0x8b949e);
+    fill(0, 0, W, 58, 0x161a21);
+    fill(0, 57, W, 1, 0x262c36);
+    const char *T = "星语工作台";
+    xide_win_text_rgb(20, 10, T, 0xe6edf3);
+    int tx = 20 + strw(T) + 14;
+    round_rect(tx, 9, 74, 20, 6, 0x1d2a3a);
+    xide_win_text_rgb(tx + 10, 12, "XING 0.2", 0x74c0fc);
+    const char *F = "/xing.xn";
+    xide_win_text_rgb(W - 20 - strw(F), 12, F, 0x6b7684);
+    xide_win_text_rgb(20, 34, "let · fn · for · while · if", 0x5b6674);
+    const char *K = "Ctrl+S 保存 · Esc 退出";
+    xide_win_text_rgb(W - 20 - strw(K), 34, K, 0x8b949e);
 
     /* 代码面板 */
-    round_rect(12, 62, W - 24, H - 126, 10, 0x12151b);
-    fill(12 + 10, 62, W - 44, 1, 0x232a34);
+    round_rect(12, 66, W - 24, H - 130, 10, 0x12151b);
+    fill(12 + 10, 66, W - 44, 1, 0x232a34);
 
     int n = n_lines();
     int cl = 0, cc = 0;
@@ -317,7 +330,10 @@ static void paint(void) {
         while (rn) num[k++] = rev[--rn];
         num[k] = 0;
         xide_win_text_rgb(24, y, num, 0x4b545f);
-        if (i == cl) fill(LEFT - 6, y - 2, W - 34 - (LEFT - 6), LH, 0x1b2029);
+        if (i == cl) {
+            fill(LEFT - 6, y - 2, W - 34 - (LEFT - 6), LH, 0x1a2028);
+            fill(LEFT - 12, y - 2, 3, LH, 0x74c0fc);
+        }
         int p = line_start(i);
         int len = line_len(i);
         if (p >= 0) draw_code(LEFT, y, buf + p, len);
@@ -326,15 +342,16 @@ static void paint(void) {
 
     /* 光标 */
     if (cl >= scroll && cl < scroll + VIS_ROWS) {
-        int cx = LEFT + cc * 8;
+        int cx = LEFT + cc * AW;
         int cy = TOP + (cl - scroll) * LH;
         fill(cx, cy - 2, 2, LH - 4, 0x74c0fc);
     }
 
     /* 底部状态 */
-    fill(0, H - 56, W, 1, 0x262c36);
-    unsigned int scol = status_ok ? 0x46c46a : 0xff7a6b;
-    xide_win_text_rgb(20, H - 30, status, scol);
+    fill(0, H - 52, W, 1, 0x262c36);
+    unsigned int scol = status_ok ? 0x58d68d : 0xff7a6b;
+    round_rect(16, H - 40, strw(status) + 14, 22, 6, 0x171c24);
+    xide_win_text_rgb(23, H - 35, status, scol);
     char info[64];
     int k = 0;
     info[k++] = 'L';
@@ -349,7 +366,10 @@ static void paint(void) {
     do { rev[rn++] = (char)('0' + v % 10); v /= 10; } while (v);
     while (rn) info[k++] = rev[--rn];
     info[k++] = 0;
-    xide_win_text_rgb(W - 110, H - 30, info, 0x6b7684);
+    const char *V = "Xing v0.2   ";
+    int vw = strw(V);
+    xide_win_text_rgb(W - 20 - strw(info) - vw, H - 35, V, 0x4b545f);
+    xide_win_text_rgb(W - 20 - strw(info), H - 35, info, 0x8b949e);
 
     ast_sys3(AST_WIN_PRESENT, 0, 0, 0);
 }
