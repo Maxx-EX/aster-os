@@ -2572,6 +2572,48 @@ fn cmd_pkg(a: &str) {
     let mut it = a.split_whitespace();
     let sub = it.next().unwrap_or("list");
     match sub {
+        // pkg pull <url>：任意文件（工具链 tar.gz、脚本、文档）直接落进 AsterFS
+        "pull" => {
+            let url = it.next().unwrap_or("");
+            if url.is_empty() {
+                println!("  用法: pkg pull <http(s)://…/文件>");
+                return;
+            }
+            if crate::disk::probe().is_none() {
+                println!("  没有 AsterFS（先 fmt + mkfs）");
+                return;
+            }
+            let tail = url.rsplit('/').next().unwrap_or("file.bin");
+            let t0 = crate::timer::now_ms();
+            match crate::net::fetch_url(url, 20000) {
+                Ok((off, len)) => {
+                    let body = &crate::net::cli_data()[off..off + len];
+                    if body.len() > crate::vfs::VFS_CAP {
+                        println!("  文件 {} 字节，超过单文件上限 {}（先分片或压小）", body.len(), crate::vfs::VFS_CAP);
+                        return;
+                    }
+                    if body.len() < 8 {
+                        println!("  只收到 {} 字节，像是个错误页", body.len());
+                        return;
+                    }
+                    let mut path = [0u8; 64];
+                    let mut k = 0usize;
+                    for &c in b"/" { path[k] = c; k += 1; }
+                    for &c in tail.as_bytes() { if k < 58 { path[k] = c; k += 1; } }
+                    let pstr = core::str::from_utf8(&path[..k]).unwrap_or("/file.bin");
+                    match crate::vfs::open(pstr, true) {
+                        Ok(fd) => {
+                            let w = crate::vfs::write(fd, body);
+                            crate::vfs::close(fd);
+                            println!("  已拉取 {} → {}（{} 字节，{} ms）",
+                                tail, pstr, w, crate::timer::now_ms().saturating_sub(t0));
+                        }
+                        Err(e) => println!("  写 {} 失败（{}）", pstr, e),
+                    }
+                }
+                Err(c) => println!("  下载失败（错误码 {}）", c),
+            }
+        }
         // pkg get <url>：直接从网络取一个 .asp 装进 AsterFS（不依赖本地索引）
         // 校验仍走 ASEPKG1：魔数 / 头长 / 包体长 / CRC32 / 包名自洽，过了才落盘。
         "get" => {
@@ -2693,7 +2735,7 @@ fn cmd_pkg(a: &str) {
                 (arg, false, 0usize)
             };
             pkg_page(cat, only_on, page);
-            println!("  用法: pkg list <页码> · pkg list <分类> · pkg list installed · pkg info <名> · pkg install <名> · pkg get <url>");
+            println!("  用法: pkg list <页码> · pkg list <分类> · pkg list installed · pkg info <名> · pkg install <名> · pkg get <url> · pkg pull <url>");
         }
         "search" => {
             let kw = it.next().unwrap_or("");

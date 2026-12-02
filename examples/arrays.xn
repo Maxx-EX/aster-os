@@ -1,0 +1,26 @@
+fn fib(n) {
+    if n < 2 { return n; }
+    return fib(n - 1) + fib(n - 2);
+}
+fn main() {
+    let a[10];
+    let i = 0;
+    for (i = 0; i < 10; i += 1) {
+        a[i] = i * i;
+    }
+    let sum = 0;
+    i = 0;
+    while i < 10 {
+        sum += a[i];
+        i += 1;
+    }
+    print("sum sq = ", sum, "\n");
+    i = 0;
+    while i < 10 {
+        if a[i] == 49 { print("hit 49 at ", i, "\n"); break; }
+        i += 1;
+    }
+    if sum > 100 && sum < 400 || sum == 285 { print("logic ok\n"); }
+    print("fib7=", fib(7), "\n");
+    return 0;
+}

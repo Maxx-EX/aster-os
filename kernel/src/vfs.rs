@@ -13,7 +13,7 @@ use crate::afs::{self, BS};
 
 pub const MAX_FD: usize = 16;
 /// 一次打开能缓存的最大文件（原来是 4 KiB = 一块，网络下载的东西稍大就 ENOSPC）
-pub const VFS_CAP: usize = 16 * 1024;
+pub const VFS_CAP: usize = 40 * 1024;  // AFS v0 单文件 = 10 个直接块 = 40 KiB
 pub const FIRST_USER_FD: usize = 3;
 
 pub const ENOENT: i64 = -2;

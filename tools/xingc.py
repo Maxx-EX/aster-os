@@ -1,32 +1,40 @@
 #!/usr/bin/env python3
 """xingc.py —— 星语（Xing）编译器，.xn 源码 → Aster 原生 .asp 应用
 
-    python3 tools/xingc.py app.xn -o build/app.asp          # 直接出应用包
-    python3 tools/xingc.py app.xn -S -o build/app.s          # 只出汇编
-    python3 tools/xingc.py app.xn -o build/app.asp --run      # 编完用 qemu 跑一下（可选）
+    python3 tools/xingc.py app.xn -o build/app.asp        # 出应用包
+    python3 tools/xingc.py app.xn -S -o build/app.s        # 只出汇编
+    python3 tools/xingc.py app.xn --check                  # 只做语法/语义检查
 
-星语是 Aster 自带的脚本级语言：语法小、语义硬，编译成 AArch64 汇编，
-再走系统同一套 CRT + 链接脚本，产物就是能 launch 的 .asp —— 不是解释器外挂。
+星语是 Aster 自带的语言：编译成 AArch64 汇编，走系统同一套 CRT + 链接脚本，
+产物就是能 launch 的 .asp —— 不是解释器外挂。
 
-语法（v0.1）：
-    let x = 1;                声明（函数内任意位置）
-    x = x + 1;                赋值（变量必须先 let）
-    if x < 3 { ... } else { ... }
-    while x < 3 { ... }
-    fn add(a, b) { return a + b; }
-    print("hi", x, "\\n");     字符串原样打，整数按十进制打
-    return 0;
+语法（v0.2）：
+    let x = 1;                标量声明
+    let a[8];                 数组声明（8 个 i64，下标 0..7）
+    x = x + 1;  x += 2;       赋值 / 复合赋值（+= -= *= /=）
+    a[i] = a[i] + 1;          数组读写
+    if c { } else if c2 { } else { }
+    while c { }
+    for (i = 0; i < n; i += 1) { }
+    break; continue;
+    fn f(a, b) { return a + b; }   最多 4 参数，可递归
+    print("hi", x, "\\n");     字符串原样打，整数十进制打
+    return e;
 
-类型只有 i64 和字符串字面量；运算符 + - * / % == != < <= > >= 与一元 -。
+运算符：+ - * / %  == != < <= > >=  && || !  一元 -，括号。
+类型只有 i64；字符串只作为字面量（可放 print 和函数传参）。
 """
 import argparse
 import os
-import re
+import struct
 import subprocess
 import sys
 import tempfile
 
-KEYWORDS = {"let", "fn", "return", "if", "else", "while", "print", "true", "false"}
+KEYWORDS = {"let", "fn", "return", "if", "else", "while", "for", "print",
+            "break", "continue", "true", "false"}
+
+TEMP_SLOTS = 8
 
 
 # ── 词法 ────────────────────────────────────────────────────────
@@ -54,11 +62,7 @@ def tokenize(src):
             line += 1
             i += 1
             continue
-        if src.startswith("//", i):
-            j = src.find("\n", i)
-            i = n if j < 0 else j
-            continue
-        if c == "#":  # 行注释的另一种写法
+        if src.startswith("//", i) or c == "#":
             j = src.find("\n", i)
             i = n if j < 0 else j
             continue
@@ -96,15 +100,15 @@ def tokenize(src):
             i = j + 1
             continue
         two = src[i:i + 2]
-        if two in ("==", "!=", "<=", ">="):
+        if two in ("==", "!=", "<=", ">=", "&&", "||", "+=", "-=", "*=", "/="):
             toks.append(Tok("op", two, line))
             i += 2
             continue
-        if c in "+-*/%<>=":
+        if c in "+-*/%<>!=&|":
             toks.append(Tok("op", c, line))
             i += 1
             continue
-        if c in "(){};,":
+        if c in "(){}[];,":
             toks.append(Tok("sym", c, line))
             i += 1
             continue
@@ -130,6 +134,14 @@ class Parser:
             raise SyntaxError(f"第 {tk.line} 行：这里要 {val!r}，来了 {tk.val!r}")
         self.p += 1
         return tk
+
+    def end(self):
+        """语句结尾：正常是 ';'；for 的 init/step 贴着 ')' 时可以省掉分号"""
+        if self.peek().val == ";":
+            self.eat()
+        elif self.peek().val != ")":
+            tk = self.peek()
+            raise SyntaxError(f"第 {tk.line} 行：语句末尾缺 ';'（来了 {tk.val!r}）")
 
     def accept(self, val):
         if self.peek().val == val:
@@ -160,8 +172,9 @@ class Parser:
                 if not self.accept(","):
                     break
             self.eat("sym", ")")
-        body = self.block()
-        return name, params, body
+        if len(params) > 4:
+            raise SyntaxError(f"{name} 参数超过 4 个（v0.2 上限）")
+        return name, params, self.block()
 
     def block(self):
         self.eat("sym", "{")
@@ -176,9 +189,16 @@ class Parser:
             if tk.val == "let":
                 self.eat()
                 name = self.eat("id").val
+                if self.accept("["):
+                    size = self.eat("num").val
+                    if size <= 0 or size > 4096:
+                        raise SyntaxError(f"数组 {name} 大小 {size} 不合理（1..4096）")
+                    self.eat("sym", "]")
+                    self.end()
+                    return ("letarr", name, size)
                 self.eat("op", "=")
                 e = self.expr()
-                self.eat("sym", ";")
+                self.end()
                 return ("let", name, e)
             if tk.val == "if":
                 self.eat()
@@ -187,18 +207,40 @@ class Parser:
                 els = None
                 if self.peek().kind == "kw" and self.peek().val == "else":
                     self.eat()
-                    els = self.block()
+                    if self.peek().kind == "kw" and self.peek().val == "if":
+                        els = [self.stmt()]
+                    else:
+                        els = self.block()
                 return ("if", cond, then, els)
             if tk.val == "while":
                 self.eat()
                 cond = self.expr()
                 return ("while", cond, self.block())
+            if tk.val == "for":
+                self.eat()
+                self.eat("sym", "(")
+                init = None if self.peek().val == ";" else self.stmt()
+                if init is None:
+                    self.end()
+                cond = None if self.peek().val == ";" else self.expr()
+                self.end()
+                step = None if self.peek().val == ")" else self.stmt()
+                self.eat("sym", ")")
+                return ("for", init, cond, step, self.block())
+            if tk.val == "break":
+                self.eat()
+                self.end()
+                return ("break",)
+            if tk.val == "continue":
+                self.eat()
+                self.end()
+                return ("continue",)
             if tk.val == "return":
                 self.eat()
                 e = None
                 if self.peek().val != ";":
                     e = self.expr()
-                self.eat("sym", ";")
+                self.end()
                 return ("return", e)
             if tk.val == "print":
                 self.eat()
@@ -210,20 +252,47 @@ class Parser:
                         if not self.accept(","):
                             break
                     self.eat("sym", ")")
-                self.eat("sym", ";")
+                self.end()
                 return ("print", args)
-        if tk.kind == "id" and self.peek(1).val == "=":
+        # 赋值：x = … / x += …  或  a[i] = …
+        if tk.kind == "id" and self.peek(1).val in ("=", "+=", "-=", "*=", "/="):
             name = self.eat().val
-            self.eat("op", "=")
+            op = self.eat("op").val
             e = self.expr()
-            self.eat("sym", ";")
-            return ("assign", name, e)
+            self.end()
+            return ("assign", name, e, op)
+        if tk.kind == "id" and self.peek(1).val == "[":
+            save = self.p
+            name = self.eat().val
+            self.eat("sym", "[")
+            idx = self.expr()
+            self.eat("sym", "]")
+            if self.peek().val == "=":
+                self.eat()
+                e = self.expr()
+                self.end()
+                return ("assignidx", name, idx, e)
+            self.p = save  # 不是赋值，退回当表达式语句
         e = self.expr()
-        self.eat("sym", ";")
+        self.end()
         return ("expr", e)
 
     def expr(self):
-        return self.eq()
+        return self.logor()
+
+    def logor(self):
+        e = self.logand()
+        while self.peek().val == "||":
+            self.eat()
+            e = ("logor", e, self.logand())
+        return e
+
+    def logand(self):
+        e = self.eq()
+        while self.peek().val == "&&":
+            self.eat()
+            e = ("logand", e, self.eq())
+        return e
 
     def eq(self):
         e = self.cmp()
@@ -257,6 +326,9 @@ class Parser:
         if self.peek().val == "-":
             self.eat()
             return ("un", "-", self.unary())
+        if self.peek().val == "!":
+            self.eat()
+            return ("not", self.unary())
         return self.primary()
 
     def primary(self):
@@ -281,6 +353,10 @@ class Parser:
                             break
                     self.eat("sym", ")")
                 return ("call", name, args)
+            if self.accept("["):
+                idx = self.expr()
+                self.eat("sym", "]")
+                return ("index", name, idx)
             return ("var", name)
         if self.accept("("):
             e = self.expr()
@@ -290,11 +366,8 @@ class Parser:
 
 
 # ── 代码生成 ─────────────────────────────────────────────────────
-TEMP_SLOTS = 8
-TEMP_AREA = TEMP_SLOTS * 8
-
 RUNTIME = """
-// —— 星语运行时（每次编译都内联进来，不依赖外部库）——
+// —— 星语运行时（每次编译内联，不依赖外部库）——
 xing_write:
     mov x8, #64
     mov x2, x1
@@ -346,6 +419,7 @@ class Codegen:
         self.out = []
         self.strs = {}
         self.lbl = 0
+        self.loops = []
 
     def new(self):
         self.lbl += 1
@@ -368,35 +442,59 @@ class Codegen:
         for s, lab in self.strs.items():
             esc = s.replace("\\", "\\\\").replace('"', '\\"').replace("\n", "\\n").replace("\t", "\\t")
             self.emit(f'{lab}: .asciz "{esc}"')
+        if not self.strs:
+            self.emit('.LS_empty: .asciz ""')
         return "\n".join(self.out) + "\n"
 
+    # 槽位：标量 int，数组 (base, size)
+    def walk_slots(self, sts, slots, fn):
+        for st in sts:
+            if st[0] == "let":
+                if st[1] in slots:
+                    raise SyntaxError(f"函数 {fn} 里变量 {st[1]} 重复声明")
+                slots[st[1]] = len(slots)
+            elif st[0] == "letarr":
+                if st[1] in slots:
+                    raise SyntaxError(f"函数 {fn} 里数组 {st[1]} 重复声明")
+                base = len(slots)
+                slots[st[1]] = (base, st[2])
+                for _ in range(st[2]):
+                    slots[f"__pad{base}_{_}"] = len(slots)
+            elif st[0] == "if":
+                self.walk_slots(st[2], slots, fn)
+                if st[3]:
+                    self.walk_slots(st[3], slots, fn)
+            elif st[0] == "while":
+                self.walk_slots(st[2], slots, fn)
+            elif st[0] == "for":
+                if st[1]:
+                    self.walk_slots([st[1]], slots, fn)
+                if st[3]:
+                    self.walk_slots([st[3]], slots, fn)
+                self.walk_slots(st[4], slots, fn)
+
+    def slot_of(self, name):
+        slots = self.cur[0]
+        if name not in slots:
+            raise SyntaxError(f"函数 {self.cur[2]} 里没有 {name}（先 let）")
+        return slots[name]
+
     def gen_fn(self, name, params, body):
-        # 先收集本地变量：参数 + 所有 let（扁平作用域，够 v0.1 用）
         slots = {}
         for p in params:
             slots[p] = len(slots)
-        def walk(sts):
-            for st in sts:
-                if st[0] == "let" and st[1] not in slots:
-                    slots[st[1]] = len(slots)
-                elif st[0] == "if":
-                    walk(st[2])
-                    if st[3]:
-                        walk(st[3])
-                elif st[0] == "while":
-                    walk(st[2])
-        walk(body)
+        self.walk_slots(body, slots, name)
         frame = ((len(slots) * 8 + 15) // 16) * 16
-        self.depth = 0
         self.cur = (slots, frame, name)
+        self.depth = 0
+        self.loops = []
         self.emit(f".global {name}")
         self.emit(f"{name}:")
         self.emit("    stp x29, x30, [sp, #-16]!")
         self.emit("    mov x29, sp")
-        self.emit(f"    sub sp, sp, #{frame + TEMP_AREA}")
+        self.emit(f"    sub sp, sp, #{frame + TEMP_SLOTS * 8}")
         for i, p in enumerate(params):
-            if i < 4:
-                self.emit(f"    str x{i}, {self.vaddr(slots[p])}")
+            self.emit(f"    str x{i}, {self.vaddr(slots[p])}")
         self.gen_block(body)
         self.emit("    mov x0, #0")
         self.emit(f"{name}_ret:")
@@ -404,21 +502,68 @@ class Codegen:
         self.emit("    ldp x29, x30, [sp], #16")
         self.emit("    ret")
 
+    def taddr(self, d):
+        _, frame, _ = self.cur
+        return f"[x29, #{-(16 + frame) - 8 * (d + 1)}]"
+
+    def push(self, reg="x0"):
+        if self.depth >= TEMP_SLOTS:
+            raise SyntaxError("表达式太深（临时区 8 层）")
+        self.emit(f"    str {reg}, {self.taddr(self.depth)}")
+        self.depth += 1
+
+    def pop(self, reg="x1"):
+        self.depth -= 1
+        self.emit(f"    ldr {reg}, {self.taddr(self.depth)}")
+
+    def vaddr(self, i):
+        _, frame, _ = self.cur
+        return f"[x29, #{-(16 + frame) + i * 8}]"
+
+    def abase(self, base):
+        _, frame, _ = self.cur
+        return 16 + frame - base * 8
+
     def gen_block(self, sts):
         for st in sts:
             self.gen_stmt(st)
 
     def gen_stmt(self, st):
         k = st[0]
-        slots, frame, fn = self.cur
         if k == "let":
             self.gen_expr(st[2])
-            self.emit(f"    str x0, {self.vaddr(slots[st[1]])}")
+            self.emit(f"    str x0, {self.vaddr(self.slot_of(st[1]))}")
+        elif k == "letarr":
+            self.slot_of(st[1])  # 只校验存在
         elif k == "assign":
-            if st[1] not in slots:
-                raise SyntaxError(f"函数 {fn} 里没有变量 {st[1]}（先 let）")
-            self.gen_expr(st[2])
-            self.emit(f"    str x0, {self.vaddr(slots[st[1]])}")
+            name, e, op = st[1], st[2], st[3]
+            s = self.slot_of(name)
+            if isinstance(s, tuple):
+                raise SyntaxError(f"{name} 是数组，不能整体赋值")
+            if op == "=":
+                self.gen_expr(e)
+                self.emit(f"    str x0, {self.vaddr(s)}")
+            else:
+                self.emit(f"    ldr x0, {self.vaddr(s)}")
+                self.push()
+                self.gen_expr(e)
+                self.pop()
+                self.emit(f"    {self.arith(op[0])} x0, x1, x0")
+                self.emit(f"    str x0, {self.vaddr(s)}")
+            return
+        elif k == "assignidx":
+            name, idx, e = st[1], st[2], st[3]
+            s = self.slot_of(name)
+            if not isinstance(s, tuple):
+                raise SyntaxError(f"{name} 不是数组，不能 a[i]=…")
+            self.gen_expr(e)
+            self.push()
+            self.gen_expr(idx)
+            self.emit(f"    sub x9, x29, #{self.abase(s[0])}")
+            self.emit("    add x9, x9, x0, lsl #3")
+            self.pop()
+            self.emit("    str x1, [x9]")
+            return
         elif k == "print":
             for a in st[1]:
                 if a[0] == "str":
@@ -440,65 +585,103 @@ class Codegen:
                 self.gen_block(st[3])
             self.emit(f"{lend}:")
         elif k == "while":
-            ltop, lend = self.new(), self.new()
+            ltop, lcont, lend = self.new(), self.new(), self.new()
             self.emit(f"{ltop}:")
             self.gen_expr(st[1])
             self.emit(f"    cbz x0, {lend}")
+            self.loops.append((lend, lcont))
             self.gen_block(st[2])
+            self.loops.pop()
+            self.emit(f"{lcont}:")
             self.emit(f"    b {ltop}")
             self.emit(f"{lend}:")
+        elif k == "for":
+            _, cond, step, body = st[1], st[2], st[3], st[4]
+            if st[1]:
+                self.gen_stmt(st[1])
+            ltop, lcont, lend = self.new(), self.new(), self.new()
+            self.emit(f"{ltop}:")
+            if cond is not None:
+                self.gen_expr(cond)
+                self.emit(f"    cbz x0, {lend}")
+            self.loops.append((lend, lcont))
+            self.gen_block(body)
+            self.loops.pop()
+            self.emit(f"{lcont}:")
+            if step is not None:
+                self.gen_stmt(step)
+            self.emit(f"    b {ltop}")
+            self.emit(f"{lend}:")
+        elif k == "break":
+            if not self.loops:
+                raise SyntaxError("break 不在循环里")
+            self.emit(f"    b {self.loops[-1][0]}")
+        elif k == "continue":
+            if not self.loops:
+                raise SyntaxError("continue 不在循环里")
+            self.emit(f"    b {self.loops[-1][1]}")
         elif k == "return":
             if st[1] is not None:
                 self.gen_expr(st[1])
-            self.emit(f"    b {fn}_ret")
+            self.emit(f"    b {self.cur[2]}_ret")
         elif k == "expr":
             self.gen_expr(st[1])
         else:
             raise SyntaxError(f"没实现的语句 {k}")
 
-    def taddr(self, d):
-        _, frame, _ = self.cur
-        return f"[x29, #{-(16 + frame) - 8 * (d + 1)}]"
-
-    def push(self, reg="x0"):
-        if self.depth >= TEMP_SLOTS:
-            raise SyntaxError("表达式太深（临时区只留了 8 层）")
-        self.emit(f"    str {reg}, {self.taddr(self.depth)}")
-        self.depth += 1
-
-    def pop(self, reg="x1"):
-        self.depth -= 1
-        self.emit(f"    ldr {reg}, {self.taddr(self.depth)}")
-
-    def vaddr(self, i):
-        _, frame, _ = self.cur
-        return f"[x29, #{-(16 + frame) + i * 8}]"
+    @staticmethod
+    def arith(op):
+        return {"+": "add", "-": "sub", "*": "mul"}[op]
 
     def gen_expr(self, e):
         k = e[0]
-        slots, frame, fn = self.cur
         if k == "num":
             v = e[1]
             if -4096 <= v <= 4095:
                 self.emit(f"    mov x0, #{v}")
             else:
+                v &= (1 << 64) - 1
                 self.emit(f"    mov x0, #{v & 0xffff}")
                 if v & ~0xffff:
                     self.emit(f"    movk x0, #{(v >> 16) & 0xffff}, lsl #16")
                 if v & ~0xffffffff:
                     self.emit(f"    movk x0, #{(v >> 32) & 0xffff}, lsl #32")
-                if v < -(2 ** 31) or v >= 2 ** 31:
+                if v & ~0xffffffffffff:
                     self.emit(f"    movk x0, #{(v >> 48) & 0xffff}, lsl #48")
         elif k == "str":
             lab = self.strlit(e[1])
             self.emit(f"    adrp x0, {lab}\n    add x0, x0, :lo12:{lab}")
         elif k == "var":
-            if e[1] not in slots:
-                raise SyntaxError(f"函数 {fn} 里没有变量 {e[1]}")
-            self.emit(f"    ldr x0, {self.vaddr(slots[e[1]])}")
+            s = self.slot_of(e[1])
+            if isinstance(s, tuple):
+                raise SyntaxError(f"{e[1]} 是数组，不能当整数用")
+            self.emit(f"    ldr x0, {self.vaddr(s)}")
+        elif k == "index":
+            s = self.slot_of(e[1])
+            if not isinstance(s, tuple):
+                raise SyntaxError(f"{e[1]} 不是数组，不能用 []")
+            self.gen_expr(e[2])
+            self.emit(f"    sub x9, x29, #{self.abase(s[0])}")
+            self.emit("    add x9, x9, x0, lsl #3")
+            self.emit("    ldr x0, [x9]")
         elif k == "un":
             self.gen_expr(e[2])
             self.emit("    neg x0, x0")
+        elif k == "not":
+            self.gen_expr(e[1])
+            self.emit("    cmp x0, #0\n    cset x0, eq")
+        elif k in ("logand", "logor"):
+            lshort, lend = self.new(), self.new()
+            self.gen_expr(e[1])
+            # 短路：&& 左边假就跳 0；|| 左边真就跳 1
+            self.emit(f"    {'cbz' if k == 'logand' else 'cbnz'} x0, {lshort}")
+            self.gen_expr(e[2])
+            self.emit(f"    {'cbz' if k == 'logand' else 'cbnz'} x0, {lshort}")
+            self.emit("    mov x0, #1")
+            self.emit(f"    b {lend}")
+            self.emit(f"{lshort}:")
+            self.emit(f"    mov x0, #{0 if k == 'logand' else 1}")
+            self.emit(f"{lend}:")
         elif k == "bin":
             op = e[1]
             self.gen_expr(e[2])
@@ -535,18 +718,38 @@ class Codegen:
             name, args = e[1], e[2]
             if name not in self.fns:
                 raise SyntaxError(f"没定义函数 {name}")
-            if len(args) > 4:
-                raise SyntaxError(f"{name} 参数过多（v0.1 最多 4 个）")
             base = self.depth
             for a in args:
                 self.gen_expr(a)
                 self.push()
-            for i, _ in enumerate(args):
+            for i in range(len(args)):
                 self.emit(f"    ldr x{i}, {self.taddr(base + i)}")
             self.depth = base
             self.emit(f"    bl {name}")
         else:
             raise SyntaxError(f"没实现的表达式 {k}")
+
+
+TEMP_AREA = TEMP_SLOTS * 8
+
+
+def find_sysroot(here: str) -> str:
+    """找 CRT + libc + 链接脚本：装好的工具链用同目录 sysroot，仓库里用 build/libc"""
+    cands = [
+        os.environ.get("ASTER_ROOT", "") and os.path.join(os.environ["ASTER_ROOT"], "build", "libc"),
+        os.path.join(here, "sysroot"),
+        os.path.join(here, "..", "build", "libc"),
+    ]
+    for c in cands:
+        if c and os.path.exists(os.path.join(c, "start.o")) and os.path.exists(os.path.join(c, "libasterlibc.a")):
+            return os.path.abspath(c)
+    raise SystemExit("找不到 CRT/libc：先在同仓库跑 make img，或把 start.o/libasterlibc.a/aster_user.ld 放进 sysroot/，或用 ASTER_ROOT 指仓库根")
+
+
+def pack_asp(elf: bytes, title: str) -> bytes:
+    """ASPA 应用包：32 字节头 + ELF 原样（和 pkgtool.py asp 同一格式）"""
+    t = title.encode("utf-8")[:15]
+    return b"ASPA" + struct.pack("<III", 1, 32, len(elf)) + t.ljust(16, b"\x00") + elf
 
 
 def build_asm(src):
@@ -561,17 +764,21 @@ def main():
     ap.add_argument("src")
     ap.add_argument("-o", "--out", default=None)
     ap.add_argument("-S", "--asm", action="store_true", help="只出 .s")
-    ap.add_argument("--title", default=None, help="应用标题（默认用文件名）")
+    ap.add_argument("--check", action="store_true", help="只做语法/语义检查")
+    ap.add_argument("--title", default=None, help="应用标题（默认文件名）")
     ap.add_argument("--keep", action="store_true", help="保留中间 .s/.elf")
     args = ap.parse_args()
 
-    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    root = os.environ.get("ASTER_ROOT") or os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     cross = os.environ.get("CROSS", "aarch64-linux-gnu-")
     src = open(args.src, encoding="utf-8").read()
     name = os.path.splitext(os.path.basename(args.src))[0]
-    out = args.out or os.path.join("build", name + ".asp")
     asm = build_asm(src)
 
+    if args.check:
+        print(f"✓ {args.src} 语法通过（{len(src.splitlines())} 行）")
+        return 0
+    out = args.out or os.path.join("build", name + ".asp")
     if args.asm:
         open(out, "w", encoding="utf-8").write(asm)
         print(f"→ {out}（汇编）")
@@ -583,14 +790,24 @@ def main():
     epath = os.path.join(tmp, name + ".elf")
     open(spath, "w", encoding="utf-8").write(asm)
     subprocess.run([cross + "gcc", "-c", "-nostdlib", "-fno-stack-protector", spath, "-o", opath], check=True)
-    ld = [cross + "ld", "-T", os.path.join(root, "libc", "aster_user.ld"), "-z", "max-page-size=0x1000",
+    here = os.path.dirname(os.path.abspath(__file__))
+    sysroot = find_sysroot(here)
+    lds = os.path.join(sysroot, "aster_user.ld")
+    if not os.path.exists(lds):
+        for c in (os.path.join(sysroot, "..", "..", "libc", "aster_user.ld"),
+                  os.path.join(here, "..", "libc", "aster_user.ld")):
+            if os.path.exists(c):
+                lds = os.path.abspath(c)
+                break
+    ld = [cross + "ld", "-T", lds, "-z", "max-page-size=0x1000",
           "-o", epath,
-          os.path.join(root, "build", "libc", "start.o"), opath,
-          os.path.join(root, "build", "libc", "libasterlibc.a")]
+          os.path.join(sysroot, "start.o"), opath,
+          os.path.join(sysroot, "libasterlibc.a")]
     subprocess.run(ld, check=True)
     os.makedirs(os.path.dirname(out) or ".", exist_ok=True)
-    pkgtool = os.path.join(root, "..", "aster-pkg", "tools", "pkgtool.py")
-    subprocess.run([sys.executable, pkgtool, "asp", epath, out, "--title", args.title or name], check=True)
+    elf = open(epath, "rb").read()
+    open(out, "wb").write(pack_asp(elf, args.title or name))
+    print(f"→ {out}（{len(elf) + 32} 字节 ASPA，标题「{args.title or name}」）")
     if args.keep:
         print(f"中间件：{spath} {epath}")
     print(f"→ {out}")

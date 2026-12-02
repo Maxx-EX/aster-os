@@ -277,11 +277,13 @@ ATERM_ELF := $(B)/user/aterm.elf
 HELLOAPP_ELF := $(B)/user/helloapp.elf
 APPDEMO_ELF := $(B)/user/appdemo.elf
 AFILES_ELF := $(B)/user/afiles.elf
+XIDE_ELF := $(B)/user/xide.elf
 APPDEMO_ASP := $(B)/apps/appdemo.asp
 AFILES_ASP := $(B)/apps/afiles.asp
 HELLOAPP_ASP := $(B)/apps/helloapp.asp
 ATERM_ASP := $(B)/apps/aterm.asp
 AEDIT_ASP := $(B)/apps/aedit.asp
+XIDE_ASP := $(B)/apps/xide.asp
 
 $(B)/apps/appdemo.asp: $(APPDEMO_ELF) tools/mkapp.py
 	@mkdir -p $(B)/apps
@@ -332,6 +334,20 @@ $(HELLOAPP_ELF): $(B)/uobj/helloapp.o $(LIBC_START) $(LIBC_A) $(LIBC_DIR)/aster_
 	$(CROSS)-ld -T $(LIBC_DIR)/aster_user.ld -z max-page-size=0x1000 -o $@ \
 	    $(B)/uobj/helloapp.o $(LIBC_START) $(LIBC_A)
 	@echo "[BUILD] helloapp: $$(stat -c%s $@) bytes"
+
+$(B)/apps/xide.asp: $(XIDE_ELF) tools/mkapp.py
+	@mkdir -p $(B)/apps
+	@python3 tools/mkapp.py $(XIDE_ELF) "星语工作台" $@
+
+$(B)/uobj/xide.o: user/xide.c
+	@mkdir -p $(B)/uobj
+	$(CROSS)-gcc -c -Os -mgeneral-regs-only -ffreestanding -nostdlib \
+	    -Wall -Wextra -I$(LIBC_INC) $< -o $@
+
+$(XIDE_ELF): $(B)/uobj/xide.o $(LIBC_START) $(LIBC_A) $(LIBC_DIR)/aster_user.ld
+	$(CROSS)-ld -T $(LIBC_DIR)/aster_user.ld -z max-page-size=0x1000 -o $@ \
+	    $(B)/uobj/xide.o $(LIBC_START) $(LIBC_A)
+	@echo "[BUILD] xide: $$(stat -c%s $@) bytes"
 
 $(B)/uobj/afiles.o: user/afiles.c
 	@mkdir -p $(B)/uobj
@@ -560,7 +576,7 @@ run: image
 # 图形 + 远程：画面走 VNC（默认 5901），命令行走 TCP（默认 4444）
 # 磁盘镜像：AsterDisk 头 + AsterFS 根目录，顺手把用户程序打进根目录，
 # 开机后 `load hello` 直接读盘装载（不再靠内核里的 include_bytes!）
-img: sign $(LIBCDEMO_ELF) $(LIBDEMO_SO) $(SOTEST_ELF) $(LDASTER_SO) $(LDSO_ELF) $(LIBM_SO) $(SOTEST2_ELF) $(SOTEST3_ELF) $(SOTEST4_ELF) $(LT_ELF) $(KLT_ELF) $(ASH_ELF) $(APPDEMO_ELF) $(ELFD_ELF) $(ELFB_ELF) $(DFAULT_BIN) $(UMAP_BIN) $(STKF_BIN) $(SLP_BIN) $(FORK_BIN) $(COW_BIN) $(EXECD_BIN) $(WAITZ_BIN) $(THRD_BIN) $(USER_BIN) $(FAULT_BIN) $(BUSY_BIN) $(ISO_BIN) $(FP_BIN) $(WX_BIN) $(YL_BIN) $(FILE_BIN) $(FSS_BIN) $(KBIN)
+img: sign $(XIDE_ELF) $(XIDE_ASP) $(LIBCDEMO_ELF) $(LIBDEMO_SO) $(SOTEST_ELF) $(LDASTER_SO) $(LDSO_ELF) $(LIBM_SO) $(SOTEST2_ELF) $(SOTEST3_ELF) $(SOTEST4_ELF) $(LT_ELF) $(KLT_ELF) $(ASH_ELF) $(APPDEMO_ELF) $(ELFD_ELF) $(ELFB_ELF) $(DFAULT_BIN) $(UMAP_BIN) $(STKF_BIN) $(SLP_BIN) $(FORK_BIN) $(COW_BIN) $(EXECD_BIN) $(WAITZ_BIN) $(THRD_BIN) $(USER_BIN) $(FAULT_BIN) $(BUSY_BIN) $(ISO_BIN) $(FP_BIN) $(WX_BIN) $(YL_BIN) $(FILE_BIN) $(FSS_BIN) $(KBIN)
 	@mkdir -p build
 	@python3 tools/mkafs.py $(IMG) $(IMG_MB) \
 	    split:kernel=$(KBIN) manifest.txt=$(B)/manifest.txt hello=$(USER_BIN) fault=$(FAULT_BIN) busy=$(BUSY_BIN) \
@@ -568,8 +584,8 @@ img: sign $(LIBCDEMO_ELF) $(LIBDEMO_SO) $(SOTEST_ELF) $(LDASTER_SO) $(LDSO_ELF) 
 	    note.txt=README.md fss=$(FSS_BIN) dfault=$(DFAULT_BIN) unmap=$(UMAP_BIN) stackf=$(STKF_BIN) slp=$(SLP_BIN) fork=$(FORK_BIN) cow=$(COW_BIN) execd=$(EXECD_BIN) waitz=$(WAITZ_BIN) thrd=$(THRD_BIN) elfdemo=$(ELFD_ELF) libcdemo=$(LIBCDEMO_ELF) elfbss=$(ELFB_ELF) \
 	    ls=$(B)/tools/ls.elf cat=$(B)/tools/cat.elf echo=$(B)/tools/echo.elf \
 	    libdemo.so=$(LIBDEMO_SO) sotest=$(SOTEST_ELF) \
-	    ld-aster.so=$(LDASTER_SO) ldso=$(LDSO_ELF) libm.so=$(LIBM_SO) sotest2=$(SOTEST2_ELF) sotest3=$(SOTEST3_ELF) sotest4=$(SOTEST4_ELF) lt=$(LT_ELF) klt=$(KLT_ELF) ash=$(ASH_ELF) appdemo=$(APPDEMO_ELF) afiles=$(AFILES_ELF) aedit=$(AEDIT_ELF) helloapp=$(HELLOAPP_ELF) aterm=$(ATERM_ELF) \
-	    appdemo.asp=$(APPDEMO_ASP) afiles.asp=$(AFILES_ASP) aedit.asp=$(AEDIT_ASP) helloapp.asp=$(HELLOAPP_ASP) aterm.asp=$(ATERM_ASP) \
+	    ld-aster.so=$(LDASTER_SO) ldso=$(LDSO_ELF) libm.so=$(LIBM_SO) sotest2=$(SOTEST2_ELF) sotest3=$(SOTEST3_ELF) sotest4=$(SOTEST4_ELF) lt=$(LT_ELF) klt=$(KLT_ELF) ash=$(ASH_ELF) appdemo=$(APPDEMO_ELF) afiles=$(AFILES_ELF) aedit=$(AEDIT_ELF) helloapp=$(HELLOAPP_ELF) aterm=$(ATERM_ELF) xide=$(XIDE_ELF) \
+	    appdemo.asp=$(APPDEMO_ASP) afiles.asp=$(AFILES_ASP) aedit.asp=$(AEDIT_ASP) helloapp.asp=$(HELLOAPP_ASP) aterm.asp=$(ATERM_ASP) xide.asp=$(XIDE_ASP) \
 	    libast.so=$(B)/tools/libast.so dlmain=$(B)/tools/dlmain.elf \
 	    p1.aup=assets/patch/p1.aup
 

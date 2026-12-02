@@ -44,20 +44,38 @@ pkg get http://xmwx.cc.cd/pkgs/xhello.asp
 launch xhello
 ```
 
-## 语法（v0.1）
+## 语法（v0.2）
 
 | 写法 | 含义 |
 | --- | --- |
-| `let x = 1;` | 声明，函数内任意位置 |
-| `x = x + 1;` | 赋值（必须先 `let`） |
-| `if c { } else { }` | 条件 |
+| `let x = 1;` | 标量声明，函数内任意位置 |
+| `let a[8];` | 数组，8 个 i64，下标 0..7 |
+| `a[i] = a[i] + 1;` | 数组读写 |
+| `x = 1;` `x += 2;` `x -= 3;` `x *= 4;` `x /= 5;` | 赋值 / 复合赋值 |
+| `if c { } else if c2 { } else { }` | 条件（else if 直接接） |
 | `while c { }` | 循环 |
-| `fn f(a, b) { return a + b; }` | 函数，最多 4 个参数 |
-| `print("hi", x, "\n");` | 字符串原样输出，整数按十进制输出 |
+| `for (i = 0; i < n; i += 1) { }` | C 风格 for，三段都可省 |
+| `break;` `continue;` | 跳出 / 下一轮（必须在循环里） |
+| `fn f(a, b) { return a + b; }` | 函数，最多 4 参数，可递归 |
+| `print("hi", x, "\n");` | 字符串原样输出，整数十进制输出 |
 | `return e;` / `return;` | 返回 |
 
-表达式：`+ - * / %`、`== != < <= > >=`、一元 `-`、括号、整数、字符串字面量（支持 `\n \t \" \\`）。
-类型只有 `i64` 和字符串字面量（字符串只用于 `print` 和传参占位，v0.1 不做字符串变量）。
+表达式优先级：`\|\|` < `&&` < `== !=` < `< <= > >=` < `+ -` < `* / %` < 一元 `- !`。
+`&& ||` 是短路的（左边定结果就不算右边）。整数是 64 位有符号；字符串只作为字面量
+（可 `print`、可当函数实参，v0.2 还没有字符串变量）。
+
+## 专用界面：星语工作台（xide）
+
+系统里内置一个应用 `星语工作台`（`launch xide`），就是这个语言的专用编辑器：
+
+- 语法高亮：关键字橙、函数名蓝、字符串绿、数字蓝、注释灰、运算符紫
+- 行号 + 当前行高亮 + 底部状态栏（`L/C` 与实时检查）
+- 实时检查：字符串没闭合、括号没配平会立刻在状态栏标红
+- `Ctrl+S` 保存到 AFS 的 `/xing.xn`，下次打开接着编辑；`Esc` 退出
+- 内置一份示例（fib + 数组平方和），打开就能改
+
+窗口尺寸上限是内核当前的 640×390（帧缓冲就一页 1 MiB），所以它长这样：
+一块代码面板 + 一行状态，没有多余装饰。
 
 ## 编译器怎么工作
 
@@ -74,6 +92,23 @@ launch xhello
 运行时只内联两个小函数：`xing_write`（`write(1, …)` 系统调用）和 `xing_putint`
 （十进制转换，含负数）。不依赖 printf，产物 9 KB 量级。
 
+## 装工具链（三种方式）
+
+```sh
+# 1) 仓库里直接用
+python3 tools/xingc.py app.xn -o build/app.asp
+
+# 2) 一键装到 ~/.local（从官网包仓库拉，校验 sha256）
+sh tools/get-xing.sh
+
+# 3) 在 Aster 里拉（进 AFS，方便带到别的机器/离线留存）
+pkg pull http://xmwx.cc.cd/pkgs/toolchain/xing-0.2.0.tar.gz
+```
+
+第二种装法自带 `sysroot/`（`start.o`、`libasterlibc.a`、`aster_user.ld`），
+所以脱离 aster-os 仓库也能编 —— 只要机器上有 `aarch64-linux-gnu-gcc`。
+包仓库索引在 `http://xmwx.cc.cd/pkgs/index.txt`，应用用 `pkg get`、工具链用 `pkg pull`。
+
 ## 已验证
 
 在 QEMU（Aster 1.0.1 内核）里实测：
@@ -86,13 +121,23 @@ fib(7) = 13
 1+...+100 = 5050
 ```
 
+v0.2 新语法（`examples/arrays.xn`，同一台 QEMU 里跑）：
+
+```
+sum sq = 285        // let a[10] + for + a[i] 读写
+hit 49 at 7         // while + break
+logic ok            // && || 短路
+fib7=13             // 递归
+```
+
 `pkg get` 从公网 `http://xmwx.cc.cd/pkgs/xhello.asp` 拉下来（约 0.5 s），
 `launch xhello` 直接运行 —— 下载、校验、落盘、执行整条链路都通。
 
 ## 还没做
 
-- 字符串变量与拼接、数组、结构体、`for`、`break/continue`
+- 字符串变量与拼接、结构体、`else` 表达式、`switch`
 - 4 个以上参数（要改调用约定：多余参数走栈）
+- 数组越界检查（现在不查，越界会踩到相邻变量）
 - 浮点（内核当前 `-mgeneral-regs-only`，得先开 FP/SIMD 保存）
 - 编译期常量折叠、寄存器分配（现在是全内存变量，够小够稳）
 - 语法高亮 / 编辑器集成（`.xn` 已在 `formats` 表里）

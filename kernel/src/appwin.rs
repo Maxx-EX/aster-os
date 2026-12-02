@@ -45,7 +45,7 @@ static mut CLOSING: bool = false;
 static mut PAS: [u64; 256] = [0; 256];
 // 文字层：app 自己不便带字模，1075 把字符串登记下来，compose 在内容之上用
 // UI 字体画出来；1076 每帧开头清空，app 重建自己的文字即可。
-const TXT_MAX: usize = 64;
+const TXT_MAX: usize = 192;  // 富文本界面：一屏几十个 token 也不掉字
 static mut TXT: [(i32, i32, usize, u32, [u8; 80]); TXT_MAX] =
     [(0, 0, 0, 0, [0; 80]); TXT_MAX];
 static mut TXTN: usize = 0;
