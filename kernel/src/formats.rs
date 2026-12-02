@@ -22,7 +22,7 @@ pub struct Fmt {
 
 pub const GRP: [&str; 5] = ["磁盘与文件系统", "可执行与运行", "应用与包", "图形与文档", "文本与压缩"];
 
-pub static FMT: [Fmt; 21] = [
+pub static FMT: [Fmt; 22] = [
     // ── 磁盘与文件系统 ────────────────────────────────────────────
     Fmt { g: 0, name: "ADSK 磁盘头", magic: "ADSK @ 扇区0", cmd: "info / df", note: "64 字节头 + 4 分区表，CRC32 自校验" },
     Fmt { g: 0, name: "AFS1 文件系统", magic: "AFS1 @ 块0", cmd: "ls / cat / wr / mkfs", note: "4 KiB 块，256 inode，目录 256 项" },
@@ -37,6 +37,7 @@ pub static FMT: [Fmt; 21] = [
     // ── 应用与包 ─────────────────────────────────────────────────
     Fmt { g: 2, name: "ASPA 应用包 .asp", magic: "ASPA", cmd: "apps / launch <名>", note: "32 字节头 + ELF，标题最多 15 字节" },
     Fmt { g: 2, name: "AUP1 更新包 .aup", magic: "AUP1", cmd: "update check / apply", note: "绑 EX3 前 12 字节，只收本机包" },
+    Fmt { g: 2, name: "星语源码 .xn", magic: "fn / let / print", cmd: "tools/xingc.py → .asp", note: "自研语言 Xing，编译成原生应用包" },
     Fmt { g: 2, name: "ASEPKG1 软件包 .ase", magic: "ASEPKG1\\0", cmd: "pkg install", note: "144 字节头+体，305 个索引条目" },
     // ── 图形与文档 ───────────────────────────────────────────────
     Fmt { g: 3, name: "BMP 位图", magic: "BM", cmd: "peek <文件>", note: "24/32bpp、BI_RGB、上下两种行序" },

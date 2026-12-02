@@ -1685,7 +1685,11 @@ pub fn run() -> ! {
             }
             l if l == "tls" || l.starts_with("tls ") => {
                 if let Some(rest) = l.trim().strip_prefix("tls get ") {
-                    let u = rest.trim();
+                    let rest0 = rest.trim();
+                    let (u, insecure) = match rest0.strip_prefix("--insecure ") {
+                        Some(x) => (x.trim(), true),
+                        None => (rest0, false),
+                    };
                     let a = if let Some(p) = u.find("://") { &u[p + 3..] } else { u };
                     let (hp, path) = match a.find('/') {
                         Some(p) => (&a[..p], &a[p..]),
@@ -1706,7 +1710,7 @@ pub fn run() -> ! {
                         },
                     };
                     let t0 = crate::timer::now_ms();
-                    let r = crate::tls_conn::https_get(ip, po, h, path, 4000);
+                    let r = crate::tls_conn::https_get_mode(ip, po, h, path, 4000, insecure);
                     let ms = crate::timer::now_ms().saturating_sub(t0);
                     if r == 0 {
                         let raw = crate::net::cli_data();
@@ -2378,7 +2382,7 @@ fn cmd_http(a: &str) {
         return;
     }
     println!("  GET {}:{}{} …（等 3 秒）", ip_s, port, path);
-    let n = crate::net::http_get(ip, port, path, 3000);
+    let n = crate::net::http_get(ip, port, path, ip_s, 3000);
     if n < 0 {
         let why = match n {
             -1 => "网络没就绪",
@@ -2510,10 +2514,151 @@ fn ase_check<'a>(b: &'a [u8], want: &str) -> Result<(&'a str, &'a str), &'static
     Ok((bname, bver))
 }
 
+/// 官方仓库直装：http://xmwx.cc.cd/pkgs/<名>.asp → 校验 ASPA → 写进 AsterFS
+/// 成功返回 true（已经落盘并打印），失败返回 false 让调用方走本地索引。
+fn pkg_repo_install(name: &str) -> bool {
+    static mut RU: [u8; 96] = [0; 96];
+    let u = unsafe {
+        let mut k = 0usize;
+        for &c in b"http://xmwx.cc.cd/pkgs/" { RU[k] = c; k += 1; }
+        for &c in name.as_bytes() { if k < 84 { RU[k] = c; k += 1; } }
+        for &c in b".asp" { RU[k] = c; k += 1; }
+        core::str::from_utf8(&RU[..k]).unwrap_or("")
+    };
+    if crate::disk::probe().is_none() {
+        return false;
+    }
+    let t0 = crate::timer::now_ms();
+    let (off, len) = match crate::net::fetch_url(u, 20000) {
+        Ok(x) => x,
+        Err(_) => return false,
+    };
+    let body = &crate::net::cli_data()[off..off + len];
+    if body.len() < 32 || &body[0..4] != b"ASPA" {
+        return false;
+    }
+    let off32 = u32::from_le_bytes([body[8], body[9], body[10], body[11]]) as usize;
+    let len32 = u32::from_le_bytes([body[12], body[13], body[14], body[15]]) as usize;
+    if off32.saturating_add(len32) > body.len() || len32 == 0 {
+        return false;
+    }
+    let tb = &body[16..32];
+    let te = tb.iter().position(|&c| c == 0).unwrap_or(16);
+    let tn = core::str::from_utf8(&tb[..te]).unwrap_or("?");
+    let mut path = [0u8; 64];
+    let mut k = 0usize;
+    for &c in b"/" { path[k] = c; k += 1; }
+    for &c in tn.as_bytes() { if k < 58 { path[k] = c; k += 1; } }
+    for &c in b".asp" { path[k] = c; k += 1; }
+    let pstr = core::str::from_utf8(&path[..k]).unwrap_or("/app.asp");
+    match crate::vfs::open(pstr, true) {
+        Ok(fd) => {
+            let w = crate::vfs::write(fd, body);
+            crate::vfs::close(fd);
+            if let Some(i) = pkg_find(tn) { unsafe { PKG_ON[i] = true }; }
+            println!("  官方仓库安装 {} → {}（{} 字节 / ELF {} 字节，{} ms）",
+                tn, pstr, w, len32, crate::timer::now_ms().saturating_sub(t0));
+            println!("  运行: launch {}", tn);
+            true
+        }
+        Err(e) => {
+            println!("  写 {} 失败（{}）", pstr, e);
+            false
+        }
+    }
+}
+
 fn cmd_pkg(a: &str) {
     let mut it = a.split_whitespace();
     let sub = it.next().unwrap_or("list");
     match sub {
+        // pkg get <url>：直接从网络取一个 .asp 装进 AsterFS（不依赖本地索引）
+        // 校验仍走 ASEPKG1：魔数 / 头长 / 包体长 / CRC32 / 包名自洽，过了才落盘。
+        "get" => {
+            let url = it.next().unwrap_or("");
+            if url.is_empty() {
+                println!("  用法: pkg get <http(s)://…x.asp>");
+                return;
+            }
+            if crate::disk::probe().is_none() {
+                println!("  没有 AsterFS（先 fmt + mkfs）");
+                return;
+            }
+            let t0 = crate::timer::now_ms();
+            match crate::net::fetch_url(url, 20000) {
+                Ok((off, len)) => {
+                    let body = &crate::net::cli_data()[off..off + len];
+                    // 两种真包都收：.asp 是 32 字节 ASPA 头 + ELF；.ase 是 96 字节 ASEPKG1 头 + 体。
+                    if body.len() >= 4 && &body[0..4] == b"ASPA" {
+                        if body.len() < 32 {
+                            println!("  ASPA 头不足 32 字节，放弃");
+                            return;
+                        }
+                        let off32 = u32::from_le_bytes([body[8], body[9], body[10], body[11]]) as usize;
+                        let len32 = u32::from_le_bytes([body[12], body[13], body[14], body[15]]) as usize;
+                        if off32.saturating_add(len32) > body.len() || len32 == 0 {
+                            println!("  ASPA 头里的 ELF 区间越界（{} + {} > {}）", off32, len32, body.len());
+                            return;
+                        }
+                        let tb = &body[16..32];
+                        let te = tb.iter().position(|&c| c == 0).unwrap_or(16);
+                        let name = core::str::from_utf8(&tb[..te]).unwrap_or("");
+                        if name.is_empty() {
+                            println!("  ASPA 标题为空，无法命名文件");
+                            return;
+                        }
+                        let mut path = [0u8; 64];
+                        let mut k = 0usize;
+                        for &c in b"/" { path[k] = c; k += 1; }
+                        for &c in name.as_bytes() { if k < 58 { path[k] = c; k += 1; } }
+                        for &c in b".asp" { path[k] = c; k += 1; }
+                        let pstr = core::str::from_utf8(&path[..k]).unwrap_or("/app.asp");
+                        match crate::vfs::open(pstr, true) {
+                            Ok(fd) => {
+                                let w = crate::vfs::write(fd, body);
+                                crate::vfs::close(fd);
+                                println!("  已下载应用 {} → {}（{} 字节 / ELF {} 字节，{} ms）",
+                                    name, pstr, w, len32, crate::timer::now_ms().saturating_sub(t0));
+                                println!("  运行: launch {}", name);
+                            }
+                            Err(e) => println!("  写 {} 失败（{}）", pstr, e),
+                        }
+                        return;
+                    }
+                    let nb = &body[0x08..0x18];
+                    let ne = nb.iter().position(|&c| c == 0).unwrap_or(0);
+                    let bname = match core::str::from_utf8(&nb[..ne]) {
+                        Ok(n) if ne > 0 => n,
+                        _ => {
+                            println!("  既不是 ASPA 也不是 ASEPKG1（len={} 前16={:?}），放弃写入", len, &body[..body.len().min(16)]);
+                            return;
+                        }
+                    };
+                    match ase_check(body, bname) {
+                        Err(why) => println!("  包体校验不过：{}（不落盘）", why),
+                        Ok((n, v)) => {
+                            let mut path = [0u8; 64];
+                            let mut k = 0usize;
+                            for &c in b"/pkg-" { path[k] = c; k += 1; }
+                            for &c in n.as_bytes() { if k < 60 { path[k] = c; k += 1; } }
+                            for &c in b".ase" { path[k] = c; k += 1; }
+                            let pstr = core::str::from_utf8(&path[..k]).unwrap_or("/pkg-.ase");
+                            match crate::vfs::open(pstr, true) {
+                                Ok(fd) => {
+                                    let w = crate::vfs::write(fd, body);
+                                    crate::vfs::close(fd);
+                                    println!("  已下载软件包 {} {} → {}（{} 字节，{} ms）",
+                                        n, v, pstr, w, crate::timer::now_ms().saturating_sub(t0));
+                                    if let Some(ix) = pkg_find(n) { unsafe { PKG_ON[ix] = true }; }
+                                }
+                                Err(e) => println!("  写 {} 失败（{}）", pstr, e),
+                            }
+                        }
+                    }
+                }
+                Err(c) => println!("  下载失败（错误码 {}）", c),
+            }
+        }
         "list" | "" => {
             // pkg               → 概览 + 第 1 页全部包（敲一句就能看全量）
             // pkg list 3        → 第 3 页
@@ -2548,7 +2693,7 @@ fn cmd_pkg(a: &str) {
                 (arg, false, 0usize)
             };
             pkg_page(cat, only_on, page);
-            println!("  用法: pkg list <页码> · pkg list <分类> · pkg list installed · pkg info <名> · pkg install <名>");
+            println!("  用法: pkg list <页码> · pkg list <分类> · pkg list installed · pkg info <名> · pkg install <名> · pkg get <url>");
         }
         "search" => {
             let kw = it.next().unwrap_or("");
@@ -2604,7 +2749,10 @@ fn cmd_pkg(a: &str) {
             let idx = match pkg_find(name) {
                 Some(i) => i,
                 None => {
-                    println!("  索引里没有 {}", name);
+                    if pkg_repo_install(name) {
+                        return;
+                    }
+                    println!("  索引和官方仓库都没有 {}", name);
                     return;
                 }
             };
@@ -2650,6 +2798,10 @@ fn cmd_pkg(a: &str) {
                 }
                 return;
             }
+            // 没给 URL：先去官方仓库拉真包 /pkgs/<名>.asp（真下载优先于本地占位索引）
+            if pkg_repo_install(name) {
+                return;
+            }
             // 冲突检查（P5-6f）
             let grp = pkg_conflict_group(name);
             if !grp.is_empty() {
@@ -2687,6 +2839,9 @@ fn cmd_pkg(a: &str) {
                     own,
                     (own as u32).div_ceil(4096)
                 );
+                if own < 4096 {
+                    println!("  注意：这是索引里的占位体，不是可运行应用；真包用 pkg get <url>，或等官方仓库有 {}.asp", name);
+                }
                 println!("  查看: ls / pkg info {}", name);
             }
         }

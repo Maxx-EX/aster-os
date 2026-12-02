@@ -39,11 +39,11 @@
 无头环境下用 `bootframe <ms>` 定格任意时刻取证（`-display none` 下运行中抓屏必撕裂，不能用）。
 ## 支持的格式
 
-21 种、5 组，`formats` 一条命令全列（`formats 图形` 只看一组）：
+22 种、5 组，`formats` 一条命令全列（`formats 图形` 只看一组）：
 
 - 磁盘：ADSK 磁盘头、AFS1 文件系统、raw IMG、ISO9660 发行盘
 - 可执行：ELF64 静态 / 动态（PLT+GOT）、XCE1 扁平包、DEX 字节码、APK（zip+DEX）
-- 应用与包：ASPA `.asp`、AUP1 `.aup`、ASEPKG1 `.ase`
+- 应用与包：ASPA `.asp`、AUP1 `.aup`、ASEPKG1 `.ase`、星语源码 `.xn`
 - 图形与文档：BMP、PNG、HTML 子集
 - 文本与压缩：UTF-8 文本、zlib/deflate、gzip、tar（主机侧）、AFP 刷写流、EX3 指纹
 
@@ -63,6 +63,27 @@ SDK 头和应用模板。在本地打一个应用包就是两条命令：
 ```sh
 python3 tools/pkgtool.py asp build/myapp.elf build/myapp.asp --title "我的应用"
 python3 tools/pkgtool.py inspect build/myapp.asp     # 校验偏移/长度并列出标题
+```
+
+## 星语（Xing）
+
+系统自带一个自研语言：源码 `.xn`，编译成 AArch64 汇编，再走和 C 一样的
+CRT + 链接脚本，产物就是原生 `.asp` —— 不是外挂解释器，`launch` 直接跑。
+`functions`、循环、`print`（整数按十进制）、最多 4 参数的函数都支持。
+
+```sh
+python3 tools/xingc.py examples/hello.xn -o build/hello.asp --title hello
+# 或在 aster-pkg/toolchains 里：./build.sh xn ../../aster-os/examples/hello.xn hello
+```
+
+详见 [`docs/XING.md`](docs/XING.md)。示例输出（QEMU 实测）：
+
+```
+fib(0) = 0
+fib(1) = 1
+...
+fib(7) = 13
+1+...+100 = 5050
 ```
 
 ## 输入与补丁

@@ -105,7 +105,7 @@ fn http_img(name: &str) -> Option<&'static [u8]> {
     }
     ip[3] = acc as u8;
     let port: u16 = port_s.parse().ok()?;
-    if crate::net::http_get(ip, port, path, 3000) < 0 {
+    if crate::net::http_get(ip, port, path, ip_s, 3000) < 0 {
         return None;
     }
     let raw = crate::net::cli_data();
@@ -441,7 +441,7 @@ pub fn open_addr_ex(addr: &str, push: bool) -> bool {
     let n = if https {
         crate::tls_conn::https_get(ip, port, host, path, 4000)
     } else {
-        crate::net::http_get(ip, port, path, 3000)
+        crate::net::http_get(ip, port, path, host, 3000)
     };
     if n < 0 {
         err_page(match n {

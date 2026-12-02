@@ -636,7 +636,7 @@ pub fn fetch_url(url: &str, timeout_ms: u64) -> Result<(usize, usize), i32> {
             None => return Err(-5),
         },
     };
-    let r = http_get(ip, port, path, timeout_ms);
+    let r = http_get(ip, port, path, host, timeout_ms);
     if r < 0 {
         return Err(r);
     }
@@ -651,7 +651,7 @@ pub fn fetch_url(url: &str, timeout_ms: u64) -> Result<(usize, usize), i32> {
     Err(-6)
 }
 
-pub fn http_get(ip: [u8; 4], port: u16, path: &str, timeout_ms: u64) -> i32 {
+pub fn http_get(ip: [u8; 4], port: u16, path: &str, host: &str, timeout_ms: u64) -> i32 {
     if !available() {
         return -1;
     }
@@ -691,20 +691,28 @@ pub fn http_get(ip: [u8; 4], port: u16, path: &str, timeout_ms: u64) -> i32 {
             }
             // 建连之后立刻发请求（只发一次）
             if CLI.phase == 2 && !sent_req {
-                let mut req = [0u8; 256];
+                let mut req = [0u8; 512];
                 let mut n = 0usize;
                 let m = b"GET ";
                 req[..m.len()].copy_from_slice(m);
                 n += m.len();
                 for b in path.as_bytes() {
-                    if n < 200 {
+                    if n < 240 {
                         req[n] = *b;
                         n += 1;
                     }
                 }
-                let tail = b" HTTP/1.0\r\nHost: aster\r\nUser-Agent: aster/0.9\r\nConnection: close\r\n\r\n";
+                let h = b" HTTP/1.0\r\nHost: ";
+                for b in h {
+                    if n < 500 { req[n] = *b; n += 1; }
+                }
+                // Host 必须是对端真实域名：CDN/虚拟主机按 Host 选站点，写死一个假名会拿到 404 页
+                for b in host.as_bytes() {
+                    if n < 440 { req[n] = *b; n += 1; }
+                }
+                let tail = b"\r\nUser-Agent: aster/1.0\r\nAccept: */*\r\nConnection: close\r\n\r\n";
                 for b in tail {
-                    if n < 250 {
+                    if n < 505 {
                         req[n] = *b;
                         n += 1;
                     }

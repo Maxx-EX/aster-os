@@ -1,0 +1,21 @@
+// 星语第一个程序：斐波那契 + 循环
+fn fib(n) {
+    if n < 2 { return n; }
+    return fib(n - 1) + fib(n - 2);
+}
+
+fn main() {
+    let i = 0;
+    while i < 8 {
+        print("fib(", i, ") = ", fib(i), "\n");
+        i = i + 1;
+    }
+    let s = 0;
+    let j = 1;
+    while j <= 100 {
+        s = s + j;
+        j = j + 1;
+    }
+    print("1+...+100 = ", s, "\n");
+    return 0;
+}
