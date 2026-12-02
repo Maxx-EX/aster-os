@@ -45,6 +45,7 @@ static char buf[MAXBUF];
 static int blen = 0;
 static int cur = 0;      /* 光标字节下标 */
 static int scroll = 0;   /* 首个可见行 */
+static int lang = 0;     /* 0 Xing · 1 C · 2 C++ · 3 Rust · 4 ASM */
 static char status[80] = "就绪";
 static int status_ok = 1;
 
@@ -69,6 +70,46 @@ static const char *SAMPLE =
 "    print(\"fib(7) = \", fib(7), \"\\n\");\n"
 "    return 0;\n"
 "}\n";
+
+static const char *SAMPLE_C =
+"// C · asterlibc，产物是原生 .asp\n"
+"#include <aster/sys.h>\n"
+"\n"
+"int main(void) {\n"
+"    const char *s = \"hello from C\\n\";\n"
+"    ast_write(1, s, 14);\n"
+"    return 0;\n"
+"}\n";
+
+static const char *SAMPLE_CPP =
+"// C++ · 同一个 CRT，同一个 .asp\n"
+"class Greeter {\n"
+"public:\n"
+"    void hello() { puts(\"hello from C++\"); }\n"
+"};\n"
+"\n"
+"int main() {\n"
+"    Greeter g;\n"
+"    g.hello();\n"
+"    return 0;\n"
+"}\n";
+
+static const char *SAMPLE_RUST =
+"// Rust · #[no_mangle] extern \"C\"\n"
+"#[no_mangle]\n"
+"pub extern \"C\" fn main() -> i32 {\n"
+"    let msg = \"hello from Rust\\n\";\n"
+"    unsafe { ast_write(1, msg.as_ptr(), msg.len() as u32); }\n"
+"    0\n"
+"}\n";
+
+static const char *SAMPLE_ASM =
+"// AArch64 汇编 · 入口 main\n"
+".text\n"
+".global main\n"
+"main:\n"
+"    mov x0, #0\n"
+"    ret\n";
 
 static unsigned int mix(unsigned int a, unsigned int b, int k) {
     int ar = (a >> 16) & 0xff, ag = (a >> 8) & 0xff, ab = a & 0xff;
@@ -121,9 +162,39 @@ static int strw(const char *s) {
     return tw(s, n);
 }
 
+static const char *LNAME[5] = {"XING", "C", "C++", "RUST", "ASM"};
+static const char *LPATH[5] = {"/xing.xn", "/main.c", "/app.cpp", "/lib.rs", "/boot.S"};
+
+static const char *KW_XING[] = {"let", "fn", "return", "if", "else", "while", "for",
+                                "print", "break", "continue", "true", "false", 0};
+static const char *KW_C[] = {"int", "char", "void", "long", "short", "unsigned", "signed",
+                             "for", "while", "if", "else", "return", "struct", "typedef",
+                             "const", "static", "sizeof", "break", "continue", "switch",
+                             "case", "default", "enum", "do", 0};
+static const char *KW_CPP[] = {"int", "char", "void", "long", "short", "unsigned", "signed",
+                               "for", "while", "if", "else", "return", "struct", "typedef",
+                               "const", "static", "sizeof", "break", "continue", "switch",
+                               "case", "default", "enum", "do", "class", "public", "private",
+                               "namespace", "template", "new", "delete", "using", "bool",
+                               "auto", "nullptr", "true", "false", "try", "catch", "throw", 0};
+static const char *KW_RUST[] = {"let", "fn", "mut", "pub", "struct", "enum", "impl", "trait",
+                                "use", "mod", "match", "if", "else", "while", "for", "in",
+                                "loop", "return", "break", "continue", "const", "static",
+                                "self", "Self", "true", "false", "as", "where", "ref", "move", 0};
+static const char *KW_ASM[] = {"mov", "ldr", "str", "add", "sub", "b", "bl", "ret", "push",
+                               "pop", "cmp", "beq", "bne", "adr", "adrp", "ldp", "stp",
+                               "svc", "text", "global", "section", "align", 0};
+
+static const char **kw_tab(int l) {
+    if (l == 1) return KW_C;
+    if (l == 2) return KW_CPP;
+    if (l == 3) return KW_RUST;
+    if (l == 4) return KW_ASM;
+    return KW_XING;
+}
+
 static int is_kw(const char *s, int n) {
-    static const char *KW[] = {"let", "fn", "return", "if", "else", "while", "for",
-                              "print", "break", "continue", "true", "false", 0};
+    const char **KW = kw_tab(lang);
     for (int i = 0; KW[i]; i++) {
         int k = 0;
         while (KW[i][k]) k++;
@@ -157,7 +228,8 @@ static void draw_code(int x, int y, const char *line, int n) {
             i++;
             continue;
         }
-        if ((c == '/' && i + 1 < n && line[i + 1] == '/') || c == '#') {
+        if ((c == '/' && i + 1 < n && line[i + 1] == '/') ||
+            (lang == 0 && c == '#') || (lang == 4 && c == ';')) {
             char tmp[96];
             int k = 0;
             while (i < n && k < 95) tmp[k++] = line[i++];
@@ -292,22 +364,31 @@ static void check_src(void) {
 }
 
 static void paint(void) {
+    ast_sys1(AST_WIN_TEXT_CLEAR, 0);   /* 每帧重排：不清会叠字 */
     for (int y = 0; y < (int)H; y++) {
         fill(0, y, W, 1, mix(0x14161b, 0x0b0d11, y * 255 / (int)(H - 1)));
     }
     /* 顶部 */
     fill(0, 0, W, 58, 0x161a21);
     fill(0, 57, W, 1, 0x262c36);
-    const char *T = "星语工作台";
+    const char *T = "Aster 工作台";
     xide_win_text_rgb(20, 10, T, 0xe6edf3);
-    int tx = 20 + strw(T) + 14;
-    round_rect(tx, 9, 74, 20, 6, 0x1d2a3a);
-    xide_win_text_rgb(tx + 10, 12, "XING 0.2", 0x74c0fc);
-    const char *F = "/xing.xn";
+    int tx = 20 + strw(T) + 12;
+    for (int l = 0; l < 5; l++) {
+        int w = strw(LNAME[l]) + 18;
+        if (w < 38) w = 38;
+        unsigned int bg = (l == lang) ? 0x24405e : 0x1a2028;
+        unsigned int fg = (l == lang) ? 0x9ecbff : 0x5b6674;
+        round_rect(tx, 8, w, 20, 6, bg);
+        xide_win_text_rgb(tx + 9, 12, LNAME[l], fg);
+        tx += w + 5;
+    }
+    const char *F = LPATH[lang];
     xide_win_text_rgb(W - 20 - strw(F), 12, F, 0x6b7684);
-    xide_win_text_rgb(20, 34, "let · fn · for · while · if", 0x5b6674);
-    const char *K = "Ctrl+S 保存 · Esc 退出";
-    xide_win_text_rgb(W - 20 - strw(K), 34, K, 0x8b949e);
+    const char *K = "Ctrl+L 换语言 · Ctrl+S 保存 · Esc 退出";
+    xide_win_text_rgb(20, 36, K, 0x6b7684);
+    const char *HINT = lang == 0 ? "数组 · for · 短路" : lang == 4 ? "AArch64 · 裸入口" : "CRT 统一 · 原生 .asp";
+    xide_win_text_rgb(W - 20 - strw(HINT), 36, HINT, 0x4b545f);
 
     /* 代码面板 */
     round_rect(12, 66, W - 24, H - 130, 10, 0x12151b);
@@ -396,12 +477,28 @@ static void set_status(const char *m, int ok) {
     status_ok = ok;
 }
 
+static void load_lang(int l) {
+    lang = l;
+    blen = 0; cur = 0; scroll = 0;
+    const char *sp = l == 1 ? SAMPLE_C : l == 2 ? SAMPLE_CPP : l == 3 ? SAMPLE_RUST : l == 4 ? SAMPLE_ASM : SAMPLE;
+    long fd = ast_open(LPATH[l], 0);
+    if (fd >= 0) {
+        long n = ast_read((int)fd, buf, MAXBUF - 1);
+        ast_close((int)fd);
+        if (n > 0) { blen = (int)n; buf[blen] = 0; set_status("✓ 已载入", 1); return; }
+    }
+    int k = 0;
+    while (sp[k] && k < MAXBUF - 1) { buf[k] = sp[k]; k++; }
+    blen = k; buf[blen] = 0;
+    set_status("✓ 模板", 1);
+}
+
 static void save(void) {
-    long fd = ast_open("/xing.xn", 1);
+    long fd = ast_open(LPATH[lang], 1);
     if (fd < 0) { set_status("! 没有 AsterFS，存不了", 0); return; }
     ast_write((int)fd, buf, (unsigned)blen);
     ast_close((int)fd);
-    set_status("✓ 已保存 /xing.xn", 1);
+    set_status("✓ 已保存", 1);
 }
 
 int main(void) {
@@ -410,13 +507,8 @@ int main(void) {
     W = WIN_W;
     H = WIN_H;
 
-    /* 有 /xing.xn 就接着编辑，没有就用内置示例 */
-    long fd = ast_open("/xing.xn", 0);
-    if (fd >= 0) {
-        long n = ast_read((int)fd, buf, MAXBUF - 1);
-        ast_close((int)fd);
-        if (n > 0) blen = (int)n;
-    }
+    /* 有文件就接着编辑，没有就用当前语言模板 */
+    load_lang(0);
     if (blen <= 0) {
         int k = 0;
         while (SAMPLE[k] && k < MAXBUF - 1) { buf[k] = SAMPLE[k]; k++; }
@@ -439,6 +531,7 @@ int main(void) {
             else if (c == '\n') insert(cur, '\n');
             else if (c == 0x09) { insert(cur, ' '); insert(cur, ' '); insert(cur, ' '); insert(cur, ' '); }
             else if (c == 0x13) { save(); }
+            else if (c == 0x0C) { load_lang((lang + 1) % 5); }
             else if (c == 0x90 || c == 0x91) {
                 int tgt = (c == 0x90) ? cl - 1 : cl + 1;
                 if (tgt >= 0 && tgt < n_lines()) {
