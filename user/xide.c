@@ -72,7 +72,7 @@ static const char *SAMPLE =
 "}\n";
 
 static const char *SAMPLE_C =
-"// C · asterlibc，产物是原生 .asp\n"
+"// C sample, builds to native .asp\n"
 "#include <aster/sys.h>\n"
 "\n"
 "int main(void) {\n"
@@ -82,7 +82,7 @@ static const char *SAMPLE_C =
 "}\n";
 
 static const char *SAMPLE_CPP =
-"// C++ · 同一个 CRT，同一个 .asp\n"
+"// C++ sample, same CRT, same .asp\n"
 "class Greeter {\n"
 "public:\n"
 "    void hello() { puts(\"hello from C++\"); }\n"
@@ -95,7 +95,7 @@ static const char *SAMPLE_CPP =
 "}\n";
 
 static const char *SAMPLE_RUST =
-"// Rust · #[no_mangle] extern \"C\"\n"
+"// Rust sample: no_mangle extern C\n"
 "#[no_mangle]\n"
 "pub extern \"C\" fn main() -> i32 {\n"
 "    let msg = \"hello from Rust\\n\";\n"
@@ -104,7 +104,7 @@ static const char *SAMPLE_RUST =
 "}\n";
 
 static const char *SAMPLE_ASM =
-"// AArch64 汇编 · 入口 main\n"
+"// AArch64 asm, entry main\n"
 ".text\n"
 ".global main\n"
 "main:\n"
@@ -447,7 +447,7 @@ static void paint(void) {
     do { rev[rn++] = (char)('0' + v % 10); v /= 10; } while (v);
     while (rn) info[k++] = rev[--rn];
     info[k++] = 0;
-    const char *V = "Xing v0.2   ";
+    const char *V = "Aster 1.0.1   ";
     int vw = strw(V);
     xide_win_text_rgb(W - 20 - strw(info) - vw, H - 35, V, 0x4b545f);
     xide_win_text_rgb(W - 20 - strw(info), H - 35, info, 0x8b949e);
@@ -502,7 +502,7 @@ static void save(void) {
 }
 
 int main(void) {
-    if (xide_open("星语工作台", WIN_W, WIN_H) != 0) return 1;
+    if (xide_open("Aster 工作台", WIN_W, WIN_H) != 0) return 1;
     fb = (unsigned int *)ast_sys3(AST_WIN_MAP, 0, 0, 0);
     W = WIN_W;
     H = WIN_H;

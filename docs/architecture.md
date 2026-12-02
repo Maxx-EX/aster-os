@@ -805,10 +805,10 @@ WX start...
 
 | 号 | 名称 | 状态 |
 |---|---|---|
-| 64 | write(fd, buf, len) | ✅ 仅 fd=1，且只接受用户态指针 |
-| 93 | exit(code) | ✅ 退出码写进 ASTER_USER_CTX[13] |
-| 124 | sched_yield() | ✅ 主动让出 CPU |
-| 172 | getpid() | ✅ 返回任务号（从 1 起） |
+| 64 | write(fd, buf, len) | 完成 仅 fd=1，且只接受用户态指针 |
+| 93 | exit(code) | 完成 退出码写进 ASTER_USER_CTX[13] |
+| 124 | sched_yield() | 完成 主动让出 CPU |
+| 172 | getpid() | 完成 返回任务号（从 1 起） |
 
 `svc_handler` 里 `match nr` 只有这四条，其余走 `ENOSYS` 返回 `-38`。
 

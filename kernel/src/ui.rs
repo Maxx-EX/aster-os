@@ -195,6 +195,13 @@ fn handle_mouse() -> bool {
         }
         // dock 上的窗口格子：点已聚焦的 → 最小化回 dock；点其它 → 打开并抬升
         if let Some(i) = fb::dock_hit(x, y) {
+            if pressed && i == 4 {
+                // 星语工作台：桌面直接拉起，不经过终端
+                crate::shell::request_xide();
+                crate::kb::set_open(false);
+                want = true;
+                continue;
+            }
             if pressed && i == 0 {
                 // 桌面终端改由用户态 aterm 承担，内核那扇窗退役
                 crate::shell::request_term();
@@ -373,6 +380,18 @@ fn handle_mouse() -> bool {
             // 点侧栏：切换选中并打开对应窗口
             if let Some(s) = fb::sidebar_item_at(x, y) {
                 fb::set_side_active(s);
+                if s == 4 {
+                    // 星语：点侧栏直接拉起工作台，不用在终端敲 launch；
+                    // 已经在前台就不再排队，避免关掉后被连开一次
+                    if crate::appwin::is_open() {
+                        want = true;
+                        continue;
+                    }
+                    crate::shell::request_xide();
+                    crate::kb::set_open(false);
+                    want = true;
+                    continue;
+                }
                 let which = match s {
                     0 => 0,
                     1 => 1,

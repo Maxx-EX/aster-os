@@ -70,7 +70,7 @@ python3 tools/pkgtool.py inspect build/myapp.asp     # 校验偏移/长度并列
 系统自带一个自研语言：源码 `.xn`，编译成 AArch64 汇编，再走和 C 一样的
 CRT + 链接脚本，产物就是原生 `.asp` —— 不是外挂解释器，`launch` 直接跑。
 v0.2 支持数组、`for`、`break/continue`、复合赋值、`&& ||` 短路、递归函数，
-系统里还带一个专用编辑器「星语工作台」（`launch xide`，语法高亮 + 实时检查 + Ctrl+S 存盘）。
+系统里还带专用工作台：桌面 dock 的「Xn 星语」一点就开，五语言模式（Ctrl+L 切换），高亮 + 实时检查 + Ctrl+S 存盘。
 
 ```sh
 python3 tools/xingc.py examples/hello.xn -o build/hello.asp --title hello

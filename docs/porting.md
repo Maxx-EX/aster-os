@@ -62,11 +62,11 @@ uart_2ndstage=1
 
 ## 5.1 现在做到哪一步
 
-- ✅ 内核 8 MiB 基址（避开 QEMU 分配的 framebuffer，真机同样安全）
-- ✅ 页表把 `[0,1GiB)` 拆成 normal RAM + `0x3F00_0000` 起 16 MiB device
-- ✅ 页帧池按板子取址（QEMU `0x4800_0000`，树莓派 `0x3000_0000`）
-- ✅ mailbox framebuffer（property 通道 8，拿到 1024×768，读回校验一致）
-- ⬜ EMMC（SDHCI）读写扇区
+- 完成 内核 8 MiB 基址（避开 QEMU 分配的 framebuffer，真机同样安全）
+- 完成 页表把 `[0,1GiB)` 拆成 normal RAM + `0x3F00_0000` 起 16 MiB device
+- 完成 页帧池按板子取址（QEMU `0x4800_0000`，树莓派 `0x3000_0000`）
+- 完成 mailbox framebuffer（property 通道 8，拿到 1024×768，读回校验一致）
+- 未开始 EMMC（SDHCI）读写扇区
 - ⚠️ USB HID 键鼠：DWC2 主机模式、端口复位、标准枚举、HID boot 报告解析都写完了（`kernel/src/usb.rs`），QEMU 的 raspi 机器没有 DWC2 模型，所以本地只能验到"状态诚实、不崩"，真机待验
 
 注意 `screendump` 在 `-M raspi3b` 上拿到的是白屏：QEMU 6.2 不把 guest 的 framebuffer 同步到显示 surface。要看画面直接 `-display gtk` 起窗口，或者上真机接 HDMI。判断驱动是否工作用内核自检那行 `[FB] mailbox 拿到 framebuffer ... 自检读回 0x141619`。

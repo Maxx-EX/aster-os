@@ -1331,7 +1331,7 @@ const SIDE_Y0: u32 = 92;
 const SIDE_STEP: u32 = 88;
 const TILE: u32 = 46;
 
-const SIDE_LABELS: [&str; 4] = ["终端", "系统", "网络", "浏览"];
+const SIDE_LABELS: [&str; 5] = ["终端", "系统", "网络", "浏览", "星语"];
 
 pub fn lerp(a: u32, b: u32, t: u32, span: u32) -> u32 {
     let inv = span.saturating_sub(t);
@@ -1441,7 +1441,7 @@ static mut SIDE_ACTIVE: usize = 0;
 static mut SIDE_HOVER: usize = usize::MAX;
 
 pub fn set_side_active(i: usize) {
-    unsafe { SIDE_ACTIVE = i.min(3) };
+    unsafe { SIDE_ACTIVE = i.min(4) };
 }
 
 pub fn side_active() -> usize {
@@ -1451,7 +1451,7 @@ pub fn side_active() -> usize {
 /// 返回悬停项是否变化，变了才值得重绘
 pub fn set_side_hover(h: Option<usize>) -> bool {
     let v = match h {
-        Some(i) => i.min(3),
+        Some(i) => i.min(4),
         None => usize::MAX,
     };
     if unsafe { SIDE_HOVER } == v {
@@ -1465,7 +1465,7 @@ pub fn sidebar_item_at(x: i32, y: i32) -> Option<usize> {
     if x < SIDE_X as i32 - 8 || x > (SIDE_X + TILE + 8) as i32 {
         return None;
     }
-    for i in 0..4 {
+    for i in 0..5 {
         let y0 = (SIDE_Y0 + i as u32 * SIDE_STEP) as i32;
         if y >= y0 - 6 && y <= y0 + TILE as i32 + 30 {
             return Some(i as usize);
@@ -1475,7 +1475,7 @@ pub fn sidebar_item_at(x: i32, y: i32) -> Option<usize> {
 }
 
 pub fn draw_sidebar() {
-    for i in 0..4 {
+    for i in 0..5 {
         let y = SIDE_Y0 + i as u32 * SIDE_STEP;
         let active = unsafe { SIDE_ACTIVE } == i;
         let hover = unsafe { SIDE_HOVER } == i;
@@ -1492,14 +1492,19 @@ pub fn draw_sidebar() {
         } else {
             TEXT2
         };
-        draw_icon(
-            SIDE_X + (TILE - 28) / 2,
-            y + (TILE - 28) / 2,
-            [crate::icons::IC_TERMINAL, crate::icons::IC_CPU, crate::icons::IC_WIFI, crate::icons::IC_GLOBE][i],
-            28,
-            fg,
-            255,
-        );
+        if i == 4 {
+            draw_text_ui(SIDE_X + 8, y + 12, "Xn", if active { 0x9ecbff } else { fg });
+        } else {
+            draw_icon(
+                SIDE_X + (TILE - 28) / 2,
+                y + (TILE - 28) / 2,
+                [crate::icons::IC_TERMINAL, crate::icons::IC_CPU,
+                 crate::icons::IC_WIFI, crate::icons::IC_GLOBE][i],
+                28,
+                fg,
+                255,
+            );
+        }
         text_center_ui(
             SIDE_X + TILE / 2,
             y + TILE + 9,
@@ -1630,15 +1635,15 @@ pub fn cache_wall(ex3_short: &str) {
     fill_rect(0, 36, W, 1, 0x26292f);
     let mut hx = draw_text_ui(16, 10, "Aster", TEXT) + 10;
     hx = draw_text_ui(hx, 10, "星芒", TEXT2) + 14;
-    draw_text_ui(hx, 11, "v1.0.0  ARM64", DIM);
+    draw_text_ui(hx, 11, "v1.0.1  ARM64", DIM);
     let right = text_len_ui("EX3 ") + text_len_ui(ex3_short);
     draw_text_ui(W - right - 16, 11, "EX3 ", DIM);
     draw_text_ui(W - text_len_ui(ex3_short) - 16, 11, ex3_short, OK);
 
     // 底栏 dock：半透明圆角条，只画底板，内容留给动态层
-    rounded_rect_alpha(16, DOCK_Y as i32, 404, DOCK_H, 14, 0x0c0e12, 238);
-    rounded_rect_alpha(16, DOCK_Y as i32, 404, DOCK_H, 14, 0xffffff, 16);
-    fill_rect(26, DOCK_Y + 1, 384, 1, 0x3d424a);
+    rounded_rect_alpha(16, DOCK_Y as i32, 476, DOCK_H, 14, 0x0c0e12, 238);
+    rounded_rect_alpha(16, DOCK_Y as i32, 476, DOCK_H, 14, 0xffffff, 16);
+    fill_rect(26, DOCK_Y + 1, 456, 1, 0x3d424a);
 
     // 开始按钮
     circle(40, (DOCK_Y + 23) as i32, 11, ACCENT, 58);
@@ -1851,6 +1856,17 @@ pub fn set_appterm(open: bool) {
     unsafe { APPTERM_OPEN = open };
 }
 
+/// 星语工作台是否在前台跑：侧栏「星语」据此亮/暗
+static mut XIDE_OPEN: bool = false;
+
+pub fn set_xide(open: bool) {
+    unsafe { XIDE_OPEN = open };
+}
+
+pub fn xide_open() -> bool {
+    unsafe { XIDE_OPEN }
+}
+
 static mut WINS: [Win; NWIN] = [
     // 终端窗退役：桌面终端现在由用户态 aterm 提供，这扇窗只在 `term` 调试时才开
     Win { x: 138, y: 86, w: 748, h: 546, open: false },
@@ -1946,6 +1962,11 @@ pub fn dock_hit(x: i32, y: i32) -> Option<usize> {
     if y < DOCK_Y as i32 - 4 || y > (DOCK_Y + DOCK_H) as i32 + 4 {
         return None;
     }
+    // 第 5 格固定是星语工作台，不跟窗口状态走
+    let ax = DOCK_CHIP_X + 4 * (DOCK_CHIP_W + DOCK_CHIP_GAP);
+    if x >= ax as i32 && x <= (ax + DOCK_CHIP_W) as i32 {
+        return Some(4);
+    }
     for i in 0..4 {
         // 关掉的窗口不在 dock 上占格子，那里也不该有隐形热区
         if win_state(i) == 0 {
@@ -1993,6 +2014,22 @@ fn draw_dock_items() {
         draw_icon(gx, y0 + (h - 16) / 2, wi, 16, fg, 255);
         draw_text_ui(gx + 22, y0 + (h - 16) / 2, t, fg);
     }
+
+    // 星语：固定一格，不需要先开窗口
+    let x0 = DOCK_CHIP_X + 4 * (DOCK_CHIP_W + DOCK_CHIP_GAP);
+    let y0 = DOCK_Y + 8;
+    let h = DOCK_H - 16;
+    let on = crate::appwin::is_open();
+    if on {
+        rounded_rect(x0 as i32, y0 as i32, DOCK_CHIP_W, h, 8, 0x22304a);
+        frame_rect(x0, y0, DOCK_CHIP_W, h, ACCENT);
+    } else {
+        rounded_rect(x0 as i32, y0 as i32, DOCK_CHIP_W, h, 8, 0x2a2f37);
+        frame_rect(x0, y0, DOCK_CHIP_W, h, 0x3a3f47);
+    }
+    let fg2 = if on { TEXT } else { TEXT2 };
+    draw_text_ui(x0 + 10, y0 + (h - 16) / 2, "Xn", if on { 0x9ecbff } else { fg2 });
+    draw_text_ui(x0 + 34, y0 + (h - 16) / 2, "星语", fg2);
 }
 
 #[derive(Clone, Copy, PartialEq)]

@@ -49,6 +49,23 @@ pub fn request_term() {
     unsafe { WANT_TERM = true };
 }
 
+/// 桌面点「星语」时置位：拉起 xide 工作台（不在终端里敲 launch）
+pub static mut WANT_XIDE: bool = false;
+
+pub fn request_xide() {
+    unsafe { WANT_XIDE = true };
+}
+
+fn launch_xide() {
+    crate::fb::set_xide(true);
+    crate::ui::redraw();
+    if let Err(e) = crate::task::run_named("xide.asp", "") {
+        crate::println!("[APP] xide 启动失败：{}", e);
+    }
+    crate::fb::set_xide(false);
+    crate::ui::redraw();
+}
+
 /// 拉起用户态终端：窗口、缓冲、命令全在 EL0 里跑，内核只搬帧
 fn launch_aterm() {
     crate::fb::set_appterm(true);
@@ -68,6 +85,11 @@ fn read_line(buf: &mut [u8]) -> usize {
             launch_aterm();
             continue;
         }
+        if unsafe { WANT_XIDE } {
+            unsafe { WANT_XIDE = false };
+            launch_xide();
+            continue;
+        }
         let mut c;
         loop {
             crate::net::poll();
@@ -77,6 +99,11 @@ fn read_line(buf: &mut [u8]) -> usize {
             if unsafe { WANT_TERM } {
                 unsafe { WANT_TERM = false };
                 launch_aterm();
+                continue;
+            }
+            if unsafe { WANT_XIDE } {
+                unsafe { WANT_XIDE = false };
+                launch_xide();
                 continue;
             }
             // 浏览器聚焦 + 地址栏在编辑：字符属于地址栏，不能落进 shell
