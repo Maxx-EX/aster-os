@@ -171,6 +171,47 @@ fib7=13             // 递归
 - 文件管理器里双击（或回车）`.xn` → 直接进工作台并载入该文件；`.asp` 双击直接运行。
 - 命令行也可以带文件：`launch xide xing.xn`。
 
+## v1.0.6 跨平台工具链与 766 个词法符号
+
+v1.0.6 把星语从“Aster 内编译器”扩展为“编译器 + 解释器 + 编写器 + 多平台发行包”：
+
+```sh
+python3 tools/xing.py run examples/hello.xn       # 跨平台解释器直接运行
+python3 tools/xing.py check examples/syntax.xn   # 语法检查
+python3 tools/xing.py compile examples/hello.xn -o build/hello.asp
+python3 tools/xing.py edit examples/hello.xn       # Tkinter 图形编写器
+python3 tools/xing.py lexicon                     # 查看词法目录统计
+python3 tools/test-xing.py                        # 离线回归
+```
+
+- `tools/xingc.py`：Aster 原生编译器，`.xn` → AArch64 汇编 → ELF → `.asp`。
+- `tools/xingrun.py`：树遍历解释器，Windows / Linux / macOS / Termux 只需 Python 3.9+。
+- `tools/xing_editor.py`：跨平台编写器，支持高亮、打开/保存、解释运行、检查、编译和词法目录查看。
+- `tools/xing_lexicon.py`：数据驱动词法目录，v1.0.6 共 **766 个唯一符号**，覆盖核心语法、类型、运算符、内建函数、标准库、XUI 布局、平台和编辑器词法。
+- `docs/XING-LEXICON.md`：由词法目录生成的完整 Markdown 表。
+- `docs/PLATFORM.md`：Linux、Windows、macOS、Termux、树莓派和 ISO/IMG 资产矩阵。
+
+词法目录中的 `native` 表示当前编译器/解释器/XUI 编译器已经实现；`highlight` 表示编辑器、词法分析和文档已识别，运行时能力会按版本继续开放。766 是词法符号数量，不等同于 766 个已完成运行时特性。
+
+### 解释器支持范围
+
+`xingrun` 与 `xingc` 共用词法和递归下降 Parser，当前可执行：
+
+- `let` 标量与定长数组、数组下标读写；
+- `if / else`、`while`、`for`、`do-while`、`loop`、`break`、`continue`；
+- 函数、递归、`return`、三元表达式、短路逻辑；
+- 算术、比较、位运算、复合赋值；
+- `print`、`len`、`abs`、`min`、`max`、`sum`、`int`、`str`、`range`、字符串/文件/JSON 等内建函数的一部分。
+
+解释器用于主机侧快速验证和教学；Aster OS 内发布的 `.asp` 仍由 `xingc` 编译为原生 AArch64 应用。
+
+### 多平台包
+
+- Linux/macOS：`aster-xing-1.0.6-linux.tar.gz`，含 `xing` shell 启动器。
+- Windows：`aster-os-1.0.6-windows-xing.zip` / `aster-xing-1.0.6-windows.zip`，含 `xing.bat` 与 `xing-editor.bat`。
+- Termux：`aster-xing-1.0.6-termux.zip`，含 `termux-xing.sh`；图形编辑器需 `python-tk`。
+- 全平台：`aster-xing-1.0.6-all-platforms.zip` 与 `aster-xing-1.0.6.tar.gz`。
+
 ## 同包发布的 UI 语言
 
-`.xui` 声明式界面和星语同一个发行包，见 [XUI.md](XUI.md)。
+`.xui` 声明式界面和星语同一个发行包，见 [XUI.md](XUI.md)。v1.0.6 新增 `hbox/vbox/grid` 容器、`tabs/table/slider/progress/checkbox/switch/input` 等布局控件，详见 [XUI.md](XUI.md)。

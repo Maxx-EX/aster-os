@@ -1,0 +1,11 @@
+#!/usr/bin/env sh
+# 星语跨平台统一入口（Linux / macOS / Termux）
+DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+if command -v python3 >/dev/null 2>&1; then
+  exec python3 "$DIR/xing.py" "$@"
+fi
+if command -v python >/dev/null 2>&1; then
+  exec python "$DIR/xing.py" "$@"
+fi
+echo "未找到 python3/python。Termux 可执行：pkg install python" >&2
+exit 127

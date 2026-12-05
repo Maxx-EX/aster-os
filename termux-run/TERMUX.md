@@ -1,4 +1,4 @@
-# Aster OS 1.0.5 · Termux 与星语使用说明
+# Aster OS 1.0.6 · Termux 与星语使用说明
 
 ## 1. 安装 QEMU
 
@@ -21,10 +21,10 @@ apt install -y qemu-system-arm
 
 ## 2. 启动 Aster OS
 
-解压 `aster-1.0.5-termux.zip` 后进入目录：
+解压 `aster-1.0.6-termux.zip` 后进入目录：
 
 ```sh
-unzip aster-1.0.5-termux.zip
+unzip aster-1.0.6-termux.zip
 cd aster-elf
 sh termux-run.sh
 ```
@@ -76,4 +76,4 @@ python3 xing/xingc.py xing/examples/hello.xn -o xhello.asp --title hello
 - **手机卡顿**：Android 上通常只能使用 TCG 软件模拟；可关闭其他后台应用，或在 ARM64 Linux 主机使用 KVM。
 - **没有键盘**：VNC Viewer 可唤起软键盘；桌面终端也支持 virtio-keyboard 输入。
 - **退出 QEMU**：在 Aster OS 终端执行 `poweroff`，或直接关闭 QEMU/VNC 会话。
-- **SD 卡/真机**：Termux 包是 QEMU 运行包；树莓派真机刷写请使用 `aster-os-1.0.5-sdcard.img.xz` 和 `tools/flash_pi.py`。
+- **SD 卡/真机**：Termux 包是 QEMU 运行包；树莓派真机刷写请使用 `aster-os-1.0.6-sdcard.img.xz` 和 `tools/flash_pi.py`。

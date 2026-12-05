@@ -4,7 +4,7 @@
 set -eu
 cd "$(dirname "$0")/.."
 ROOT=$(pwd)
-VER=${1:-1.0.5}
+VER=${1:-1.0.6}
 export PATH="$HOME/.cargo/bin:$PATH"
 for d in "$HOME/.local/opt/aarch64/bin" "$HOME/.local/opt/dosfstools/sbin" "$HOME/.local/opt/mtools/usr/bin"; do
   [ -d "$d" ] && PATH="$d:$PATH"
@@ -43,28 +43,23 @@ if [ -d ../aster-pkg ]; then
     -cf - aster-pkg | tar -C "$SDK" -xf -
 fi
 
-# 3) 星语编译器、示例、XUI 与可离线使用的 sysroot
-cp tools/xingc.py "$SDK/xing/xingc.py"
+# 3) 星语编译器/解释器/编写器、示例、XUI 与可离线使用的 sysroot
+cp tools/xingc.py tools/xingrun.py tools/xing.py tools/xing_editor.py \
+   tools/xing_lexicon.py tools/test-xing.py "$SDK/xing/"
 cp examples/*.xn "$SDK/xing/examples/"
-cp examples/demo.xui "$SDK/xing/xui/demo.xui" 2>/dev/null || true
-if [ -f dist/xing/xui/xui.py ]; then
-  cp dist/xing/xui/xui.py "$SDK/xing/xui/xui.py"
-elif [ -f ../aster-pkg/toolchains/xui/xui.py ]; then
-  cp ../aster-pkg/toolchains/xui/xui.py "$SDK/xing/xui/xui.py"
-fi
-if [ -f dist/xing/xui/XUI.md ]; then
-  cp dist/xing/xui/XUI.md "$SDK/xing/xui/XUI.md"
-else
-  cp docs/XUI.md "$SDK/xing/xui/XUI.md"
-fi
+cp examples/*.xui "$SDK/xing/xui/"
+cp tools/xui.py "$SDK/xing/xui/xui.py"
+cp docs/XUI.md "$SDK/xing/xui/XUI.md"
 cp libc/aster_user.ld "$SDK/xing/sysroot/aster_user.ld"
 cp build/libc/start.o "$SDK/xing/sysroot/start.o"
 cp build/libc/libasterlibc.a "$SDK/xing/sysroot/libasterlibc.a"
-cp docs/XING.md docs/XUI.md "$SDK/xing/"
+cp docs/XING.md docs/XUI.md docs/XING-LEXICON.md docs/PLATFORM.md "$SDK/xing/"
+cp packaging/xing packaging/xing.bat packaging/xing-editor.bat packaging/termux-xing.sh "$SDK/xing/"
+chmod +x "$SDK/xing/xing" "$SDK/xing/termux-xing.sh"
 [ -f dist/xing-0.3.0.tar.gz ] && cp dist/xing-0.3.0.tar.gz "$SDK/xing/xing-0.3.0.tar.gz"
 
 # 4) 文档、脚本与示例
-cp docs/SDK.md docs/XING.md docs/XUI.md docs/FORMATS.md docs/PATCH.md docs/TLS.md "$SDK/docs/"
+cp docs/SDK.md docs/XING.md docs/XUI.md docs/XING-LEXICON.md docs/PLATFORM.md docs/FORMATS.md docs/PATCH.md docs/TLS.md "$SDK/docs/"
 cp README.md LICENSE "$SDK/" 2>/dev/null || true
 cp tools/run.sh tools/termux-run.sh tools/flash_pi.py tools/mksdcard.py \
    tools/get-xing.sh tools/setup-env.sh tools/doctor.sh "$SDK/tools/" 2>/dev/null || true
@@ -95,14 +90,32 @@ if [ -d "$SDK/aster-pkg/toolchains" ]; then
   )
 fi
 
-# 6) 独立星语包：只含编译器、示例、XUI、sysroot 与文档
+# 6) 独立星语包：编译器、解释器、编写器、示例、XUI、sysroot 与文档
 mkdir -p "$XPKG"
 cp -a "$SDK/xing/." "$XPKG/"
 cp docs/XING.md "$XPKG/README-XING.md"
+cp docs/PLATFORM.md "$XPKG/README-PLATFORM.md"
 cp tools/sdk-readme.md "$XPKG/README-SDK.md"
 echo "$VER" > "$XPKG/VERSION"
 
+# 7) 多平台星语发行包
+rm -rf "dist/aster-xing-$VER-windows" "dist/aster-xing-$VER-linux" "dist/aster-xing-$VER-termux"
+cp -a "$XPKG" "dist/aster-xing-$VER-windows"
+cp -a "$XPKG" "dist/aster-xing-$VER-linux"
+cp -a "$XPKG" "dist/aster-xing-$VER-termux"
+cp docs/PLATFORM.md "dist/aster-xing-$VER-windows/README-WINDOWS.md"
+cp docs/PLATFORM.md "dist/aster-xing-$VER-linux/README-LINUX.md"
+cp docs/PLATFORM.md "dist/aster-xing-$VER-termux/README-TERMUX.md"
+rm -f "dist/aster-xing-$VER-windows/xing" "dist/aster-xing-$VER-windows/termux-xing.sh"
+chmod +x "dist/aster-xing-$VER-linux/xing" "dist/aster-xing-$VER-linux/termux-xing.sh" \
+         "dist/aster-xing-$VER-termux/xing" "dist/aster-xing-$VER-termux/termux-xing.sh"
+
 tar czf "dist/aster-sdk-$VER-toolchains.tar.gz" -C dist "aster-sdk-$VER"
 tar czf "dist/aster-xing-$VER.tar.gz" -C dist "aster-xing-$VER"
+tar czf "dist/aster-xing-$VER-linux.tar.gz" -C dist "aster-xing-$VER-linux"
+(cd dist && zip -qr "aster-xing-$VER-all-platforms.zip" "aster-xing-$VER")
+(cd dist && zip -qr "aster-xing-$VER-windows.zip" "aster-xing-$VER-windows")
+(cd dist && zip -qr "aster-xing-$VER-termux.zip" "aster-xing-$VER-termux")
 echo "[SDK] dist/aster-sdk-$VER-toolchains.tar.gz $(du -h "dist/aster-sdk-$VER-toolchains.tar.gz" | cut -f1)"
 echo "[XING] dist/aster-xing-$VER.tar.gz $(du -h "dist/aster-xing-$VER.tar.gz" | cut -f1)"
+echo "[XING] windows/linux/termux packages ready"

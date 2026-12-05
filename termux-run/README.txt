@@ -1,4 +1,4 @@
-Aster OS 1.0.5 · Termux 本地运行
+Aster OS 1.0.6 · Termux 本地运行
 ================================
 
 请阅读同目录或发行包根目录下的 TERMUX.md。
@@ -6,7 +6,7 @@ Aster OS 1.0.5 · Termux 本地运行
 快速开始：
 
   pkg install qemu-system-aarch64-headless
-  unzip aster-1.0.5-termux.zip
+  unzip aster-1.0.6-termux.zip
   cd aster-elf
   sh termux-run.sh
 

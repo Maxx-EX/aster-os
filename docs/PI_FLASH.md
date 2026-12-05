@@ -1,6 +1,6 @@
 # 树莓派一键刷入
 
-Aster OS 1.0.5 提供两套刷写入口：
+Aster OS 1.0.6 提供两套刷写入口：
 
 - 图形页面：`python3 tools/flash_pi.py --gui`
 - 命令行：`python3 tools/flash_pi.py --image <镜像> --device <磁盘> --yes --verify`
@@ -61,12 +61,12 @@ python3 tools/flash_pi.py --list
 
 # 写入并回读校验（Linux）
 sudo python3 tools/flash_pi.py \
-  --image dist/aster-os-1.0.5-sdcard.img.xz \
+  --image dist/aster-os-1.0.6-sdcard.img.xz \
   --device /dev/sdX \
   --yes --verify
 
 # 只演练，不写盘
-python3 tools/flash_pi.py --image dist/aster-os-1.0.5-sdcard.img.xz \
+python3 tools/flash_pi.py --image dist/aster-os-1.0.6-sdcard.img.xz \
   --device /dev/sdX --dry-run
 ```
 
@@ -83,7 +83,7 @@ python3 tools/flash_pi.py --gui
 ## 手工写入
 
 ```sh
-xz -d -c dist/aster-os-1.0.5-sdcard.img.xz | sudo dd of=/dev/sdX bs=4M status=progress conv=fsync
+xz -d -c dist/aster-os-1.0.6-sdcard.img.xz | sudo dd of=/dev/sdX bs=4M status=progress conv=fsync
 sync
 ```
 

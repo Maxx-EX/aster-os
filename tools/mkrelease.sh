@@ -2,7 +2,7 @@
 # 出 1.0.x 发行包：ELF / Termux / 源码 / 多语言 SDK
 set -e
 cd "$(dirname "$0")/.."
-VER=${1:-1.0.5}
+VER=${1:-1.0.6}
 export PATH="$HOME/.cargo/bin:$PATH"
 for d in "$HOME/.local/opt/aarch64/bin" "$HOME/.local/opt/dosfstools/sbin" "$HOME/.local/opt/mtools/usr/bin"; do
   [ -d "$d" ] && PATH="$d:$PATH"
@@ -40,11 +40,15 @@ mkdir -p "$S/xing/examples" "$S/xing/sysroot" "$S/xing/xui"
 cp dist/xing/*.asp "$S/" 2>/dev/null || true
 cp dist/xing/*.asp "$S/xing/" 2>/dev/null || true
 cp examples/*.xn "$S/xing/examples/" 2>/dev/null || true
-cp tools/xingc.py "$S/xing/xingc.py"
+cp examples/*.xui "$S/xing/xui/" 2>/dev/null || true
+cp tools/xingc.py tools/xingrun.py tools/xing.py tools/xing_editor.py \
+   tools/xing_lexicon.py tools/test-xing.py "$S/xing/"
+cp tools/xui.py "$S/xing/xui/xui.py"
+cp packaging/xing packaging/xing.bat packaging/xing-editor.bat packaging/termux-xing.sh "$S/xing/"
+chmod +x "$S/xing/xing" "$S/xing/termux-xing.sh"
 cp libc/aster_user.ld "$S/xing/sysroot/aster_user.ld"
 cp build/libc/start.o build/libc/libasterlibc.a "$S/xing/sysroot/" 2>/dev/null || true
-cp dist/xing/xui/* "$S/xing/xui/" 2>/dev/null || true
-cp docs/XING.md docs/XUI.md "$S/xing/" 2>/dev/null || true
+cp docs/XING.md docs/XUI.md docs/XING-LEXICON.md docs/PLATFORM.md "$S/xing/" 2>/dev/null || true
 cp tools/sdk-readme.md "$S/SDK-README.md" 2>/dev/null || true
 cp termux-run/TERMUX.md "$S/TERMUX.md" 2>/dev/null || true
 cp termux-run/README.txt "$S/TERMUX-README.txt" 2>/dev/null || true
@@ -56,6 +60,7 @@ cd dist
 DIST_DIR="$PWD"
 rm -f "aster-$VER-elf.tar.gz" "aster-$VER-termux.zip"
 tar czf "aster-$VER-elf.tar.gz" -C pk aster-elf
+cp "aster-$VER-elf.tar.gz" "aster-$VER-linux.tar.gz"
 rm -rf /tmp/aster-release-tm
 mkdir -p /tmp/aster-release-tm
 cp -a pk/aster-elf /tmp/aster-release-tm/aster-elf
@@ -63,5 +68,5 @@ cp -a pk/aster-elf /tmp/aster-release-tm/aster-elf
 cd ..
 sh tools/get-src.sh "$VER" 2>/dev/null || tar czf "dist/aster-os-$VER-src.tar.gz" --exclude=build --exclude=dist --exclude=.git .
 cd dist
-sha256sum "aster-$VER-elf.tar.gz" "aster-$VER-termux.zip" "aster-os-$VER-src.tar.gz" > "aster-$VER-packages.sha256"
-echo "[DIST] $(ls -lh aster-$VER-elf.tar.gz aster-$VER-termux.zip aster-os-$VER-src.tar.gz | awk '{print $9,$5}')"
+sha256sum "aster-$VER-elf.tar.gz" "aster-$VER-linux.tar.gz" "aster-$VER-termux.zip" "aster-os-$VER-src.tar.gz" > "aster-$VER-packages.sha256"
+echo "[DIST] $(ls -lh aster-$VER-elf.tar.gz aster-$VER-linux.tar.gz aster-$VER-termux.zip aster-os-$VER-src.tar.gz | awk '{print $9,$5}')"

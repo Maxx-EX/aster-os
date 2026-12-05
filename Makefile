@@ -45,7 +45,7 @@ BOOT_C   := boot/main.c boot/uart.c boot/sha256.c boot/verify.c boot/timer.c \
             boot/blk.c boot/afsro.c
 BOOT_OBJ := $(patsubst boot/%.c,$(B)/obj/%.o,$(BOOT_C)) $(B)/obj/start.o
 
-.PHONY: all image kernel sign boot boot-disk run run-sock run-disk img test test-diskboot test-elf test-fault clean rpi4 rpi3 sdcard flash-gui flash-list dist info user
+.PHONY: all image kernel sign boot boot-disk run run-sock run-disk img test test-xing test-diskboot test-elf test-fault clean rpi4 rpi3 sdcard flash-gui flash-list dist info user
 
 all: image
 
@@ -348,6 +348,9 @@ $(B)/apps/xide.asp: $(XIDE_ELF) tools/mkapp.py
 $(XHELLO_ASP): examples/hello.xn tools/xingc.py $(LIBC_START) $(LIBC_A) $(LIBC_DIR)/aster_user.ld
 	@mkdir -p $(B)/apps
 	CROSS=$(CROSS) ASTER_ROOT=$(CURDIR) python3 tools/xingc.py examples/hello.xn -o $@ --title hello
+
+test-xing:
+	python3 tools/test-xing.py
 
 $(B)/uobj/xide.o: user/xide.c
 	@mkdir -p $(B)/uobj

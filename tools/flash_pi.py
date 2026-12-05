@@ -412,7 +412,7 @@ def main() -> int:
     ap.add_argument("--version", action="store_true", help="显示版本")
     args = ap.parse_args()
     if args.version:
-        print("Aster Pi Flasher 1.0.5")
+        print("Aster Pi Flasher 1.0.6")
         return 0
     if args.gui:
         return gui()

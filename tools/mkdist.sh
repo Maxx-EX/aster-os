@@ -6,7 +6,7 @@
 # 用法： sh tools/mkdist.sh [版本]
 set -e
 cd "$(dirname "$0")/.."
-VER=${1:-1.0.5}
+VER=${1:-1.0.6}
 export PATH="$HOME/.cargo/bin:$PATH"
 for d in "$HOME/.local/opt/aarch64/bin" "$HOME/.local/opt/dosfstools/sbin" "$HOME/.local/opt/mtools/usr/bin"; do
   [ -d "$d" ] && PATH="$d:$PATH"
@@ -49,9 +49,16 @@ sh tools/mkrelease.sh "$VER"
 # 7) 完整 SDK + 独立星语工具链包
 sh tools/mksdk.sh "$VER"
 
+# 8) 显式平台命名的主机工具链资产
+cp "dist/aster-xing-$VER-windows.zip" "dist/aster-os-$VER-windows-xing.zip"
+cp "dist/aster-xing-$VER-linux.tar.gz" "dist/aster-os-$VER-linux-xing.tar.gz"
+
 cd dist
 sha256sum "aster-os-$VER.iso" "aster-os-$VER-sdcard.img.xz" "aster-os-$VER-virt.img" \
-  "aster-$VER-elf.tar.gz" "aster-$VER-termux.zip" "aster-os-$VER-src.tar.gz" \
-  "aster-sdk-$VER-toolchains.tar.gz" "aster-xing-$VER.tar.gz" > "aster-os-$VER.sha256"
-sha256sum "aster-sdk-$VER-toolchains.tar.gz" "aster-xing-$VER.tar.gz" >> "aster-$VER-packages.sha256"
-echo "[DIST] $(ls -lh aster-os-$VER.iso aster-os-$VER-sdcard.img.xz aster-os-$VER-virt.img aster-$VER-elf.tar.gz aster-$VER-termux.zip aster-os-$VER-src.tar.gz aster-sdk-$VER-toolchains.tar.gz aster-xing-$VER.tar.gz | awk '{print $9, $5}')"
+  "aster-$VER-elf.tar.gz" "aster-$VER-linux.tar.gz" "aster-$VER-termux.zip" "aster-os-$VER-src.tar.gz" \
+  "aster-sdk-$VER-toolchains.tar.gz" "aster-xing-$VER.tar.gz" "aster-os-$VER-windows-xing.zip" \
+  > "aster-os-$VER.sha256"
+sha256sum "aster-sdk-$VER-toolchains.tar.gz" "aster-xing-$VER.tar.gz" \
+  "aster-xing-$VER-linux.tar.gz" "aster-xing-$VER-windows.zip" "aster-xing-$VER-termux.zip" \
+  "aster-xing-$VER-all-platforms.zip" >> "aster-$VER-packages.sha256"
+echo "[DIST] $(ls -lh aster-os-$VER.iso aster-os-$VER-sdcard.img.xz aster-os-$VER-virt.img aster-$VER-elf.tar.gz aster-$VER-linux.tar.gz aster-$VER-termux.zip aster-os-$VER-src.tar.gz aster-sdk-$VER-toolchains.tar.gz aster-xing-$VER.tar.gz aster-os-$VER-windows-xing.zip | awk '{print $9, $5}')"

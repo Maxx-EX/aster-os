@@ -1,0 +1,27 @@
+window "星芒布局 v1.0.6" 720 480
+bg #0b1016
+hbox 24 22 672 54 12 10
+  button 0 0 112 34 "运行"
+  button 0 0 112 34 "检查"
+  button 0 0 112 34 "编译"
+  spacer 0 0 120 34
+  switch 0 0 44 24 "暗色" checked
+end
+vbox 24 92 330 304 10 12
+  title 0 0 "布局控件"
+  checkbox 0 0 18 18 "自动保存" checked
+  slider 0 0 270 34 "音量" 62
+  progress 0 0 270 14 48
+  input 0 0 270 34 "输入星语源码"
+  divider 0 0 270 #26313f
+end
+grid 378 92 318 304 2 3 10 12
+  card 0 0 0 0
+  card 0 0 0 0
+  card 0 0 0 0
+  card 0 0 0 0
+  card 0 0 0 0
+  card 0 0 0 0
+end
+tabs 24 414 672 34 "语法|UI|平台|文档" 0
+footer 456

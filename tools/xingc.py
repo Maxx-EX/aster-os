@@ -31,6 +31,9 @@ import subprocess
 import sys
 import tempfile
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from xing_lexicon import LEXICON_BY_TOKEN, LEXICON_COUNT, LEXICON_VERSION, by_family, markdown as lexicon_markdown
+
 KEYWORDS = {"let", "fn", "return", "if", "else", "while", "for", "print",
             "break", "continue", "true", "false", "do", "loop"}
 
@@ -78,7 +81,11 @@ def tokenize(src):
             while j < n and (src[j].isalnum() or src[j] == "_"):
                 j += 1
             w = src[i:j]
-            toks.append(Tok("kw" if w in KEYWORDS else "id", w, line))
+            # 原生解析器关键字保持 kw；核心语法目录中的扩展关键字也先标记为 kw。
+            # 平台/UI/标准库词法不能抢占普通变量名，例如 c、row、value 仍按标识符处理。
+            entry = LEXICON_BY_TOKEN.get(w)
+            kind = "kw" if w in KEYWORDS or (entry is not None and entry["family"] == "core") else "id"
+            toks.append(Tok(kind, w, line))
             i = j
             continue
         if c == '"':
@@ -845,15 +852,32 @@ def build_asm(src):
     return Codegen(fns).gen()
 
 
-def main():
+def main(argv=None):
     ap = argparse.ArgumentParser(description="星语编译器（.xn → .asp）")
-    ap.add_argument("src")
+    ap.add_argument("src", nargs="?", default=None)
     ap.add_argument("-o", "--out", default=None)
     ap.add_argument("-S", "--asm", action="store_true", help="只出 .s")
     ap.add_argument("--check", action="store_true", help="只做语法/语义检查")
     ap.add_argument("--title", default=None, help="应用标题（默认文件名）")
     ap.add_argument("--keep", action="store_true", help="保留中间 .s/.elf")
-    args = ap.parse_args()
+    ap.add_argument("--lexicon", action="store_true", help="输出词法目录统计")
+    ap.add_argument("--lexicon-markdown", action="store_true", help="输出 Markdown 词法目录")
+    ap.add_argument("--version", action="store_true", help="显示编译器版本")
+    args = ap.parse_args(argv)
+
+    if args.version:
+        print(f"xingc {LEXICON_VERSION}")
+        return 0
+    if args.lexicon:
+        print(f"Xing Lexicon {LEXICON_VERSION}: {LEXICON_COUNT} tokens")
+        for family, entries in by_family().items():
+            print(f"  {family:9s} {len(entries):3d}")
+        return 0
+    if args.lexicon_markdown:
+        print(lexicon_markdown(), end="")
+        return 0
+    if not args.src:
+        ap.error("缺少源文件；使用 --lexicon 可查看词法目录")
 
     root = os.environ.get("ASTER_ROOT") or os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     cross = os.environ.get("CROSS", "aarch64-linux-gnu-")

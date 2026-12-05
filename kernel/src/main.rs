@@ -108,9 +108,9 @@ fn banner() {
     println!();
     match crate::rtc::local() {
         Some((y, mo, d, h, mi, _s)) => {
-            println!("  Aster 1.0.5 ARM64   {:04}-{:02}-{:02} {:02}:{:02} CST", y, mo, d, h, mi)
+            println!("  Aster 1.0.6 ARM64   {:04}-{:02}-{:02} {:02}:{:02} CST", y, mo, d, h, mi)
         }
-        None => println!("  Aster 1.0.5 ARM64"),
+        None => println!("  Aster 1.0.6 ARM64"),
     }
 }
 
