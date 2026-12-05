@@ -47,10 +47,9 @@ fn base() -> Option<u64> {
     if v != u64::MAX {
         return Some(v);
     }
-    let info = disk::probe()?;
-    let p = info.parts[0]?;
-    BASE.store(p.start, Ordering::Relaxed);
-    Some(p.start)
+    let start = disk::afs_start()?;
+    BASE.store(start, Ordering::Relaxed);
+    Some(start)
 }
 
 fn tick() -> u32 {

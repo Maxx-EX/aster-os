@@ -420,22 +420,31 @@ aster-os/
 
 ## 构建与运行
 
-依赖：`aarch64-linux-gnu-gcc`、`qemu-system-arm`（含 aarch64）、Rust + `aarch64-unknown-none` 目标。
+依赖：`aarch64-none-elf-gcc`（或 `gcc-aarch64-none-elf`）、`qemu-system-aarch64`、Rust + `aarch64-unknown-none` 目标、`make`、`python3`、`git`。制作 SD 镜像还需要 `dosfstools`、`mtools`、`xz` 和 `curl`/`wget`；制作 ISO 还需要 `genisoimage`。
 
 ```bash
-# 一次性准备
+# Debian/Ubuntu 一次性准备（交叉编译器也可使用项目已验证的 aarch64-none-elf 工具链）
+sudo apt install build-essential git python3 qemu-system-arm \
+  dosfstools mtools xz-utils curl genisoimage
 rustup target add aarch64-unknown-none
-sudo apt install gcc-aarch64-linux-gnu qemu-system-arm
 
-# 构建 + 启动（会打开串口交互）
+# QEMU virt 纯串口启动（无磁盘，适合快速看内核日志）
 make run
 
-# 只做冒烟测试（不交互，逐项断言：内核接管 / EX3 / EL0 输出 / 退出码 / 越权被拦）
+# QEMU virt 桌面 + AsterFS 磁盘：VNC 127.0.0.1:5902，串口 TCP 127.0.0.1:4455
+make run-disk
+
+# QEMU raspi3b + 1GiB MBR/FAT32/AsterFS SD 镜像，串口直接交互
+make run-rpi3
+
+# 非交互冒烟测试（内核接管 / EX3 / EL0 / 文件系统 / 网络等）
 make test
 
-# 树莓派镜像
-make rpi4      # 产出 build/kernel8.img，拷到 SD 卡 boot 分区
+# 生成树莓派真机 SD 镜像：build/aster-sdcard.img
+make sdcard
 ```
+
+`make run-rpi3` 会先构建 `build/aster-sdcard.img`，再用 QEMU `raspi3b` 启动；串口终端里输入 `help` 查看命令，退出 QEMU 用 `Ctrl+A X`。`make run-disk` 的图形界面通过 VNC 查看，串口用 `nc 127.0.0.1 4455` 连接。
 
 首次构建会自动生成引导密钥 `boot/keys/boot.key` 和 EX3 构建随机数 `boot/keys/ex3.nonce`（都**不会**提交到仓库），并据此生成 `boot/ex3.h` 与 `kernel/src/ex3.rs`。
 

@@ -96,9 +96,8 @@ pub fn format(name: &str) -> bool {
     true
 }
 
-fn mbr_probe(total: u64) -> Option<Info> {
-    let mut mbr = [0u8; SEC];
-    if !blk::read(0, &mut mbr) || mbr[510] != 0x55 || mbr[511] != 0xaa {
+fn mbr_probe_from_buf(mbr: &[u8; SEC], total: u64) -> Option<Info> {
+    if mbr[510] != 0x55 || mbr[511] != 0xaa {
         return None;
     }
     let mut parts: [Option<Part>; MAX_PARTS] = [None, None, None, None];
@@ -106,6 +105,7 @@ fn mbr_probe(total: u64) -> Option<Info> {
     for i in 0..4 {
         let o = 446 + i * 16;
         let typ = mbr[o + 4];
+        // FAT32 启动分区由树莓派固件使用，不交给 AsterFS。
         if typ == 0 || typ == 0x0C || typ == 0x0E { continue; }
         let start = u32::from_le_bytes([mbr[o+8],mbr[o+9],mbr[o+10],mbr[o+11]]) as u64;
         let sects = u32::from_le_bytes([mbr[o+12],mbr[o+13],mbr[o+14],mbr[o+15]]) as u64;
@@ -117,7 +117,26 @@ fn mbr_probe(total: u64) -> Option<Info> {
         found = true;
     }
     if !found { return None; }
-    let mut name = [0u8; 32]; name[..12].copy_from_slice(b"ASTER-SD-MBR"); Some(Info { version: 1, total, name, parts })
+    let mut name = [0u8; 32]; name[..12].copy_from_slice(b"ASTER-SD-MBR");
+    Some(Info { version: 1, total, name, parts })
+}
+
+fn mbr_probe(total: u64) -> Option<Info> {
+    let mut mbr = [0u8; SEC];
+    if !blk::read(0, &mut mbr) {
+        return None;
+    }
+    mbr_probe_from_buf(&mbr, total)
+}
+
+/// AsterFS 所在分区起点：原生 AsterDisk 用 kind=1；SD/MBR 镜像用 0x83/0xAF。
+pub fn afs_start() -> Option<u64> {
+    let info = probe()?;
+    info.parts
+        .iter()
+        .flatten()
+        .find(|p| matches!(p.kind, 1 | 0x83 | 0xAF))
+        .map(|p| p.start)
 }
 
 pub fn probe() -> Option<Info> {
@@ -130,7 +149,7 @@ pub fn probe() -> Option<Info> {
         return None;
     }
     if head[0..4] != MAGIC {
-        return mbr_probe(total);
+        return mbr_probe_from_buf(&head, total);
     }
     if crc32(&head[0..48]) != get_u32(&head, 48) {
         return None;

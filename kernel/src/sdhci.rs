@@ -18,6 +18,7 @@ pub const REG_RESP2: u64 = 0x18;
 pub const REG_RESP3: u64 = 0x1C;
 pub const REG_BUF: u64 = 0x20;
 pub const REG_HOSTCTL: u64 = 0x28;
+pub const REG_PWRCON: u64 = 0x29;
 pub const REG_CLKCTL: u64 = 0x2C;
 pub const REG_TIMEOUT: u64 = 0x2E;
 pub const REG_SWRST: u64 = 0x2F;
@@ -27,19 +28,26 @@ pub const REG_NORMAL_INT_EN: u64 = 0x34;
 pub const REG_ERR_INT_EN: u64 = 0x36;
 pub const REG_CAPS: u64 = 0x40;
 
-// SDHCI 命令寄存器响应类型（硬件编码，不是字节数）
+// 逻辑响应类型。真正写入命令寄存器的低 2 位由 cmd_ex() 映射：
+// 00=无响应，01=R2(136bit)，10=R1/R3/R4/R5/R6/R7(48bit)，11=R1b(48bit busy)。
 pub const CMD_RESP_NONE: u16 = 0;
 pub const CMD_RESP_R1: u16 = 1;
 pub const CMD_RESP_R2: u16 = 2;
 pub const CMD_RESP_R3: u16 = 3;
+pub const CMD_RESP_R1B: u16 = 4;
 // 旧名字保留给调用点
 pub const CMD_RESP_136: u16 = CMD_RESP_R2;
 pub const CMD_RESP_48: u16 = CMD_RESP_R1;
-pub const CMD_RESP_48_BUSY: u16 = CMD_RESP_R1;
+pub const CMD_RESP_48_BUSY: u16 = CMD_RESP_R1B;
 
 #[inline]
 unsafe fn rd(base: u64, off: u64) -> u32 {
     core::ptr::read_volatile((base + off) as *const u32)
+}
+
+#[inline]
+unsafe fn rd16(base: u64, off: u64) -> u16 {
+    core::ptr::read_volatile((base + off) as *const u16)
 }
 
 #[inline]
@@ -98,32 +106,9 @@ pub fn set_clock(b: u64, divider: u16, sdclk_enable: bool) -> bool {
     true
 }
 
-/// 发一条命令，等命令完成；返回响应（仅 48/136 位）
+/// 发一条无数据命令，等命令完成；返回响应（仅 48/136 位）
 pub fn cmd(b: u64, idx: u8, arg: u32, resp: u16) -> Option<u32> {
-    unsafe {
-        // 清中断状态
-        wr(b, REG_NORMAL_INT, 0xffff_ffff);
-        wr(b, REG_ERR_INT, 0xffff_ffff);
-        wr(b, REG_ARG, arg);
-        let mut cr = ((idx as u16) << 8) | (resp as u16);
-        if resp != CMD_RESP_NONE { cr |= 0x0018; } // CRC + index check
-        wr(b, REG_CMD, cr as u32);
-        for _ in 0..200_000u32 {
-            let ni = rd(b, REG_NORMAL_INT);
-            if ni & 0x1 != 0 {
-                // command complete
-                let r = rd(b, REG_RESP0);
-                wr(b, REG_NORMAL_INT, ni);
-                return Some(r);
-            }
-            if ni & 0x8000 != 0 {
-                // error interrupt
-                break;
-            }
-            core::hint::spin_loop();
-        }
-    }
-    None
+    unsafe { cmd_ex(b, idx, arg, resp, false, false) }
 }
 
 /// SDIO 探测：CMD5(IO_SEND_OP_COND)。返回 true 说明卡在 IO 模式下应答了
@@ -151,6 +136,8 @@ static mut SD_READY: bool = false;
 static mut SD_BASE: u64 = 0;
 static mut SD_RCA: u32 = 0;
 static mut SD_SECTORS: u64 = 0;
+static mut SD_HIGH_CAPACITY: bool = false;
+static mut FIRST_READ_LOGGED: bool = false;
 
 #[inline]
 unsafe fn wr8(b: u64, off: u64, v: u8) {
@@ -160,7 +147,7 @@ unsafe fn wr8(b: u64, off: u64, v: u8) {
 fn wait_bit(b: u64, off: u64, mask: u32, want: bool, timeout: u32) -> bool {
     unsafe {
         for _ in 0..timeout {
-            let v = rd(b, off);
+            let v = rd16(b, off) as u32;
             if (v & mask != 0) == want { return true; }
             if v & 0x8000 != 0 { return false; }
             core::hint::spin_loop();
@@ -171,20 +158,34 @@ fn wait_bit(b: u64, off: u64, mask: u32, want: bool, timeout: u32) -> bool {
 
 fn cmd_ex(b: u64, idx: u8, arg: u32, resp: u16, data: bool, read: bool) -> Option<u32> {
     unsafe {
-        wr(b, REG_NORMAL_INT, 0xffff_ffff);
-        wr(b, REG_ERR_INT, 0xffff_ffff);
+        wr16(b, REG_NORMAL_INT, 0xffff);
+        wr16(b, REG_ERR_INT, 0xffff);
         wr(b, REG_ARG, arg);
-        let mut cr = ((idx as u16) << 8) | (resp as u16);
-        if resp != CMD_RESP_NONE { cr |= 0x0018; }
+
+        // 低 2 位是 SDHCI 命令寄存器的响应类型选择；CRC/索引检查按响应类型区分。
+        let (hw_resp, crc_check, index_check) = match resp {
+            CMD_RESP_R1 => (2u16, true, true),
+            CMD_RESP_R1B => (3u16, true, true),
+            CMD_RESP_R2 => (1u16, true, false),
+            CMD_RESP_R3 => (2u16, false, false),
+            _ => (0u16, false, false),
+        };
+        let mut cr = ((idx as u16) << 8) | hw_resp;
+        if crc_check { cr |= 0x0008; }
+        if index_check { cr |= 0x0010; }
         if data { cr |= 0x0020; } // Data Present Select
-        wr(b, REG_CMD, cr as u32);
+        wr16(b, REG_CMD, cr);
+
         if !wait_bit(b, REG_NORMAL_INT, 0x1, true, 300_000) { return None; }
         let r = rd(b, REG_RESP0);
-        wr(b, REG_NORMAL_INT, 0xffff_ffff);
+        // 只清命令完成位；BRR/BWR 可能已由控制器同步置起，不能在这里一并清掉。
+        wr16(b, REG_NORMAL_INT, 0x1);
+
         if data {
-            let mask = if read { 0x10 } else { 0x20 }; // BRR / BWR
+            // SDHCI Normal Interrupt：bit5=Buffer Read Ready，bit4=Buffer Write Ready。
+            let mask = if read { 0x20 } else { 0x10 };
             if !wait_bit(b, REG_NORMAL_INT, mask, true, 500_000) { return None; }
-            wr(b, REG_NORMAL_INT, mask);
+            wr16(b, REG_NORMAL_INT, mask as u16);
         }
         Some(r)
     }
@@ -192,12 +193,14 @@ fn cmd_ex(b: u64, idx: u8, arg: u32, resp: u16, data: bool, read: bool) -> Optio
 
 fn card_init(b: u64, rca: &mut u32) -> bool {
     unsafe {
-        wr(b, REG_TIMEOUT, 0x0e);
-        // 400 kHz 初始时钟：关时钟 → 分频 → 内部时钟稳定 → 开 SD 时钟
-        wr(b, REG_CLKCTL, 0);
-        wr(b, REG_CLKCTL, 0x0001);
+        wr8(b, REG_TIMEOUT, 0x0e);
+        // SD 总线 3.3V 并上电（Power Control 0x29：bit0=on，bits1..3=111）。
+        wr8(b, REG_PWRCON, 0x0f);
+        // 400 kHz 初始时钟：关时钟 → 内部时钟使能 → 稳定 → 开 SD 时钟
+        wr16(b, REG_CLKCTL, 0);
+        wr16(b, REG_CLKCTL, 0x0001);
         if !wait_bit(b, REG_CLKCTL, 0x2, true, 100_000) { return false; }
-        wr(b, REG_CLKCTL, 0x0005);
+        wr16(b, REG_CLKCTL, 0x0005);
 
         // CMD0：GO_IDLE_STATE
         if cmd_ex(b, 0, 0, CMD_RESP_NONE, false, false).is_none() { crate::println!("[SD] CMD0 失败"); return false; }
@@ -209,7 +212,9 @@ fn card_init(b: u64, rca: &mut u32) -> bool {
         let mut busy = false;
         for _ in 0..200 {
             if cmd_ex(b, 55, 0, CMD_RESP_48, false, false).is_none() { crate::println!("[SD] CMD55 失败"); return false; }
-            let r = match cmd_ex(b, 41, 0x40ff_8000, CMD_RESP_48_BUSY, false, false) { Some(v) => v, None => { crate::println!("[SD] ACMD41 失败"); return false; } };
+            let r = match cmd_ex(b, 41, 0x40ff_8000, CMD_RESP_R3, false, false) { Some(v) => v, None => { crate::println!("[SD] ACMD41 失败"); return false; } };
+            // OCR bit30：SDHC/SDXC 用块地址；SDSC 用字节地址。
+            unsafe { SD_HIGH_CAPACITY = (r & 0x4000_0000) != 0; }
             if r & 0x8000_0000 != 0 { busy = true; break; }
         }
         if !busy { return false; }
@@ -218,22 +223,40 @@ fn card_init(b: u64, rca: &mut u32) -> bool {
         if cmd_ex(b, 2, 0, CMD_RESP_136, false, false).is_none() { crate::println!("[SD] CMD2 失败"); return false; }
         let r3 = match cmd_ex(b, 3, 0, CMD_RESP_48, false, false) { Some(v) => v, None => { crate::println!("[SD] CMD3 失败"); return false; } };
         *rca = r3 >> 16;
-        // CMD9 CSD，解析容量
-        let csd0 = match cmd_ex(b, 9, (*rca as u32) << 16, CMD_RESP_136, false, false) { Some(_) => rd(b, REG_RESP0), None => { crate::println!("[SD] CMD9 失败"); return false; } };
-        let csd1 = rd(b, REG_RESP1);
-        let csd2 = rd(b, REG_RESP2);
+        // CMD9 CSD。R2 的 136bit 响应在 SDHCI 寄存器里按 RESP3..RESP0 反向排列，
+        // 先还原成 16 字节 CSD，再按标准位域解析。
+        if cmd_ex(b, 9, (*rca as u32) << 16, CMD_RESP_136, false, false).is_none() {
+            crate::println!("[SD] CMD9 失败");
+            return false;
+        }
+        let r0 = rd(b, REG_RESP0);
+        let r1 = rd(b, REG_RESP1);
+        let r2 = rd(b, REG_RESP2);
+        let r3 = rd(b, REG_RESP3);
+        let csd = [
+            (r3 >> 16) as u8, (r3 >> 8) as u8, r3 as u8,
+            (r2 >> 24) as u8, (r2 >> 16) as u8, (r2 >> 8) as u8, r2 as u8,
+            (r1 >> 24) as u8, (r1 >> 16) as u8, (r1 >> 8) as u8, r1 as u8,
+            (r0 >> 24) as u8, (r0 >> 16) as u8, (r0 >> 8) as u8, r0 as u8, 0,
+        ];
         let mut sectors = 0u64;
-        if csd0 & 0x3000_0000 == 0x4000_0000 {
-            // CSD v2：C_SIZE[69:48]
-            let c_size = (((csd1 & 0x0000_003f) << 16) | ((csd2 >> 16) & 0xffff)) as u64;
+        if csd[0] >> 6 == 1 {
+            // CSD v2/v3：C_SIZE[69:48]，单位 512KiB。
+            let c_size = (((csd[7] & 0x03) as u64) << 16)
+                | ((csd[8] as u64) << 8)
+                | csd[9] as u64;
             sectors = (c_size + 1) * 1024;
         } else {
-            // CSD v1：粗解析，只用于容量显示
-            let c_size = ((csd1 >> 22) & 0xfff) as u64;
-            let mult = ((csd1 >> 15) & 0x7) as u64;
-            let read_bl = ((csd1 >> 8) & 0xf) as u64;
+            // CSD v1：C_SIZE[73:62]、C_SIZE_MULT[47:45]、READ_BL_LEN[83:80]。
+            let c_size = (((csd[6] & 0x03) as u64) << 10)
+                | ((csd[7] as u64) << 2)
+                | ((csd[8] >> 6) as u64);
+            let c_mult = (((csd[9] & 0x03) as u64) << 1) | ((csd[10] >> 7) as u64);
+            let read_bl = (csd[5] & 0x0f) as u64;
             if read_bl > 0 {
-                sectors = (c_size + 1) * (1 << (mult + 2)) * ((1 << read_bl) / 512);
+                sectors = (c_size + 1)
+                    * (1u64 << (c_mult + 2))
+                    * ((1u64 << read_bl) / 512);
             }
         }
         SD_SECTORS = sectors;
@@ -251,6 +274,11 @@ pub fn init_block() -> bool {
     let b = match base() { Some(v) => v, None => { crate::println!("[SD] 无基址"); return false; } };
     crate::println!("[SD] 基址 {:#x} caps={:08x}", b, unsafe { rd(b, REG_CAPS) });
     if !reset(b) { crate::println!("[SD] reset 超时"); return false; }
+    // 轮询模式不需要中断信号线，但要打开状态使能；部分控制器复位后使能为 0。
+    unsafe {
+        wr16(b, REG_NORMAL_INT_EN, 0xffff);
+        wr16(b, REG_ERR_INT_EN, 0xffff);
+    }
     let mut rca = 0;
     if !card_init(b, &mut rca) { crate::println!("[SD] 卡初始化失败"); return false; }
     unsafe { SD_BASE = b; SD_RCA = rca; SD_READY = true; }
@@ -267,21 +295,41 @@ pub fn block_read(lba: u64, buf: &mut [u8]) -> bool {
     unsafe {
         wr16(b, REG_BLKSIZE, 512);
         wr16(b, REG_BLKCOUNT, 1);
-        wr16(b, REG_XFER, 0x0002 | 0x0008); // BCEN + read direction
-        crate::println!("[SD-RD] lba={} len={} xfer={:04x}", lba, buf.len(), unsafe { rd(b, REG_XFER) });
-        if cmd_ex(b, 17, lba as u32, CMD_RESP_48, true, true).is_none() { crate::println!("[SD-RD] CMD17 失败 int={:08x} err={:08x}", unsafe { rd(b, REG_NORMAL_INT) }, unsafe { rd(b, REG_ERR_INT) }); return false; }
-        let w0 = rd(b, REG_BUF);
-        crate::println!("[SD-RD] 首字={:08x}", w0);
+        wr16(b, REG_XFER, 0x0002 | 0x0010); // BCEN + read direction（SDHCI bit4）
+        let arg = if unsafe { SD_HIGH_CAPACITY } {
+            lba as u32
+        } else {
+            (lba * 512) as u32
+        };
+        if cmd_ex(b, 17, arg, CMD_RESP_48, true, true).is_none() {
+            crate::println!(
+                "[SD-RD] CMD17 失败 lba={} int={:04x} err={:04x}",
+                lba,
+                rd16(b, REG_NORMAL_INT),
+                rd16(b, REG_ERR_INT)
+            );
+            return false;
+        }
+
+        // 单块 512B = 128 个 32bit 数据端口字；不能在循环外先多读一个字。
+        let mut first = 0u32;
         for i in 0..128usize {
             let w = rd(b, REG_BUF);
+            if i == 0 { first = w; }
             let o = i * 4;
             if o + 4 <= buf.len() {
                 buf[o..o+4].copy_from_slice(&w.to_le_bytes());
             }
         }
-        if !wait_bit(b, REG_NORMAL_INT, 0x2, true, 500_000) { crate::println!("[SD-RD] TC 超时 int={:08x}", unsafe { rd(b, REG_NORMAL_INT) }); return false; } // TC
-        wr(b, REG_NORMAL_INT, 0xffff_ffff);
-        crate::println!("[SD-RD] ok");
+        if !wait_bit(b, REG_NORMAL_INT, 0x2, true, 500_000) {
+            crate::println!("[SD-RD] TC 超时 lba={} int={:04x}", lba, rd16(b, REG_NORMAL_INT));
+            return false;
+        }
+        wr16(b, REG_NORMAL_INT, 0x2);
+        if !unsafe { FIRST_READ_LOGGED } {
+            unsafe { FIRST_READ_LOGGED = true; }
+            crate::println!("[SD-RD] 首块读取成功 lba={} first={:08x}", lba, first);
+        }
         true
     }
 }
@@ -293,7 +341,12 @@ pub fn block_write(lba: u64, buf: &[u8]) -> bool {
         wr16(b, REG_BLKSIZE, 512);
         wr16(b, REG_BLKCOUNT, 1);
         wr16(b, REG_XFER, 0x0002); // BCEN, write direction
-        if cmd_ex(b, 24, lba as u32, CMD_RESP_48, true, false).is_none() { return false; }
+        let arg = if unsafe { SD_HIGH_CAPACITY } {
+            lba as u32
+        } else {
+            (lba * 512) as u32
+        };
+        if cmd_ex(b, 24, arg, CMD_RESP_48, true, false).is_none() { return false; }
         for i in 0..128usize {
             let mut w = 0u32;
             let o = i * 4;
@@ -303,7 +356,7 @@ pub fn block_write(lba: u64, buf: &[u8]) -> bool {
             wr(b, REG_BUF, w);
         }
         if !wait_bit(b, REG_NORMAL_INT, 0x2, true, 500_000) { return false; } // TC
-        wr(b, REG_NORMAL_INT, 0xffff_ffff);
+        wr16(b, REG_NORMAL_INT, 0x2);
         true
     }
 }

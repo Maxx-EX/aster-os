@@ -88,7 +88,7 @@
 | BOARD-1 | 板级描述表 | 完成 | `kernel/src/board.rs` 收录 QEMU virt 与 RPi4，feature 选中；`make BOARD=rpi4 image` 可编译 |
 | BOARD-2 | 树莓派启动路径 | 完成 | 内核改 8 MiB 基址、页表拆 RAM/device、页帧池按板取址；QEMU raspi3b 上完整启动到 shell |
 | BOARD-3 | mailbox framebuffer | 完成 | property 通道 8 + 五个 tag + 总线/物理地址判定；拿到 1024×768 并读回校验一致 |
-| BOARD-4 | EMMC（SDHCI） | 🟡 | 控制器初始化、卡识别、MBR 分区探测与 `blk` 路由已接入；QEMU raspi3b 的 CMD17 数据读仍在验证，真机未验 |
+| BOARD-4 | EMMC（SDHCI） | 🟡 | QEMU raspi3b 已验证 CMD17 单块读、SDSC 字节地址/SDHC 块地址、CSD 容量解析、MBR p2 与 AsterFS 挂载；真机 SDHCI/SDIO 未验 |
 | BOARD-5 | USB HID（DWC2） | 🟡 | 主机模式 + 端口复位 + 标准枚举 + HID boot 报告 + 注入 `input` 已落地；轮询未挂定时器，真机未验 |
 | NAT-1 | XCE 原生程序格式 | 完成 | 28 字节头（魔数/版本/入口/长度/CRC32/栈）+ `tools/mkxce.py`；`xce run` 装载新地址空间、切 EL0、SVC exit 回 shell，已实拍 |
 | SEC-1 | Device Lock（DL） | 完成 | 引导器与内核两侧默认锁定；解锁码 = EX3 末 8 位；`flash`/`peek`/`poke`/`fmt`/`mkfs` 全部走门 |
@@ -231,7 +231,7 @@ A 只碰内核，出错最多是"读不出来"，回退一行代码就能恢复�
 | P6-5 | 完成 浏览器（内置） | 自研分词 + 块级排版 + 行内链接；`web` 命令、第四窗口/dock/侧栏、拖动滚动、真网络取页；不做 CSS/JS/图片 |
 | P6-6 | 包管理雏形 | `aster-pkg`：网络拉 `.apkg`，校验签名后落盘安装（PKG-1/2 已落地：80 包索引、分类、搜索、安装落盘） |
 | NET-2 | 完成 有线真的通了 | `-device virtio-net-device` 挂进 QEMU virt，MAC/IP/网关自配，自研 TCP 收包 → HTTP 服务器 `:80`；宿主 `curl 127.0.0.1:8088` 回 **HTTP 200** 与内核自写 HTML |
-| NET-3 | 🚧 无线（WIFI-1） | 内核骨架已立：`board.emmc`、`sdhci.rs`（CAPABILITIES 探测/软复位/时钟/CMD/CMD5）、`wifi.rs`（后端+SIDO 探测+扫描接口+四步进度）。桌面网络窗已支持扫描热点、选择热点、软键盘输入密码、显隐密码、连接/断开和诊断面板；QEMU `wifi demo` 是明确标注的界面演示，QEMU virt 没有 802.11 硬件，不代表真实联网。BCM43438/SDIO/固件/WPA2 真机链路仍待 #28 验证 |
+| NET-3 | 🚧 无线（WIFI-1） | 内核骨架已立：`board.emmc`、`sdhci.rs`（CAPABILITIES 探测/软复位/时钟/CMD/CMD5）、`wifi.rs`（后端+SIDO 探测+扫描接口+四步进度）。桌面网络窗已支持扫描热点、选择热点、软键盘输入密码、显隐密码、连接/断开和诊断面板；QEMU `wifi demo` 是明确标注的界面演示，QEMU virt 没有 802.11 硬件，不代表真实联网。QEMU SDHCI 数据读已通；BCM43438/SDIO/固件/WPA2 真机链路仍待上机验证 |
 | TZ-1 | 完成 时区固定上海 | `rtc.rs` 编译期常量 `Asia/Shanghai +8`、无夏令时；`date` 带时区名，`tz` 命令自查 |
 | PKG-1b | 完成 包管理器骨架 | `ASEPKG1` 索引（python3/gcc/git/gh）+ `pkg list/info/install/remove`；`install` 走 VFS 落 AsterFS，真包下载待 P6-4 |
 | PERF-2 | 完成 阴影按需 | 投影四层 alpha 是最大开销；只在窗口位移/开关后 150 ms 内画，静态帧 38 ms → 16 ms |
@@ -429,3 +429,4 @@ Windows PE + x86-64 指令，在 ARM64 上必须过两关：
 - **FS-2 完成 随机读与目录遍历（AF-5 / AF-6 收口）**：`afs::read_at()` 按字节偏移逐块从块缓存取，不再整文件复制；`afs::dir_ent()/dir_count()` 让 `readdir` 能翻目录。VFS 层加目录句柄（`dir/dino/dpos`）、`lseek`（SEEK_SET/CUR/END，允许指到尾部之后）、`meta_of()`；`openat("/")` 与非只读目录自动走 `opendir`。syscall 补 61 readdir（32 字节项：ino/typ/namelen/name[24]）、62 lseek、80 fstat。`cat` 改流式（一次一块，19 KiB 的 README 能从头打到尾）。新增用户程序 `user/fss.S`（lseek→fstat→read→readdir），`make test-fs` 加到 11 项断言：`lseek → 19455`、`fstat size=19455 ino=8 mode=644`、`readdir → 256 字节`、从 19 KiB 文件里真的读到了第一块之后的内容
 
 - **P5-6g 完成 v1.0.4 桌面体验收尾**：桌面网络窗完成扫描/选热点/密码软键盘/连接状态闭环；QEMU `wifi demo` 仅为界面演示，真机 802.11 仍待 #28。310 个占位 `.ase` 改为 352–735 B 可变长包体，设置包页补齐大小列与短分类；aedit 支持鼠标按 UTF-8 显示宽度切行定位、批量事件排空与单次重绘。QEMU 交互截图与 `make test` 49 PASS 已留存于 `build/`；v1.0.4 已推送 main/tag 并发布 GitHub Release，9 个资产通过 sha256 校验。
+- **BOARD-4 QEMU 数据读闭环（#28 阶段进展）**：修正 SDHCI 响应类型编码、16 位命令/中断寄存器访问、命令完成后误清 BRR、BRR/BWR 位颠倒、读传输方向位、中断使能、数据端口多读字与 TC 清除；新增 OCR 容量类型判断，SDSC 用字节地址、SDHC 用块地址，并按 SDHCI R2 寄存器映射还原 CSD。MBR 探测只保留 AsterFS 数据分区，`cache/afs` 统一通过 `disk::afs_start()` 定位 p2。QEMU `raspi3b` 实测 `sectors=2097152`、`df` 显示 2047 块/87+ inode、`cache` 8 槽、`disk` 显示 `MBR + AsterFS`；默认 QEMU virt `make test` 49 PASS / 0 FAIL。真实树莓派 SDHCI/SDIO 与 WiFi 链路仍未验证。

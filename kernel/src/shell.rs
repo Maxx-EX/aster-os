@@ -607,7 +607,12 @@ fn cmd_disk() {
     match crate::disk::probe() {
         Some(info) => {
             println!("  卷名   : {}", crate::disk::name_str(&info.name));
-            println!("  格式   : AsterDisk v{}   {} 扇区", info.version, info.total);
+            let format_name = if info.name[..12] == *b"ASTER-SD-MBR" {
+                "MBR + AsterFS"
+            } else {
+                "AsterDisk v1"
+            };
+            println!("  格式   : {}   {} 扇区", format_name, info.total);
             let mut any = false;
             for i in 0..crate::disk::MAX_PARTS {
                 if let Some(p) = &info.parts[i] {

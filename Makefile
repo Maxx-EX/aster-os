@@ -877,10 +877,11 @@ rpi3: img
 	@cp $(B)/aster-boot.bin $(B)/kernel8.img
 	@echo "生成 $(B)/kernel8.img（Raspberry Pi 3B）"
 
-# 在没有树莓派 4 机型的环境里，用 QEMU 的 raspi3b 跑同一套驱动
-run-rpi3: rpi3
-	qemu-system-aarch64 -M raspi3b -m 1G -kernel $(B)/aster-boot.elf \
-	  -drive if=sd,format=raw,file=$(IMG) -serial stdio -display none
+# 在没有树莓派 4 机型的环境里，用 QEMU 的 raspi3b 跑同一套驱动。
+# 会先构建 1GiB MBR+FAT32+AsterFS SD 镜像，再用串口启动。
+run-rpi3: img sdcard
+	$(QEMU) -M raspi3b -m 1G -kernel $(B)/aster-boot.elf \
+	  -drive if=sd,format=raw,file=$(SCARD) -serial stdio -display none -monitor none
 
 clean:
 	rm -rf $(B)

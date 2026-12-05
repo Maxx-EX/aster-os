@@ -112,9 +112,7 @@ pub fn crc32(data: &[u8]) -> u32 {
 }
 
 fn base() -> Option<u64> {
-    let info = disk::probe()?;
-    let p = info.parts[0]?;
-    Some(p.start)
+    disk::afs_start()
 }
 
 fn rd(b: u32, out: &mut [u8; BS]) -> bool {

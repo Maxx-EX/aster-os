@@ -182,7 +182,11 @@ pub fn read(lba: u64, buf: &mut [u8]) -> bool {
     if buf.len() > SEC {
         return false;
     }
-    if unsafe { SD } { return crate::sdhci::block_read(lba, buf); }
+    if unsafe { SD } {
+        let ok = crate::sdhci::block_read(lba, buf);
+        if ok { unsafe { REQS += 1; } }
+        return ok;
+    }
     if !unsafe { request(false, lba) } {
         return false;
     }
@@ -197,6 +201,11 @@ pub fn read(lba: u64, buf: &mut [u8]) -> bool {
 pub fn write(lba: u64, buf: &[u8]) -> bool {
     if buf.len() > SEC {
         return false;
+    }
+    if unsafe { SD } {
+        let ok = crate::sdhci::block_write(lba, buf);
+        if ok { unsafe { REQS += 1; } }
+        return ok;
     }
     unsafe {
         for i in 0..SEC {
