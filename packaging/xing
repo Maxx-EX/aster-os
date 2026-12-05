@@ -1,6 +1,16 @@
 #!/usr/bin/env sh
 # 星语跨平台统一入口（Linux / macOS / Termux）
-DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+# 解析符号链接，使 $PREFIX/bin/xing 可以指向 opt/aster-xing/xing。
+SOURCE=$0
+while [ -L "$SOURCE" ]; do
+  SOURCE_DIR=$(CDPATH= cd -- "$(dirname -- "$SOURCE")" && pwd)
+  LINK_TARGET=$(readlink "$SOURCE")
+  case "$LINK_TARGET" in
+    /*) SOURCE=$LINK_TARGET ;;
+    *) SOURCE=$SOURCE_DIR/$LINK_TARGET ;;
+  esac
+done
+DIR=$(CDPATH= cd -- "$(dirname -- "$SOURCE")" && pwd)
 if command -v python3 >/dev/null 2>&1; then
   exec python3 "$DIR/xing.py" "$@"
 fi

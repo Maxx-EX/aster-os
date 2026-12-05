@@ -33,7 +33,8 @@ cp build/user/*.asp "$S/" 2>/dev/null || true
 cp build/tools/*.elf "$S/" 2>/dev/null || true
 cp build/tools/*.so "$S/" 2>/dev/null || true
 cp tools/run.sh tools/termux-run.sh "$S/"
-chmod +x "$S/run.sh" "$S/termux-run.sh"
+cp packaging/termux-install.sh "$S/install-termux.sh"
+chmod +x "$S/run.sh" "$S/termux-run.sh" "$S/install-termux.sh"
 
 # Termux / 星语适配目录：预编译 .asp、.xn 源码、编译器与离线 sysroot
 mkdir -p "$S/xing/examples" "$S/xing/sysroot" "$S/xing/xui"
@@ -44,8 +45,8 @@ cp examples/*.xui "$S/xing/xui/" 2>/dev/null || true
 cp tools/xingc.py tools/xingrun.py tools/xing.py tools/xing_editor.py \
    tools/xing_lexicon.py tools/test-xing.py "$S/xing/"
 cp tools/xui.py "$S/xing/xui/xui.py"
-cp packaging/xing packaging/xing.bat packaging/xing-editor.bat packaging/termux-xing.sh "$S/xing/"
-chmod +x "$S/xing/xing" "$S/xing/termux-xing.sh"
+cp packaging/xing packaging/xing.bat packaging/xing-editor.bat packaging/termux-xing.sh packaging/termux-install.sh "$S/xing/"
+chmod +x "$S/xing/xing" "$S/xing/termux-xing.sh" "$S/xing/termux-install.sh"
 cp libc/aster_user.ld "$S/xing/sysroot/aster_user.ld"
 cp build/libc/start.o build/libc/libasterlibc.a "$S/xing/sysroot/" 2>/dev/null || true
 cp docs/XING.md docs/XUI.md docs/XING-LEXICON.md docs/PLATFORM.md "$S/xing/" 2>/dev/null || true

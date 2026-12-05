@@ -1,25 +1,83 @@
-# Aster OS 1.0.6 · Termux 与星语使用说明
+# Aster OS 1.0.6 · Termux 专用版与 pkg 安装说明
 
-## 1. 安装 QEMU
+## 1. 最快安装：Termux 专用安装器
 
 在 Termux 中执行：
 
 ```sh
 pkg update
-pkg install qemu-system-aarch64-headless
+pkg install -y python curl unzip
+curl -fL -o termux-install.sh https://github.com/Maxx-EX/aster-os/releases/download/v1.0.6/aster-termux-installer-1.0.6.sh
+sh termux-install.sh all
 ```
 
-如果 Termux 源里没有 QEMU，可安装 `proot-distro`，在 Ubuntu 里执行：
+安装器会：
+
+1. 使用 `pkg` 安装 Python、clang、binutils、unzip 和 QEMU 依赖；
+2. 下载 `aster-1.0.6-termux.zip` 与 `aster-xing-1.0.6-termux.zip`；
+3. 安装到 `/data/data/com.termux/files/usr/opt/aster-os` 和 `/data/data/com.termux/files/usr/opt/aster-xing`；
+4. 在 `$PREFIX/bin` 建立 `aster-os`、`xing`、`aster-xing` 命令。
+
+只安装星语工具链：
 
 ```sh
-pkg install proot-distro
-proot-distro install ubuntu
-proot-distro login ubuntu
-apt update
-apt install -y qemu-system-arm
+sh termux-install.sh xing
 ```
 
-## 2. 启动 Aster OS
+只安装 Aster OS QEMU 运行包：
+
+```sh
+sh termux-install.sh os
+```
+
+跳过 `pkg` 自动安装依赖（适合已经装好依赖的环境）：
+
+```sh
+ASTER_SKIP_PKG=1 sh termux-install.sh all
+```
+
+## 2. 使用 Termux pkg / deb 包
+
+v1.0.6 额外提供按 Termux 前缀打包的 `.deb`：
+
+- `aster-xing_1.0.6_aarch64.deb`：星语编译器、解释器、统一 CLI、Tkinter 编写器、XUI、sysroot、示例和文档。
+- `aster-os-termux_1.0.6_aarch64.deb`：Aster OS ARM64 启动载荷、AsterFS 数据镜像、Termux QEMU 启动脚本、VNC 说明、星语源码和预编译 `.asp`。
+
+先安装基础依赖：
+
+```sh
+pkg update
+pkg install -y python unzip qemu-system-aarch64-headless
+```
+
+然后安装本地 deb：
+
+```sh
+pkg install ./aster-xing_1.0.6_aarch64.deb
+pkg install ./aster-os-termux_1.0.6_aarch64.deb
+```
+
+如果当前 Termux 的 `pkg` 包装器不接受本地路径，可直接使用 apt：
+
+```sh
+apt install ./aster-xing_1.0.6_aarch64.deb
+apt install ./aster-os-termux_1.0.6_aarch64.deb
+```
+
+安装后执行：
+
+```sh
+aster-os
+xing run examples/hello.xn
+xing check examples/syntax.xn
+xing lexicon
+```
+
+图形编写器需要 Termux 的 Tk 支持；若 `xing edit` 提示缺少 Tkinter，请安装 `python-tk` 或使用命令行子命令。
+
+> 说明：deb 按 `/data/data/com.termux/files/usr` 前缀和 `aarch64` 架构生成，云主机构建环境已完成 `dpkg-deb` 结构与内容校验；真机 Termux 的 `pkg/apt` 依赖解析和弹窗 GUI 仍需在手机上验收。
+
+## 3. 手动使用 ZIP 包
 
 解压 `aster-1.0.6-termux.zip` 后进入目录：
 
@@ -41,16 +99,27 @@ sh termux-run.sh
 launch xide
 ```
 
-## 3. 星语示例
+星语专用 ZIP 包可单独解压：
+
+```sh
+unzip aster-xing-1.0.6-termux.zip
+cd aster-xing-1.0.6
+sh termux-xing.sh run examples/hello.xn
+```
+
+## 4. 星语示例
 
 包内 `xing/` 目录包含：
 
 - `xingc.py`：星语编译器。
+- `xingrun.py`：跨平台树遍历解释器。
+- `xing.py`：统一 CLI 入口。
+- `xing_editor.py`：Tkinter 图形编写器。
 - `examples/`：`hello.xn`、`arrays.xn`、`syntax.xn` 等源码。
 - `xhello.asp`、`xide.asp`：预编译应用包。
 - `sysroot/`：`start.o`、`libasterlibc.a`、`aster_user.ld`。
 - `xui/`：XUI 声明式界面编译器与示例。
-- `XING.md`、`XUI.md`：语言与界面说明。
+- `XING.md`、`XUI.md`、`XING-LEXICON.md`：语言、界面和 766 个词法符号说明。
 
 在 Aster OS 内可直接运行镜像自带的星语应用：
 
@@ -70,10 +139,11 @@ python3 xing/xingc.py xing/examples/hello.xn -o xhello.asp --title hello
 
 注意：Android/Termux 主机上的 QEMU 主要用于运行 Aster OS；完整交叉编译环境建议使用 Linux 主机或 proot Ubuntu。
 
-## 4. 常见问题
+## 5. 常见问题
 
 - **画面黑屏**：确认 VNC Viewer 连接的是 `127.0.0.1:5901`，并等待 QEMU 完成引导。
 - **手机卡顿**：Android 上通常只能使用 TCG 软件模拟；可关闭其他后台应用，或在 ARM64 Linux 主机使用 KVM。
 - **没有键盘**：VNC Viewer 可唤起软键盘；桌面终端也支持 virtio-keyboard 输入。
 - **退出 QEMU**：在 Aster OS 终端执行 `poweroff`，或直接关闭 QEMU/VNC 会话。
+- **`pkg install ./xxx.deb` 失败**：改用 `apt install ./xxx.deb`；本地 deb 不会自动从 GitHub 下载依赖，需先执行 `pkg update` 并安装依赖。
 - **SD 卡/真机**：Termux 包是 QEMU 运行包；树莓派真机刷写请使用 `aster-os-1.0.6-sdcard.img.xz` 和 `tools/flash_pi.py`。

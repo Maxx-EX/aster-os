@@ -54,8 +54,8 @@ cp libc/aster_user.ld "$SDK/xing/sysroot/aster_user.ld"
 cp build/libc/start.o "$SDK/xing/sysroot/start.o"
 cp build/libc/libasterlibc.a "$SDK/xing/sysroot/libasterlibc.a"
 cp docs/XING.md docs/XUI.md docs/XING-LEXICON.md docs/PLATFORM.md "$SDK/xing/"
-cp packaging/xing packaging/xing.bat packaging/xing-editor.bat packaging/termux-xing.sh "$SDK/xing/"
-chmod +x "$SDK/xing/xing" "$SDK/xing/termux-xing.sh"
+cp packaging/xing packaging/xing.bat packaging/xing-editor.bat packaging/termux-xing.sh packaging/termux-install.sh "$SDK/xing/"
+chmod +x "$SDK/xing/xing" "$SDK/xing/termux-xing.sh" "$SDK/xing/termux-install.sh"
 [ -f dist/xing-0.3.0.tar.gz ] && cp dist/xing-0.3.0.tar.gz "$SDK/xing/xing-0.3.0.tar.gz"
 
 # 4) 文档、脚本与示例

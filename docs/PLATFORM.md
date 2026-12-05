@@ -6,7 +6,7 @@
 |---|---|---|---|
 | Linux / macOS | `aster-os-1.0.6.iso`、`aster-os-1.0.6-virt.img`、`aster-1.0.6-linux.tar.gz`、`aster-xing-1.0.6-linux.tar.gz` | ISO / RAW / TAR.GZ | ISO 与 virt 镜像用于 QEMU/PC 启动；Linux 包内含 QEMU 启动器和星语工具链。 |
 | 树莓派 3B/3B+/4B | `aster-os-1.0.6-sdcard.img.xz` | 可刷写 SD 卡镜像 | 双分区 MBR + FAT32 boot + AsterFS；QEMU `raspi3b` 已验证 SDHCI/MBR/AsterFS 数据路径，真机 SDIO/BCM43438/WPA2 仍需上机确认。 |
-| Termux | `aster-1.0.6-termux.zip`、`aster-xing-1.0.6-termux.zip` | ZIP | 内含 Termux QEMU 启动脚本、VNC 说明、星语解释器/编译器/编写器源码。 |
+| Termux | `aster-1.0.6-termux.zip`、`aster-xing-1.0.6-termux.zip`、`aster-xing_1.0.6_aarch64.deb`、`aster-os-termux_1.0.6_aarch64.deb`、`aster-termux-installer-1.0.6.sh` | ZIP / DEB / SH | 内含 Termux QEMU 启动脚本、VNC 说明、星语解释器/编译器/编写器源码、pkg 安装器和 Termux 前缀 deb。 |
 | Windows | `aster-os-1.0.6-windows-xing.zip`、`aster-xing-1.0.6-windows.zip` | ZIP | 星语跨平台解释器、编写器、XUI 编译器和 `.bat` 启动器；Aster OS 内核不是 Windows 原生内核，系统运行需另装 QEMU 并使用 ISO/IMG。 |
 | 全平台源码/工具链 | `aster-xing-1.0.6.tar.gz`、`aster-os-1.0.6-src.tar.gz`、`aster-sdk-1.0.6-toolchains.tar.gz` | TAR.GZ | 含 Python 跨平台工具、AArch64 交叉编译脚本、AsterLibc、示例和 Markdown 文档。 |
 
@@ -48,13 +48,32 @@ xing-editor.bat examples\hello.xn
 
 ### Termux
 
+推荐使用专用安装器：
+
+```sh
+pkg update
+pkg install -y python curl unzip
+curl -fL -o termux-install.sh https://github.com/Maxx-EX/aster-os/releases/download/v1.0.6/aster-termux-installer-1.0.6.sh
+sh termux-install.sh all
+```
+
+也可以安装 Termux deb：
+
+```sh
+pkg install -y python unzip qemu-system-aarch64-headless
+pkg install ./aster-xing_1.0.6_aarch64.deb
+pkg install ./aster-os-termux_1.0.6_aarch64.deb
+```
+
+若 `pkg` 不接受本地 deb 路径，改用 `apt install ./<包名>.deb`。手动 ZIP 方式：
+
 ```sh
 unzip aster-xing-1.0.6-termux.zip
 cd aster-xing-1.0.6
 sh termux-xing.sh run examples/hello.xn
 ```
 
-Termux 图形编辑器需要 `python-tk`；无 Tk 环境时可使用 `xing run/check/compile/lexicon` 命令行。
+安装后可使用 `aster-os` 启动 QEMU/VNC，使用 `xing run/check/compile/lexicon` 操作星语。图形编辑器需要 `python-tk`；无 Tk 环境时使用命令行。
 
 ## ISO 与 IMG 的边界
 
