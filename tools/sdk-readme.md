@@ -55,7 +55,7 @@ launch hello
 
 ## Termux / 手机端
 
-1. 在 Termux 安装 QEMU：`pkg install qemu-system-aarch64-headless`。
+1. 在 Termux 安装 QEMU：`pkg install qemu-system-aarch64-headless`；若已安装 `qemu-system-aarch64` 完整版，则无需重复安装，启动脚本会自动识别。
 2. 解压 `aster-1.0.6-termux.zip`。
 3. 进入 `aster-elf/`，执行 `sh termux-run.sh`。
 4. 用 VNC Viewer 连接 `127.0.0.1:5901`，点击桌面第五格「星语」打开星语工作台。

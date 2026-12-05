@@ -60,12 +60,13 @@ sh termux-install.sh all
 也可以安装 Termux deb：
 
 ```sh
-pkg install -y python unzip qemu-system-aarch64-headless
+pkg install -y python unzip
+command -v qemu-system-aarch64 || command -v qemu-system-aarch64-headless || pkg install -y qemu-system-aarch64-headless
 pkg install ./aster-xing_1.0.6_aarch64.deb
 pkg install ./aster-os-termux_1.0.6_aarch64.deb
 ```
 
-若 `pkg` 不接受本地 deb 路径，改用 `apt install ./<包名>.deb`。手动 ZIP 方式：
+OS deb 使用 `qemu-system-aarch64-headless | qemu-system-aarch64` 替代依赖，已安装任一 QEMU 变体时不会强制安装互斥版本。若 `pkg` 不接受本地 deb 路径，改用 `apt install ./<包名>.deb`；旧包仍报冲突且 QEMU 命令已存在时，可先 `dpkg -i ./aster-os-termux_1.0.6_aarch64.deb`。手动 ZIP 方式：
 
 ```sh
 unzip aster-xing-1.0.6-termux.zip

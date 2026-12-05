@@ -47,6 +47,26 @@ if [ "$MODE" = "-h" ] || [ "$MODE" = "--help" ]; then
   exit 0
 fi
 
+pkg_is_installed() {
+  pkg="$1"
+  if command -v dpkg-query >/dev/null 2>&1; then
+    dpkg-query -W -f='${Status}' "$pkg" 2>/dev/null | grep -q '^install ok installed$'
+    return $?
+  fi
+  if command -v dpkg >/dev/null 2>&1; then
+    dpkg -l "$pkg" 2>/dev/null | awk 'NR > 5 && $1 == "ii" { found = 1 } END { exit found ? 0 : 1 }'
+    return $?
+  fi
+  return 1
+}
+
+qemu_present() {
+  command -v qemu-system-aarch64 >/dev/null 2>&1 || \
+  command -v qemu-system-aarch64-headless >/dev/null 2>&1 || \
+  pkg_is_installed qemu-system-aarch64 || \
+  pkg_is_installed qemu-system-aarch64-headless
+}
+
 pkg_ensure() {
   if [ "${ASTER_SKIP_PKG:-0}" = "1" ]; then
     return 0
@@ -55,10 +75,31 @@ pkg_ensure() {
     echo "WARN: pkg not found; install dependencies manually: $*" >&2
     return 0
   fi
+
+  missing=""
+  for pkg in "$@"; do
+    if [ "$pkg" = "qemu-system-aarch64-headless" ] || [ "$pkg" = "qemu-system-aarch64" ]; then
+      if qemu_present; then
+        echo "[termux-install] QEMU already present; skip $pkg"
+        continue
+      fi
+    fi
+    if pkg_is_installed "$pkg"; then
+      echo "[termux-install] $pkg already installed"
+    else
+      missing="$missing $pkg"
+    fi
+  done
+
+  if [ -z "$missing" ]; then
+    echo "[termux-install] requested packages are already present"
+    return 0
+  fi
+
   echo "[termux-install] pkg update"
   pkg update -y || echo "WARN: pkg update failed; continuing with existing package lists" >&2
-  echo "[termux-install] pkg install $*"
-  pkg install -y "$@" || echo "WARN: pkg install failed for: $*" >&2
+  echo "[termux-install] pkg install$missing"
+  pkg install -y $missing || echo "WARN: pkg install failed for:$missing" >&2
 }
 
 download_asset() {
@@ -106,6 +147,9 @@ link_bin() {
 
 install_os() {
   echo "[termux-install] Aster OS Termux runtime -> $OS_DIR"
+  if qemu_present; then
+    echo "[termux-install] detected existing QEMU; skip the conflicting QEMU variant"
+  fi
   pkg_ensure python unzip qemu-system-aarch64-headless
   mkdir -p "$OS_DIR"
   if [ -f "$SCRIPT_DIR/aster-boot.elf" ]; then

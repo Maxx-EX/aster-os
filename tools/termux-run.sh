@@ -1,5 +1,5 @@
 #!/data/data/com.termux/files/usr/bin/sh
-# Aster OS Termux 启动脚本：先执行 pkg install qemu-system-aarch64-headless
+# Aster OS Termux 启动脚本：qemu-system-aarch64 或 qemu-system-aarch64-headless 均可
 # 手机上查看画面：安装 VNC Viewer，连接 127.0.0.1:5901。
 set -e
 SCRIPT_DIR=$(cd "$(dirname "$0")" && pwd)
@@ -9,9 +9,17 @@ else
   cd "$SCRIPT_DIR/.."
 fi
 
-QEMU=${QEMU:-qemu-system-aarch64}
+if [ -z "${QEMU:-}" ] || ! command -v "${QEMU:-qemu-system-aarch64}" >/dev/null 2>&1; then
+  for candidate in qemu-system-aarch64 qemu-system-aarch64-headless; do
+    if command -v "$candidate" >/dev/null 2>&1; then
+      QEMU="$candidate"
+      break
+    fi
+  done
+fi
+QEMU="${QEMU:-qemu-system-aarch64}"
 command -v "$QEMU" >/dev/null 2>&1 || {
-  echo "缺少 qemu-system-aarch64：pkg install qemu-system-aarch64-headless" >&2
+  echo "缺少 QEMU：qemu-system-aarch64 或 qemu-system-aarch64-headless 均可；未安装时执行 pkg install qemu-system-aarch64-headless" >&2
   exit 1
 }
 [ -f aster-boot.elf ] || { echo "缺少 aster-boot.elf" >&2; exit 1; }

@@ -13,7 +13,7 @@ sh termux-install.sh all
 
 安装器会：
 
-1. 使用 `pkg` 安装 Python、clang、binutils、unzip 和 QEMU 依赖；
+1. 使用 `pkg` 安装 Python、clang、binutils、unzip 和 QEMU 依赖；若已安装 `qemu-system-aarch64` 或 `qemu-system-aarch64-headless`，安装器会跳过 QEMU，避免 full/headless 互斥冲突；
 2. 下载 `aster-1.0.6-termux.zip` 与 `aster-xing-1.0.6-termux.zip`；
 3. 安装到 `/data/data/com.termux/files/usr/opt/aster-os` 和 `/data/data/com.termux/files/usr/opt/aster-xing`；
 4. 在 `$PREFIX/bin` 建立 `aster-os`、`xing`、`aster-xing` 命令。
@@ -43,11 +43,12 @@ v1.0.6 额外提供按 Termux 前缀打包的 `.deb`：
 - `aster-xing_1.0.6_aarch64.deb`：星语编译器、解释器、统一 CLI、Tkinter 编写器、XUI、sysroot、示例和文档。
 - `aster-os-termux_1.0.6_aarch64.deb`：Aster OS ARM64 启动载荷、AsterFS 数据镜像、Termux QEMU 启动脚本、VNC 说明、星语源码和预编译 `.asp`。
 
-先安装基础依赖：
+先安装 Python/unzip；QEMU 只在缺失时安装，已有完整版或无头版都不要重复安装：
 
 ```sh
 pkg update
-pkg install -y python unzip qemu-system-aarch64-headless
+pkg install -y python unzip
+command -v qemu-system-aarch64 || command -v qemu-system-aarch64-headless || pkg install -y qemu-system-aarch64-headless
 ```
 
 然后安装本地 deb：
@@ -57,11 +58,17 @@ pkg install ./aster-xing_1.0.6_aarch64.deb
 pkg install ./aster-os-termux_1.0.6_aarch64.deb
 ```
 
-如果当前 Termux 的 `pkg` 包装器不接受本地路径，可直接使用 apt：
+新版 OS deb 的依赖声明为 `qemu-system-aarch64-headless | qemu-system-aarch64`，apt 会接受已安装的任一 QEMU 变体。如果当前 Termux 的 `pkg` 包装器不接受本地路径，可直接使用 apt：
 
 ```sh
 apt install ./aster-xing_1.0.6_aarch64.deb
 apt install ./aster-os-termux_1.0.6_aarch64.deb
+```
+
+若旧版 deb 仍因 full/headless 互斥而拒绝安装，但 `command -v qemu-system-aarch64` 或 `command -v qemu-system-aarch64-headless` 已能找到 QEMU，可在确认 `python`、`unzip` 已安装后直接用 dpkg 安装：
+
+```sh
+dpkg -i ./aster-os-termux_1.0.6_aarch64.deb
 ```
 
 安装后执行：
@@ -146,4 +153,5 @@ python3 xing/xingc.py xing/examples/hello.xn -o xhello.asp --title hello
 - **没有键盘**：VNC Viewer 可唤起软键盘；桌面终端也支持 virtio-keyboard 输入。
 - **退出 QEMU**：在 Aster OS 终端执行 `poweroff`，或直接关闭 QEMU/VNC 会话。
 - **`pkg install ./xxx.deb` 失败**：改用 `apt install ./xxx.deb`；本地 deb 不会自动从 GitHub 下载依赖，需先执行 `pkg update` 并安装依赖。
+- **QEMU full/headless 冲突**：先执行 `command -v qemu-system-aarch64` 和 `command -v qemu-system-aarch64-headless`；任一命令存在就不要重复安装另一个变体。新版 OS deb 已使用替代依赖，安装器也会自动跳过已存在的 QEMU；旧 deb 可在依赖齐全后用 `dpkg -i ./aster-os-termux_1.0.6_aarch64.deb` 直接安装。
 - **SD 卡/真机**：Termux 包是 QEMU 运行包；树莓派真机刷写请使用 `aster-os-1.0.6-sdcard.img.xz` 和 `tools/flash_pi.py`。

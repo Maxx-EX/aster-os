@@ -70,7 +70,7 @@ Package: aster-os-termux
 Version: $VER
 Architecture: aarch64
 Maintainer: Maxx-EX <maxx-ex@users.noreply.github.com>
-Depends: python, unzip, qemu-system-aarch64-headless
+Depends: python, unzip, qemu-system-aarch64-headless | qemu-system-aarch64
 Recommends: python-tk
 Section: emulators
 Priority: optional
