@@ -22,3 +22,7 @@ dist/
 *.img
 *.ast
 *.log
+
+# Python 缓存
+__pycache__/
+*.pyc

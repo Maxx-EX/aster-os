@@ -1,27 +1,64 @@
 #!/bin/sh
-# 一键出两个发行镜像：dist/aster-os-<ver>.iso（发行盘）与 dist/aster-os-<ver>-sdcard.img（烧卡盘）
+# 一键出当前版本发行物：
+#   dist/aster-os-<ver>-sdcard.img(.xz)  树莓派双分区 SD 镜像
+#   dist/aster-os-<ver>-virt.img         QEMU virt AsterFS 数据盘
+#   dist/aster-os-<ver>.iso              启动载荷/工具发行 ISO
 # 用法： sh tools/mkdist.sh [版本]
 set -e
 cd "$(dirname "$0")/.."
-VER=${1:-0.9.0}
+VER=${1:-1.0.2}
 export PATH="$HOME/.cargo/bin:$PATH"
+for d in "$HOME/.local/opt/aarch64/bin" "$HOME/.local/opt/dosfstools/sbin" "$HOME/.local/opt/mtools/usr/bin"; do
+  [ -d "$d" ] && PATH="$d:$PATH"
+done
+export PATH
+if ! command -v aarch64-linux-gnu-gcc >/dev/null 2>&1 && command -v aarch64-none-elf-gcc >/dev/null 2>&1; then
+  export CROSS=aarch64-none-elf
+  export ASTER_CC=aarch64-none-elf-gcc
+  export ASTER_AR=aarch64-none-elf-ar
+fi
 B=build
 
-# 1) 树莓派 3B 镜像：先出 rpi3 版 kernel8，再存一份（后面 make image 会覆盖 aster-boot.elf）
+# 1) virt AsterFS 数据盘（用户程序、.xui、星语示例都在里面）
+make img
+
+# 2) 树莓派 3B 双分区 SD 镜像：MBR + FAT32 boot + AsterFS p2
 make sdcard
 cp "$B/kernel8.img" "$B/kernel8-rpi3.img"
 
-# 2) virt 版 ELF：恢复默认 BOARD，供 QEMU -kernel
+# 3) 恢复 virt 版 ELF，供 QEMU -kernel 与 ISO 使用
 make image
+grep -q 'EX3-5994491FACE50680-CF53DC009337BDCD' kernel/src/ex3.rs || {
+  echo "[DIST] qemu EX3 未恢复，拒绝打包" >&2
+  exit 1
+}
 cp "$B/aster-boot.elf" "$B/aster-boot-virt.elf"
 
-# 3) 发行 ISO
+# 4) 发行 ISO
 mkdir -p dist
-sh tools/mkiso.sh "dist/aster-os-$VER.iso"
+sh tools/mkiso.sh "dist/aster-os-$VER.iso" "$VER"
 
-# 4) 烧卡镜像
+# 5) 复制 raw 镜像并压缩 SD 卡
 cp "$B/aster-sdcard.img" "dist/aster-os-$VER-sdcard.img"
+cp "$B/aster.img" "dist/aster-os-$VER-virt.img"
+xz -f -9 -T0 "dist/aster-os-$VER-sdcard.img"
+
+# 6) ELF / Termux / 源码包
+sh tools/mkrelease.sh "$VER"
+
+# 7) 多语言 SDK（aster-pkg 与 aster-os 同级）
+if [ -d ../aster-pkg ]; then
+  tar czf "dist/aster-sdk-$VER-toolchains.tar.gz" \
+    --exclude='aster-pkg/.git' \
+    --exclude='aster-pkg/toolchains/build' \
+    --exclude='__pycache__' --exclude='*.pyc' \
+    --exclude='*.o' --exclude='*.elf' --exclude='*.asp' \
+    -C .. aster-pkg
+fi
 
 cd dist
-sha256sum "aster-os-$VER.iso" "aster-os-$VER-sdcard.img" > "aster-os-$VER.sha256"
-echo "[DIST] $(cat "aster-os-$VER.sha256")"
+sha256sum "aster-os-$VER.iso" "aster-os-$VER-sdcard.img.xz" "aster-os-$VER-virt.img" \
+  "aster-$VER-elf.tar.gz" "aster-$VER-termux.zip" "aster-os-$VER-src.tar.gz" \
+  "aster-sdk-$VER-toolchains.tar.gz" > "aster-os-$VER.sha256"
+sha256sum "aster-sdk-$VER-toolchains.tar.gz" >> "aster-$VER-packages.sha256"
+echo "[DIST] $(ls -lh aster-os-$VER.iso aster-os-$VER-sdcard.img.xz aster-os-$VER-virt.img aster-$VER-elf.tar.gz aster-$VER-termux.zip aster-os-$VER-src.tar.gz aster-sdk-$VER-toolchains.tar.gz | awk '{print $9, $5}')"

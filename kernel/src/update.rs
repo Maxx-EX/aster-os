@@ -14,7 +14,7 @@ use crate::{afs, xce};
 
 pub const HDR: usize = 28;
 pub const MAGIC: &[u8; 4] = b"AUP1";
-pub const CURRENT_VER: &str = "0.9";
+pub const CURRENT_VER: &str = "1.0.2";
 
 #[derive(Clone, Copy)]
 pub struct Pkg {

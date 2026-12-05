@@ -271,13 +271,21 @@ pub fn play() {
     base_layer(w, h);
 
     let t0 = timer::now_ms();
+    let mut next_frame = t0;
     loop {
-        let el = timer::now_ms().saturating_sub(t0) as i32;
+        let now = timer::now_ms();
+        let el = now.saturating_sub(t0) as i32;
         if el >= 2400 {
             break;
         }
+        // 60fps 封顶：QEMU TCG 下无节制重绘只会占满 CPU，不会让动画更顺。
+        if now < next_frame {
+            core::hint::spin_loop();
+            continue;
+        }
         frame(el, w, h, cx, cy, 600);
         fb::present();
+        next_frame = timer::now_ms().saturating_add(16);
     }
     fb::fill_rect(0, 0, w, h, 0x1a1d22);
     fb::present();

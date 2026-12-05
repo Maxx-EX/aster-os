@@ -47,7 +47,8 @@ pub fn tick() {
 
     let mut want = handle_mouse();
     // 窗口弹出的微缩放：动效期间每帧都要重画（几何在变，绘制管线自会重贴那层）
-    if fb::animate() {
+    let animating = fb::animate();
+    if animating {
         want = true;
     }
 
@@ -92,7 +93,9 @@ pub fn tick() {
         // 鼠标一动、点了键、开了窗：壁纸层可能被盖过，重擦一次才不留残影
         fb::ask_wall();
     }
-    if (want || dirty) && now.saturating_sub(unsafe { LAST }) >= MIN_INTERVAL_MS {
+    // 普通终端/鼠标更新保持 70ms 节流；窗口缩放动效期间放到 16ms，避免 220ms 动画被切成几帧。
+    let interval = if animating { 16 } else { MIN_INTERVAL_MS };
+    if (want || dirty) && now.saturating_sub(unsafe { LAST }) >= interval {
         unsafe { LAST = now };
         crate::cursor::invalidate();
         redraw();
@@ -357,6 +360,9 @@ fn handle_mouse() -> bool {
                             }
                             crate::settings::Act::Poweroff => crate::power::poweroff(),
                             crate::settings::Act::Reboot => crate::power::reboot(),
+                            crate::settings::Act::DevTap => {
+                                crate::println!("[SET] 版本号连点 {} 次", crate::settings::dev_taps());
+                            }
                         }
                         fb::layer_invalidate(1);
                         crate::ui::redraw();

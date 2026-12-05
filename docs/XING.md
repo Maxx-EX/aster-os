@@ -111,7 +111,7 @@ pkg pull http://xmwx.cc.cd/pkgs/toolchain/xing-0.2.0.tar.gz
 
 ## 已验证
 
-在 QEMU（Aster 1.0.1 内核）里实测：
+在 QEMU（Aster 1.0.2 内核）里实测：
 
 ```
 fib(0) = 0

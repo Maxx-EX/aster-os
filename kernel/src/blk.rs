@@ -32,13 +32,19 @@ static mut HAVE: bool = false;
 static mut SECTORS: u64 = 0;
 static mut REQS: u32 = 0;
 static mut FAILS: u32 = 0;
+static mut SD: bool = false;
 
 pub fn init() -> bool {
-    let dev = match virtio::find(virtio::DEV_BLOCK, 0) {
-        Some(d) => d,
-        None => return false,
-    };
-    arm(dev)
+    if let Some(d) = virtio::find(virtio::DEV_BLOCK, 0) {
+        if arm(d) { return true; }
+    }
+    if crate::sdhci::init_block() {
+        let sec = crate::sdhci::block_sectors();
+        unsafe { SD = true; SECTORS = sec; }
+        crate::println!("[BLK] SDHCI 块设备已就绪  {} 扇区 / {} MiB", sec, sec * 512 / (1024*1024));
+        return true;
+    }
+    false
 }
 
 /// 把设备推到"能收请求"的状态（reset → ACK → DRIVER → FEATURES → 队列 → DRIVER_OK）。
@@ -92,12 +98,16 @@ fn arm(dev: virtio::Device) -> bool {
 }
 
 pub fn available() -> bool {
-    unsafe { HAVE }
+    unsafe { HAVE || SD }
+}
+
+pub fn is_sd() -> bool {
+    unsafe { SD }
 }
 
 /// 扇区数（512 字节为单位）
 pub fn sectors() -> u64 {
-    unsafe { SECTORS }
+    unsafe { if SD { crate::sdhci::block_sectors() } else { SECTORS } }
 }
 
 pub fn requests() -> u32 {
@@ -172,6 +182,7 @@ pub fn read(lba: u64, buf: &mut [u8]) -> bool {
     if buf.len() > SEC {
         return false;
     }
+    if unsafe { SD } { return crate::sdhci::block_read(lba, buf); }
     if !unsafe { request(false, lba) } {
         return false;
     }

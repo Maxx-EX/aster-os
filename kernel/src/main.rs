@@ -108,9 +108,9 @@ fn banner() {
     println!();
     match crate::rtc::local() {
         Some((y, mo, d, h, mi, _s)) => {
-            println!("  Aster 0.9   ARM64   {:04}-{:02}-{:02} {:02}:{:02} CST", y, mo, d, h, mi)
+            println!("  Aster 1.0.2 ARM64   {:04}-{:02}-{:02} {:02}:{:02} CST", y, mo, d, h, mi)
         }
-        None => println!("  Aster 0.9   ARM64"),
+        None => println!("  Aster 1.0.2 ARM64"),
     }
 }
 
@@ -243,13 +243,21 @@ pub extern "C" fn kernel_main(bi: *const BootInfo) -> ! {
     }
 
     if blk::init() {
-        println!(
-            "[BLK] virtio-blk 已就绪  {} 扇区 / {} MiB",
-            blk::sectors(),
-            blk::sectors() * 512 / (1024 * 1024)
-        );
+        if blk::is_sd() {
+            println!(
+                "[BLK] SDHCI 块设备已就绪  {} 扇区 / {} MiB",
+                blk::sectors(),
+                blk::sectors() * 512 / (1024 * 1024)
+            );
+        } else {
+            println!(
+                "[BLK] virtio-blk 已就绪  {} 扇区 / {} MiB",
+                blk::sectors(),
+                blk::sectors() * 512 / (1024 * 1024)
+            );
+        }
     } else {
-        println!("[BLK] 未找到 virtio-blk 设备（需要 -device virtio-blk-device）");
+        println!("[BLK] 未找到块设备（virtio-blk 或 SDHCI）");
     }
 
     frame::init();
@@ -312,6 +320,7 @@ pub extern "C" fn kernel_main(bi: *const BootInfo) -> ! {
     }
     crate::auth::init();
     let _ = crate::auth::load_from_disk();
+    crate::settings::load_dev_mode();
     shell::run()
 }
 

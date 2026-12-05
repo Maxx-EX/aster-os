@@ -563,7 +563,9 @@ fn cmd_disk() {
         println!("  没有 virtio-blk 设备");
         return;
     }
-    println!("  设备   : virtio-blk（{} 扇区，{} MiB）",
+    let kind = if crate::blk::is_sd() { "SDHCI" } else { "virtio-blk" };
+    println!("  设备   : {}（{} 扇区，{} MiB）",
+        kind,
         crate::blk::sectors(),
         crate::blk::sectors() * 512 / (1024 * 1024));
     println!("  请求数 : {}", crate::blk::requests());

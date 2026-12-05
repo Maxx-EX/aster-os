@@ -430,20 +430,21 @@ pub fn tick(frame: *mut u64) {
         }
         age_ready();
 
-        if let Some(n) = pick_next() {
-            // 同任务且时间片没用完 → 这次 tick 白给（不切，省一次页表切换）
-            let keep = cur_ready && n == CURRENT && TASKS[CURRENT].slice > 0;
-            if !keep {
-                TASKS[n].slice = SLICE_TICKS;
-                TASKS[n].wait_ticks = 0;
-                if cur_ready {
-                    PREEMPTIONS = PREEMPTIONS.saturating_add(1);
-                }
-                load_into(&mut f, n);
-            } else {
-                TASKS[CURRENT].slice = SLICE_TICKS;
+        // 当前任务时间片还没用完时，即使别的任务 Ready 也不能在 tick 里抢 CPU。
+        // 否则 sched_yield 刚切过去，下一次定时器中断就可能把它切回原任务，
+        // 主动让出的严格交替会被破坏。
+        let keep_current = cur_ready && TASKS[CURRENT].slice > 0;
+        if keep_current {
+            TASKS[CURRENT].ctx.copy_from_slice(&f);
+        } else if let Some(n) = pick_next() {
+            TASKS[n].slice = SLICE_TICKS;
+            TASKS[n].wait_ticks = 0;
+            if cur_ready {
+                PREEMPTIONS = PREEMPTIONS.saturating_add(1);
             }
+            load_into(&mut f, n);
         } else if cur_ready {
+            TASKS[CURRENT].slice = SLICE_TICKS;
             TASKS[CURRENT].ctx.copy_from_slice(&f);
         }
     }

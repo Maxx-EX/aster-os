@@ -458,7 +458,7 @@ static void paint(void) {
     do { rev[rn++] = (char)('0' + v % 10); v /= 10; } while (v);
     while (rn) info[k++] = rev[--rn];
     info[k++] = 0;
-    const char *V = "Aster 1.0.1   ";
+    const char *V = "Aster 1.0.2   ";
     int vw = strw(V);
     xide_win_text_rgb(W - 20 - strw(info) - vw, H - 35, V, 0x4b545f);
     xide_win_text_rgb(W - 20 - strw(info), H - 35, info, 0x8b949e);

@@ -1462,22 +1462,26 @@ Extreme 与 DL 是两道锁，管的不是同一件事：
 
 另外 AsterFS v0 单文件上限 4096 字节，装不下 370 KB 的内核镜像。BOARD-6 要一起解决：内核镜像走 disk 上的裸槽（不占文件系统），boot.conf 只记槽号。
 
-## 42. SD 卡镜像
+## 42. SD 卡镜像与一键刷入
 
-`make sdcard` 产出一个可以直接 `dd` 的 64 MiB 镜像：
+`make sdcard` 产出 1024 MiB 的双分区镜像：
 
 ```
-sector 0        MBR：一个分区，type 0x0C（FAT LBA），从 sector 2048 开始
-sector 2048 起  FAT16「ASTERBOOT」分区
-                  config.txt    arm_64bit=1 / kernel8.img / enable_uart=1 / dtoverlay=disable-bt
-                  kernel8.img   Aster 引导器（内含内核与校验链）
+sector 0          MBR
+sector 2048       p1：64 MiB FAT32「ASTERBOOT」，type 0x0C，可启动标志 0x80
+                    config.txt    arm_64bit=1 / kernel8.img / enable_uart=1 / dtoverlay=disable-bt
+                    kernel8.img   Aster 树莓派引导器（内含内核与校验链）
+                    flash_pi.py   一键刷入工具
+sector 133120     p2：959 MiB AsterFS，type 0x83
+                    源数据来自 build/aster.img，跳过前 2 个 ADSK 扇区，
+                    因此 p2 LBA0 直接是 AFS 超级块
 ```
 
-做法：先建独立的 FAT 分区镜像（`mkfs.vfat -F 16` + `mcopy`），再整块 dd 回主镜像的 2048 扇区处。全程不需要 root、不需要 loop 设备。
+主机侧由 `tools/mksdcard.py` 完成：先构造独立 FAT32 启动镜像，再把 AsterFS 数据复制到 p2 起点；`tools/flash_pi.py` 同时提供 CLI 与 Tkinter GUI，支持 `.img/.xz/.gz/.bz2/.zst`、设备枚举、后台写入、进度条和回读校验。详见 `docs/PI_FLASH.md`。
 
-为什么 FAT16 而不是 FAT32：64 MiB 上 FAT32 的 cluster 数低于规范建议，mtools 直接读不了（`Error reading FAT`）。树莓派固件 FAT16/FAT32 都认，小镜像用 16 更稳。
+内核侧 `disk::mbr_probe()` 会跳过 FAT32 启动分区 `0x0C/0x0E`，把 `0x83/0xAF` 识别为 AsterFS 数据分区；`cache.rs` 以第一个数据分区起点作为 AFS 块缓存基址，`blk.rs` 在 SD 模式下把读请求转发给 `sdhci::block_read()`。
 
-为什么 MP4 里不做 ISO：ARM64 没有 PC 的 El Torito/CD 引导路径，对树莓派它就是一个 FAT 分区。硬做 `.iso` 只是换个后缀，不解决任何问题。要 ISO 的话，等 UEFI 那条线（QEMU `virt` 目前走 `-kernel`）。
+为什么 SD 镜像不做成可引导 ISO：ARM64 树莓派走固件读取 FAT32 启动分区，没有 PC 的 El Torito/CD 引导路径；`.iso` 只作为发行归档，不替代 SD raw 镜像。QEMU `virt` 目前仍走 `-kernel`。
 
 ---
 

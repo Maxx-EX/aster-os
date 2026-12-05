@@ -40,7 +40,7 @@ BOOT_C   := boot/main.c boot/uart.c boot/sha256.c boot/verify.c boot/timer.c \
             boot/blk.c boot/afsro.c
 BOOT_OBJ := $(patsubst boot/%.c,$(B)/obj/%.o,$(BOOT_C)) $(B)/obj/start.o
 
-.PHONY: all image kernel sign boot boot-disk run run-sock run-disk img test test-diskboot test-elf test-fault clean rpi4 rpi3 sdcard info user
+.PHONY: all image kernel sign boot boot-disk run run-sock run-disk img test test-diskboot test-elf test-fault clean rpi4 rpi3 sdcard flash-gui flash-list dist info user
 
 all: image
 
@@ -495,10 +495,19 @@ $(FSS_BIN): $(B)/user/fss.elf
 # ---------- 1. 内核（Rust + C） ----------
 kernel: $(KBIN)
 
+# 同一 build/ 目录会在 qemu/rpi3/rpi4 之间切换；kernel.ast 是共享产物，
+# 只看 .ast 时间戳会复用另一块板的内核。用单一当前板级戳记：
+# 只要 BOARD 变化就强制重新生成 EX3、重编内核并重签。
+BOARD_STAMP := $(B)/.board-current
+$(BOARD_STAMP): FORCE
+	@mkdir -p $(B)
+	@if [ -f "$@" ] && [ "$$(cat "$@" 2>/dev/null)" = "$(BOARD)" ]; then exit 0; fi
+	@echo "$(BOARD)" > "$@"
+
 # 内核源码也算依赖，否则改了 .rs 而 make 认为 .ast 还新，会跑旧内核
 KSRC := $(shell find kernel/src kernel/C -type f 2>/dev/null) kernel/Cargo.toml kernel/build.rs
 
-$(KBIN): $(KSRC) $(XCE_BIN) $(B)/tools/libast.so $(B)/tools/dlmain.elf $(USER_BIN) $(FAULT_BIN) $(BUSY_BIN) $(ISO_BIN) $(FP_BIN) $(WX_BIN) $(YL_BIN) $(FSS_BIN) $(SLP_BIN) $(FORK_BIN) $(COW_BIN) $(EXECD_BIN) $(WAITZ_BIN) $(THRD_BIN) $(LIBCDEMO_ELF) $(TOOL_ELFS) $(LIBDEMO_SO) $(SOTEST_ELF) $(LDASTER_SO) $(LDSO_ELF) $(LIBM_SO) $(SOTEST2_ELF) $(SOTEST3_ELF) $(SOTEST4_ELF) $(LT_ELF) $(KLT_ELF) $(ASH_ELF) $(AEDIT_ELF) $(ATERM_ELF) $(HELLOAPP_ELF) $(APPDEMO_ELF) $(AFILES_ELF) $(AEDIT_ASP) $(ATERM_ASP) $(HELLOAPP_ASP) $(APPDEMO_ASP) $(AFILES_ASP)
+$(KBIN): $(KSRC) $(BOARD_STAMP) $(XCE_BIN) $(B)/tools/libast.so $(B)/tools/dlmain.elf $(USER_BIN) $(FAULT_BIN) $(BUSY_BIN) $(ISO_BIN) $(FP_BIN) $(WX_BIN) $(YL_BIN) $(FSS_BIN) $(SLP_BIN) $(FORK_BIN) $(COW_BIN) $(EXECD_BIN) $(WAITZ_BIN) $(THRD_BIN) $(LIBCDEMO_ELF) $(TOOL_ELFS) $(LIBDEMO_SO) $(SOTEST_ELF) $(LDASTER_SO) $(LDSO_ELF) $(LIBM_SO) $(SOTEST2_ELF) $(SOTEST3_ELF) $(SOTEST4_ELF) $(LT_ELF) $(KLT_ELF) $(ASH_ELF) $(AEDIT_ELF) $(ATERM_ELF) $(HELLOAPP_ELF) $(APPDEMO_ELF) $(AFILES_ELF) $(AEDIT_ASP) $(ATERM_ASP) $(HELLOAPP_ASP) $(APPDEMO_ASP) $(AFILES_ASP)
 	@mkdir -p $(B)
 	@test -f boot/keys/boot.key || python3 tools/aster-sign.py keygen
 	@python3 tools/aster-sign.py --build-id "aster-$(BOARD)" gen-ex3
@@ -600,8 +609,8 @@ $(BOOT_LD_DISK): $(B)/boot.ld
 
 run-disk: image img boot-disk
 	@echo "  磁盘: $(IMG) ($(IMG_MB) MiB)   控制台: nc 0.0.0.0 4455"
-	$(QEMU) -M virt -cpu cortex-a72 -m 512M -device ramfb \
-	    -device virtio-keyboard-device -device virtio-mouse-device \
+	$(QEMU) -M virt -cpu cortex-a72 -m 512M -device virtio-gpu-device \
+	    -device virtio-keyboard-device -device virtio-tablet-device \
 	    -global virtio-mmio.force-legacy=false \
 	    -drive if=none,file=$(IMG),format=raw,id=d0,file.locking=off,cache=writethrough \
 	    -device virtio-blk-device,drive=d0 \
@@ -846,10 +855,22 @@ rpi4:
 
 SCARD := $(B)/aster-sdcard.img
 
-# 可直接 dd 到 SD 卡的镜像（MBR + FAT32 启动分区 + kernel8.img + config.txt）
-sdcard: rpi3
+# 可直接 dd 到 SD 卡的镜像（MBR + FAT32 启动分区 + AsterFS 数据分区）
+sdcard:
 	sh tools/fetch-fw.sh build/fw
-	python3 tools/mksdcard.py build/kernel8.img $(SCARD) 96 build/fw
+	python3 tools/aster-sign.py --build-id aster-rpi3 gen-ex3
+	$(MAKE) BOARD=rpi3 kernel
+	python3 tools/aster-sign.py --build-id aster-rpi3 sign build/aster-kernel.ast
+	$(MAKE) BOARD=rpi3 boot
+	cp build/aster-boot.bin build/kernel8.img
+	python3 tools/mksdcard.py build/kernel8.img $(SCARD) 1024 build/fw build/aster.img
+
+# 一键刷入：图形界面 / 命令行列盘
+flash-gui:
+	python3 tools/flash_pi.py --gui
+
+flash-list:
+	python3 tools/flash_pi.py --list
 
 rpi3: img
 	$(MAKE) BOARD=rpi3 image
@@ -866,3 +887,7 @@ clean:
 	cd kernel && cargo clean 2>/dev/null || true
 
 FORCE:
+
+
+dist:
+	sh tools/mkdist.sh $(VER)

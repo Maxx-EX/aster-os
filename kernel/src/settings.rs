@@ -86,7 +86,7 @@ pub fn wheel(dy: i32) -> bool {
 }
 
 pub fn set_page(p: usize) {
-    if p < PAGES {
+    if p < PAGES && (p != 8 || dev_mode()) {
         unsafe { PAGE = p }
     }
 }
@@ -126,6 +126,48 @@ pub enum Act {
     Reboot,
     Su(usize),
     Check,
+    DevTap,
+}
+
+static mut DEV_MODE: bool = false;
+static mut DEV_TAPS: u32 = 0;
+
+pub fn dev_mode() -> bool { unsafe { DEV_MODE } }
+
+pub fn dev_taps() -> u32 { unsafe { DEV_TAPS } }
+
+/// 开机从 AsterFS 读取开发者模式开关；没有磁盘或文件时保持关闭。
+pub fn load_dev_mode() {
+    let mut buf = [0u8; 32];
+    if let Ok(n) = crate::afs::read_file("devmode.cfg", &mut buf) {
+        let text = core::str::from_utf8(&buf[..n]).unwrap_or("");
+        if text.contains("dev=1") || text.contains("true") {
+            unsafe { DEV_MODE = true; }
+            crate::println!("[SET] 开发者模式已从 devmode.cfg 恢复");
+        }
+    }
+}
+
+fn save_dev_mode() {
+    if crate::afs::write_file("devmode.cfg", b"dev=1\n").is_ok() {
+        // 写文件先落块缓存；开发者模式开关必须在关机/重启后仍可恢复。
+        let _ = crate::afs::sync();
+    }
+}
+
+/// 关于页版本号连点：第 7 次激活；已激活后再点直接进监视页。
+/// 返回 0=普通点击，1=刚激活，2=已激活。
+pub fn dev_tap() -> u8 {
+    unsafe {
+        if DEV_MODE { return 2; }
+        DEV_TAPS += 1;
+        if DEV_TAPS >= 7 {
+            DEV_MODE = true;
+            save_dev_mode();
+            return 1;
+        }
+        0
+    }
 }
 
 /// "检查更新"点过没有：离线镜像没有远端，点完就是"已是最新"
@@ -147,8 +189,20 @@ pub fn hit(w: fb::Win, x: i32, y: i32) -> Option<Act> {
         for i in 0..PAGES {
             let top = w.y + NAV_TOP + i as i32 * (NAV_H + NAV_GAP);
             if y >= top && y <= top + NAV_H {
+                if i == 8 && !dev_mode() {
+                    return None;
+                }
                 return Some(Act::Page(i));
             }
+        }
+    }
+    if page() == 0 {
+        let cx = content_x(w) as i32;
+        // 只命中“系统版本”那一行（关于页第 3 个 kv，y=w.y+140）
+        let ry = w.y + 140;
+        if x >= cx && x <= w.x as i32 + w.w as i32 - 16 && y >= ry - 4 && y <= ry + 20 {
+            let state = dev_tap();
+            return Some(if state != 0 { Act::Page(8) } else { Act::DevTap });
         }
     }
     match page() {
@@ -244,15 +298,16 @@ pub fn draw(w: fb::Win) {
         } else {
             fb::rounded_rect(w.x + NAV_X, top, NAV_W as u32, NAV_H as u32, 8, 0x1e2126);
         }
+        let locked = i == 8 && !dev_mode();
         fb::draw_icon(
             (w.x + NAV_X + 8) as u32,
             (top + (NAV_H - 18) / 2) as u32,
             NAV_ICON[i],
             18,
-            if sel { 0x8fb8ff } else { 0x8e959e },
+            if sel { 0x8fb8ff } else if locked { 0x4b5158 } else { 0x8e959e },
             255,
         );
-        fb::draw_text_ui((w.x + NAV_X + 34) as u32, (top + 10) as u32, NAV[i], if sel { 0xdadde2 } else { 0x9aa1a9 });
+        fb::draw_text_ui((w.x + NAV_X + 34) as u32, (top + 10) as u32, NAV[i], if sel { 0xdadde2 } else if locked { 0x555c63 } else { 0x9aa1a9 });
     }
 
     let x = content_x(w);
@@ -281,7 +336,7 @@ fn draw_about(w: fb::Win, x: u32, y: &mut u32) {
     *y += 24;
     kv(x, *y, "型号", "ARM64 · QEMU virt", 0xdadde2);
     *y += 24;
-    kv(x, *y, "系统版本", "Aster 0.9", 0xdadde2);
+    kv(x, *y, "系统版本", "Aster 1.0.2", 0xdadde2);
     *y += 24;
     kv(x, *y, "内核版本", crate::update::CURRENT_VER, 0xdadde2);
     *y += 24;
@@ -308,7 +363,15 @@ fn draw_about(w: fb::Win, x: u32, y: &mut u32) {
     yy += 24;
     kv(x, yy, "用户", crate::auth::current_name(), 0xdadde2);
     yy += 24;
-    kv(x, yy, "文件系统", if crate::blk::available() { "AsterFS / virtio-blk" } else { "无磁盘（内嵌模式）" }, 0xdadde2);
+    let fs_name = if crate::blk::available() {
+        if crate::board::ACTIVE.blk == crate::board::BlkKind::SdHost { "AsterFS / SDHCI" } else { "AsterFS / virtio-blk" }
+    } else { "无磁盘（内嵌模式）" };
+    kv(x, yy, "文件系统", fs_name, 0xdadde2);
+    if dev_mode() {
+        yy += 24;
+        kv(x, yy, "开发者模式", "已激活 · 监视/调试页可用", 0x46c46a);
+        fb::frame_rect(x, w.y as u32 + 137, w.w - (x - w.x as u32) - 20, 46, 0x46c46a);
+    }
 }
 
 fn draw_display(w: fb::Win, x: u32, y: &mut u32) {
@@ -409,7 +472,7 @@ fn draw_update(w: fb::Win, x: u32, y: &mut u32) {
     fb::frame_rect(bx, by, 160, 44, 0x5b99ff);
     fb::draw_text_ui(bx + 44, by + 13, "检查更新", 0xdadde2);
     if checked {
-        fb::draw_text_ui(x, by + 58, "已是最新 v0.9 · 离线镜像不含远端回滚", 0x46c46a);
+        fb::draw_text_ui(x, by + 58, "已是最新 v1.0.2 · 离线镜像不含远端回滚", 0x46c46a);
     } else {
         fb::draw_text_ui(x, by + 58, "点一下检查：本机不吃远端，走的是镜像内版本号", 0x6a7179);
     }

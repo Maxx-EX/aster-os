@@ -62,6 +62,11 @@ pub fn format(name: &str) -> bool {
     if !blk::available() {
         return false;
     }
+    let mut mbr = [0u8; SEC];
+    if blk::read(0, &mut mbr) && mbr[510] == 0x55 && mbr[511] == 0xaa {
+        // SD 卡 MBR 由主机工具分区；内核不能把 MBR 扇区改成 ADSK 头
+        return false;
+    }
     let total = blk::sectors();
     let mut head = [0u8; SEC];
     head[0..4].copy_from_slice(&MAGIC);
@@ -91,16 +96,41 @@ pub fn format(name: &str) -> bool {
     true
 }
 
+fn mbr_probe(total: u64) -> Option<Info> {
+    let mut mbr = [0u8; SEC];
+    if !blk::read(0, &mut mbr) || mbr[510] != 0x55 || mbr[511] != 0xaa {
+        return None;
+    }
+    let mut parts: [Option<Part>; MAX_PARTS] = [None, None, None, None];
+    let mut found = false;
+    for i in 0..4 {
+        let o = 446 + i * 16;
+        let typ = mbr[o + 4];
+        if typ == 0 || typ == 0x0C || typ == 0x0E { continue; }
+        let start = u32::from_le_bytes([mbr[o+8],mbr[o+9],mbr[o+10],mbr[o+11]]) as u64;
+        let sects = u32::from_le_bytes([mbr[o+12],mbr[o+13],mbr[o+14],mbr[o+15]]) as u64;
+        if start == 0 || sects == 0 { continue; }
+        let mut name = [0u8; 16];
+        let label: &[u8] = if typ == 0x83 || typ == 0xAF { b"asterfs" } else { b"mbr-data" };
+        name[..label.len()].copy_from_slice(label);
+        parts[i] = Some(Part { name, start, sectors: sects, kind: typ as u32 });
+        found = true;
+    }
+    if !found { return None; }
+    let mut name = [0u8; 32]; name[..12].copy_from_slice(b"ASTER-SD-MBR"); Some(Info { version: 1, total, name, parts })
+}
+
 pub fn probe() -> Option<Info> {
     if !blk::available() {
         return None;
     }
+    let total = blk::sectors();
     let mut head = [0u8; SEC];
     if !blk::read(0, &mut head) {
         return None;
     }
     if head[0..4] != MAGIC {
-        return None;
+        return mbr_probe(total);
     }
     if crc32(&head[0..48]) != get_u32(&head, 48) {
         return None;

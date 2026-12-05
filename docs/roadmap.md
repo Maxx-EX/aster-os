@@ -88,13 +88,14 @@
 | BOARD-1 | 板级描述表 | 完成 | `kernel/src/board.rs` 收录 QEMU virt 与 RPi4，feature 选中；`make BOARD=rpi4 image` 可编译 |
 | BOARD-2 | 树莓派启动路径 | 完成 | 内核改 8 MiB 基址、页表拆 RAM/device、页帧池按板取址；QEMU raspi3b 上完整启动到 shell |
 | BOARD-3 | mailbox framebuffer | 完成 | property 通道 8 + 五个 tag + 总线/物理地址判定；拿到 1024×768 并读回校验一致 |
-| BOARD-4 | EMMC（SDHCI） | 未开始 | 初始化 CMD0/8/41/2/3/7/16，PIO 读扇区，接进 `disk` |
+| BOARD-4 | EMMC（SDHCI） | 🟡 | 控制器初始化、卡识别、MBR 分区探测与 `blk` 路由已接入；QEMU raspi3b 的 CMD17 数据读仍在验证，真机未验 |
 | BOARD-5 | USB HID（DWC2） | 🟡 | 主机模式 + 端口复位 + 标准枚举 + HID boot 报告 + 注入 `input` 已落地；轮询未挂定时器，真机未验 |
 | NAT-1 | XCE 原生程序格式 | 完成 | 28 字节头（魔数/版本/入口/长度/CRC32/栈）+ `tools/mkxce.py`；`xce run` 装载新地址空间、切 EL0、SVC exit 回 shell，已实拍 |
 | SEC-1 | Device Lock（DL） | 完成 | 引导器与内核两侧默认锁定；解锁码 = EX3 末 8 位；`flash`/`peek`/`poke`/`fmt`/`mkfs` 全部走门 |
 | UPD-1 | 更新包与 A/B 槽 | 🟡 | AUP 头（CRC + EX3 绑定 12 字节）+ `update check/stage/apply/rollback` 状态机 + `boot.conf` 槽记录；引导器读盘启动待 BOARD-6 |
 | BOARD-6 | 引导器块设备 + 裸槽 | 未开始 | 引导器自带 virtio-blk/EMMC 读、disk 上开 2 MiB 裸槽、按 `boot.conf` 选 A/B、失败自动回 A |
-| PKG-1 | SD 卡镜像 | 完成 | `make sdcard` 生成 64 MiB MBR + FAT16 镜像（config.txt + kernel8.img），`dd` 即可烧 |
+| PKG-1 | SD 卡镜像 | 完成 | `make sdcard` 生成 1024 MiB MBR 双分区镜像：64 MiB FAT32 boot + 959 MiB AsterFS；`flash_pi.py` 提供 CLI/GUI、压缩镜像、回读校验 |
+| DEV-1 | 开发者模式 | 完成 | 关于页版本号连点 7 次解锁监视页；`devmode.cfg` 持久化，详见 `docs/DEV_MODE.md` |
 | UI-9 | 交互可测 | 完成 | `sim move/click/drag` 内核内注入，与真实事件同一状态机；拖拽、置顶、侧栏开窗均已实拍验证 |
 | UI-8 | 过渡与反馈 | 完成 部分 | 窗口淡入淡出（alpha 逐帧）、悬停变亮、按钮按下态、光标闪烁、托盘图标动效 |
 
