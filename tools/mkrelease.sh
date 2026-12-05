@@ -2,7 +2,7 @@
 # 出 1.0.x 发行包：ELF / Termux / 源码 / 多语言 SDK
 set -e
 cd "$(dirname "$0")/.."
-VER=${1:-1.0.4}
+VER=${1:-1.0.5}
 export PATH="$HOME/.cargo/bin:$PATH"
 for d in "$HOME/.local/opt/aarch64/bin" "$HOME/.local/opt/dosfstools/sbin" "$HOME/.local/opt/mtools/usr/bin"; do
   [ -d "$d" ] && PATH="$d:$PATH"
@@ -32,6 +32,22 @@ cp build/user/*.elf "$S/" 2>/dev/null || true
 cp build/user/*.asp "$S/" 2>/dev/null || true
 cp build/tools/*.elf "$S/" 2>/dev/null || true
 cp build/tools/*.so "$S/" 2>/dev/null || true
+cp tools/run.sh tools/termux-run.sh "$S/"
+chmod +x "$S/run.sh" "$S/termux-run.sh"
+
+# Termux / 星语适配目录：预编译 .asp、.xn 源码、编译器与离线 sysroot
+mkdir -p "$S/xing/examples" "$S/xing/sysroot" "$S/xing/xui"
+cp dist/xing/*.asp "$S/" 2>/dev/null || true
+cp dist/xing/*.asp "$S/xing/" 2>/dev/null || true
+cp examples/*.xn "$S/xing/examples/" 2>/dev/null || true
+cp tools/xingc.py "$S/xing/xingc.py"
+cp libc/aster_user.ld "$S/xing/sysroot/aster_user.ld"
+cp build/libc/start.o build/libc/libasterlibc.a "$S/xing/sysroot/" 2>/dev/null || true
+cp dist/xing/xui/* "$S/xing/xui/" 2>/dev/null || true
+cp docs/XING.md docs/XUI.md "$S/xing/" 2>/dev/null || true
+cp tools/sdk-readme.md "$S/SDK-README.md" 2>/dev/null || true
+cp termux-run/TERMUX.md "$S/TERMUX.md" 2>/dev/null || true
+cp termux-run/README.txt "$S/TERMUX-README.txt" 2>/dev/null || true
 
 # 启动脚本里的版本号同步到当前发行版
 sed -i "s/Aster 1\.0\.[0-9]\+/Aster $VER/g" "$S/run.sh" "$S/termux-run.sh" 2>/dev/null || true

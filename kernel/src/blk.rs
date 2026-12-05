@@ -41,7 +41,6 @@ pub fn init() -> bool {
     if crate::sdhci::init_block() {
         let sec = crate::sdhci::block_sectors();
         unsafe { SD = true; SECTORS = sec; }
-        crate::println!("[BLK] SDHCI 块设备已就绪  {} 扇区 / {} MiB", sec, sec * 512 / (1024*1024));
         return true;
     }
     false

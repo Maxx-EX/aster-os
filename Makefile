@@ -11,6 +11,11 @@ BOOT_ELF  := $(B)/aster-boot.elf
 BOOT_ELF_DISK := $(B)/aster-boot-disk.elf
 BOOT_LD_DISK  := $(B)/boot-loader.ld
 QEMU      := qemu-system-aarch64
+QEMU_ACCEL ?= tcg
+QEMU_SMP   ?= 1
+QEMU_TCG_THREAD := $(shell $(QEMU) -accel tcg,thread=multi -help >/dev/null 2>&1 && echo ',thread=multi' || true)
+QEMU_ACCEL_ARG := -accel $(QEMU_ACCEL)$(if $(filter tcg,$(QEMU_ACCEL)),$(QEMU_TCG_THREAD))
+QEMU_COMMON := -M virt -cpu cortex-a72 -m 512M -smp $(QEMU_SMP) $(QEMU_ACCEL_ARG)
 IMG       := build/aster.img
 IMG_MB    := 8
 
@@ -278,6 +283,7 @@ HELLOAPP_ELF := $(B)/user/helloapp.elf
 APPDEMO_ELF := $(B)/user/appdemo.elf
 AFILES_ELF := $(B)/user/afiles.elf
 XIDE_ELF := $(B)/user/xide.elf
+XHELLO_ASP := $(B)/apps/xhello.asp
 APPDEMO_ASP := $(B)/apps/appdemo.asp
 AFILES_ASP := $(B)/apps/afiles.asp
 HELLOAPP_ASP := $(B)/apps/helloapp.asp
@@ -338,6 +344,10 @@ $(HELLOAPP_ELF): $(B)/uobj/helloapp.o $(LIBC_START) $(LIBC_A) $(LIBC_DIR)/aster_
 $(B)/apps/xide.asp: $(XIDE_ELF) tools/mkapp.py
 	@mkdir -p $(B)/apps
 	@python3 tools/mkapp.py $(XIDE_ELF) "星语工作台" $@
+
+$(XHELLO_ASP): examples/hello.xn tools/xingc.py $(LIBC_START) $(LIBC_A) $(LIBC_DIR)/aster_user.ld
+	@mkdir -p $(B)/apps
+	CROSS=$(CROSS) ASTER_ROOT=$(CURDIR) python3 tools/xingc.py examples/hello.xn -o $@ --title hello
 
 $(B)/uobj/xide.o: user/xide.c
 	@mkdir -p $(B)/uobj
@@ -580,12 +590,12 @@ image: boot
 
 # ---------- 4. 运行 ----------
 run: image
-	$(QEMU) -M virt -cpu cortex-a72 -m 512M -nographic -kernel $(BOOT_ELF)
+	$(QEMU) $(QEMU_COMMON) -nographic -kernel $(BOOT_ELF)
 
 # 图形 + 远程：画面走 VNC（默认 5901），命令行走 TCP（默认 4444）
 # 磁盘镜像：AsterDisk 头 + AsterFS 根目录，顺手把用户程序打进根目录，
 # 开机后 `load hello` 直接读盘装载（不再靠内核里的 include_bytes!）
-img: sign $(XIDE_ELF) $(XIDE_ASP) $(LIBCDEMO_ELF) $(LIBDEMO_SO) $(SOTEST_ELF) $(LDASTER_SO) $(LDSO_ELF) $(LIBM_SO) $(SOTEST2_ELF) $(SOTEST3_ELF) $(SOTEST4_ELF) $(LT_ELF) $(KLT_ELF) $(ASH_ELF) $(APPDEMO_ELF) $(ELFD_ELF) $(ELFB_ELF) $(DFAULT_BIN) $(UMAP_BIN) $(STKF_BIN) $(SLP_BIN) $(FORK_BIN) $(COW_BIN) $(EXECD_BIN) $(WAITZ_BIN) $(THRD_BIN) $(USER_BIN) $(FAULT_BIN) $(BUSY_BIN) $(ISO_BIN) $(FP_BIN) $(WX_BIN) $(YL_BIN) $(FILE_BIN) $(FSS_BIN) $(KBIN)
+img: sign $(XIDE_ELF) $(XIDE_ASP) $(XHELLO_ASP) $(LIBCDEMO_ELF) $(LIBDEMO_SO) $(SOTEST_ELF) $(LDASTER_SO) $(LDSO_ELF) $(LIBM_SO) $(SOTEST2_ELF) $(SOTEST3_ELF) $(SOTEST4_ELF) $(LT_ELF) $(KLT_ELF) $(ASH_ELF) $(APPDEMO_ELF) $(ELFD_ELF) $(ELFB_ELF) $(DFAULT_BIN) $(UMAP_BIN) $(STKF_BIN) $(SLP_BIN) $(FORK_BIN) $(COW_BIN) $(EXECD_BIN) $(WAITZ_BIN) $(THRD_BIN) $(USER_BIN) $(FAULT_BIN) $(BUSY_BIN) $(ISO_BIN) $(FP_BIN) $(WX_BIN) $(YL_BIN) $(FILE_BIN) $(FSS_BIN) $(KBIN)
 	@mkdir -p build
 	@python3 tools/mkafs.py $(IMG) $(IMG_MB) \
 	    split:kernel=$(KBIN) manifest.txt=$(B)/manifest.txt hello=$(USER_BIN) fault=$(FAULT_BIN) busy=$(BUSY_BIN) \
@@ -594,7 +604,7 @@ img: sign $(XIDE_ELF) $(XIDE_ASP) $(LIBCDEMO_ELF) $(LIBDEMO_SO) $(SOTEST_ELF) $(
 	    ls=$(B)/tools/ls.elf cat=$(B)/tools/cat.elf echo=$(B)/tools/echo.elf \
 	    libdemo.so=$(LIBDEMO_SO) sotest=$(SOTEST_ELF) \
 	    ld-aster.so=$(LDASTER_SO) ldso=$(LDSO_ELF) libm.so=$(LIBM_SO) sotest2=$(SOTEST2_ELF) sotest3=$(SOTEST3_ELF) sotest4=$(SOTEST4_ELF) lt=$(LT_ELF) klt=$(KLT_ELF) ash=$(ASH_ELF) appdemo=$(APPDEMO_ELF) afiles=$(AFILES_ELF) aedit=$(AEDIT_ELF) helloapp=$(HELLOAPP_ELF) aterm=$(ATERM_ELF) xide=$(XIDE_ELF) xing.xn=examples/arrays.xn xuidemo=build/xuidemo.asp \
-	    appdemo.asp=$(APPDEMO_ASP) afiles.asp=$(AFILES_ASP) aedit.asp=$(AEDIT_ASP) helloapp.asp=$(HELLOAPP_ASP) aterm.asp=$(ATERM_ASP) xide.asp=$(XIDE_ASP) \
+	    appdemo.asp=$(APPDEMO_ASP) afiles.asp=$(AFILES_ASP) aedit.asp=$(AEDIT_ASP) helloapp.asp=$(HELLOAPP_ASP) aterm.asp=$(ATERM_ASP) xide.asp=$(XIDE_ASP) xhello.asp=$(XHELLO_ASP) \
 	    libast.so=$(B)/tools/libast.so dlmain=$(B)/tools/dlmain.elf \
 	    p1.aup=assets/patch/p1.aup
 
@@ -609,7 +619,7 @@ $(BOOT_LD_DISK): $(B)/boot.ld
 
 run-disk: image img boot-disk
 	@echo "  磁盘: $(IMG) ($(IMG_MB) MiB)   控制台: nc 0.0.0.0 4455"
-	$(QEMU) -M virt -cpu cortex-a72 -m 512M -device virtio-gpu-device \
+	$(QEMU) $(QEMU_COMMON) -device virtio-gpu-device \
 	    -device virtio-keyboard-device -device virtio-tablet-device \
 	    -global virtio-mmio.force-legacy=false \
 	    -drive if=none,file=$(IMG),format=raw,id=d0,file.locking=off,cache=writethrough \
@@ -621,7 +631,7 @@ run-disk: image img boot-disk
 run-gfx: image
 	@echo "  画面: VNC  vnc://<本机IP>:5901"
 	@echo "  终端: TCP  nc <本机IP> 4444"
-	$(QEMU) -M virt -cpu cortex-a72 -m 512M -global virtio-mmio.force-legacy=false \
+	$(QEMU) $(QEMU_COMMON) -global virtio-mmio.force-legacy=false \
 	    -device virtio-gpu-device \
 	    -netdev user,id=n0,hostfwd=tcp::8088-:80 -device virtio-net-device,netdev=n0 \
 	    -device virtio-keyboard-device -device virtio-mouse-device \
@@ -632,7 +642,7 @@ run-gfx: image
 run-net: image
 	@echo "  浏览器打开: http://127.0.0.1:18088/"
 	@echo "  终端: nc 127.0.0.1 4448"
-	$(QEMU) -M virt -cpu cortex-a72 -m 512M -global virtio-mmio.force-legacy=false \
+	$(QEMU) $(QEMU_COMMON) -global virtio-mmio.force-legacy=false \
 	    -device virtio-net-device,netdev=n0 -netdev user,id=n0,hostfwd=tcp::18088-:80 \
 	    -device ramfb -display vnc=0.0.0.0:1 \
 	    -serial tcp:0.0.0.0:4448,server,nowait \
@@ -742,7 +752,7 @@ sys.exit(0 if im.size==(1024,768) else 1)"
 # 串口挂到 unix socket，给 tools/afp-flash.py 用
 run-sock: image
 	@echo "串口 socket: /tmp/aster.sock"
-	$(QEMU) -M virt -cpu cortex-a72 -m 512M -display none \
+	$(QEMU) $(QEMU_COMMON) -display none \
 	    -serial unix:/tmp/aster.sock,server,nowait -monitor none -kernel $(BOOT_ELF)
 
 # 非交互冒烟测试：跳过 3 秒菜单，进内核跑命令，逐项断言
@@ -880,7 +890,7 @@ rpi3: img
 # 在没有树莓派 4 机型的环境里，用 QEMU 的 raspi3b 跑同一套驱动。
 # 会先构建 1GiB MBR+FAT32+AsterFS SD 镜像，再用串口启动。
 run-rpi3: img sdcard
-	$(QEMU) -M raspi3b -m 1G -kernel $(B)/aster-boot.elf \
+	$(QEMU) -M raspi3b -m 1G -smp $(QEMU_SMP) $(QEMU_ACCEL_ARG) -kernel $(B)/aster-boot.elf \
 	  -drive if=sd,format=raw,file=$(SCARD) -serial stdio -display none -monitor none
 
 clean:

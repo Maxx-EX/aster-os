@@ -387,7 +387,7 @@ Windows PE + x86-64 指令，在 ARM64 上必须过两关：
 ## 当前位置
 
 - 已完成：阶段一全部；阶段二 1/2/3/4/5/6/8/9/10/11/12/13；sched_yield(124)
-- 内核源码版本常量当前为 **v1.0.4**，main 与 `v1.0.4` tag 已推送，GitHub Release 已发布；`v1.0.3` tag 之后的 `a659798`、`7f38546`、`53560bb` 已包含桌面 WiFi 演示、包大小与 aedit 交互修复，版本常量与打包脚本默认值已同步到 1.0.4，9 个发行资产已上传并通过 sha256 校验。阶段 2.5 与阶段三~七的已完成条目都记在下面：
+- 内核源码版本常量当前为 **v1.0.5**，正在准备 `v1.0.5` tag 与 GitHub Release；`e29ec32` 已打通 QEMU SDHCI 数据读与 MBR/AsterFS 挂载，v1.0.5 候选还补全依赖安装、QEMU TCG 参数、ELF/Termux 启动脚本、完整 SDK 与独立星语包。阶段 2.5 与阶段三~七的已完成条目都记在下面：
   1. 完成 UI-1 灰度字模 / UI-2 圆角抗锯齿 / UI-3 投影 / UI-4 壁纸质感 / UI-5 配色与状态行
   2. UI-6 鼠标、UI-7 窗口管理（三窗 + z 序）已落地，下一步 UI-8 过渡动效
   3. 之后进阶段三 A（virtio-blk + AsterFS + 从盘加载用户程序），再进 B（引导器从盘加载内核）
@@ -430,3 +430,4 @@ Windows PE + x86-64 指令，在 ARM64 上必须过两关：
 
 - **P5-6g 完成 v1.0.4 桌面体验收尾**：桌面网络窗完成扫描/选热点/密码软键盘/连接状态闭环；QEMU `wifi demo` 仅为界面演示，真机 802.11 仍待 #28。310 个占位 `.ase` 改为 352–735 B 可变长包体，设置包页补齐大小列与短分类；aedit 支持鼠标按 UTF-8 显示宽度切行定位、批量事件排空与单次重绘。QEMU 交互截图与 `make test` 49 PASS 已留存于 `build/`；v1.0.4 已推送 main/tag 并发布 GitHub Release，9 个资产通过 sha256 校验。
 - **BOARD-4 QEMU 数据读闭环（#28 阶段进展）**：修正 SDHCI 响应类型编码、16 位命令/中断寄存器访问、命令完成后误清 BRR、BRR/BWR 位颠倒、读传输方向位、中断使能、数据端口多读字与 TC 清除；新增 OCR 容量类型判断，SDSC 用字节地址、SDHC 用块地址，并按 SDHCI R2 寄存器映射还原 CSD。MBR 探测只保留 AsterFS 数据分区，`cache/afs` 统一通过 `disk::afs_start()` 定位 p2。QEMU `raspi3b` 实测 `sectors=2097152`、`df` 显示 2047 块/87+ inode、`cache` 8 槽、`disk` 显示 `MBR + AsterFS`；默认 QEMU virt `make test` 49 PASS / 0 FAIL。真实树莓派 SDHCI/SDIO 与 WiFi 链路仍未验证。
+- **v1.0.5 发行候选**：补全 Ubuntu 构建/打包依赖与 `tools/setup-env.sh`；QEMU 交互目标默认启用可解析的 TCG 多线程参数，新增 `tools/run.sh` 与 `tools/termux-run.sh`；`tools/mksdk.sh` 生成完整 SDK（aster-pkg、AsterLibc、星语编译器/sysroot/XUI、文档与示例）和独立 `aster-xing-1.0.5.tar.gz`；Termux zip 附带 `xing/`、预编译 `.asp`、`TERMUX.md` 与星语工作台启动说明；`xhello.asp` 纳入默认 AsterFS 镜像。

@@ -3,8 +3,8 @@
 # 用法： sh tools/mkiso.sh <输出.iso> [版本]
 # 注意：这是 ARM64 裸机发行介质，不是 UEFI/GRUB 可引导 ISO；树莓派请用 SD 镜像。
 set -e
-OUT=${1:-dist/aster-os-1.0.4.iso}
-VER=${2:-1.0.4}
+OUT=${1:-dist/aster-os-1.0.5.iso}
+VER=${2:-1.0.5}
 B=build
 ROOT=$(mktemp -d)
 trap 'rm -rf "$ROOT"' EXIT

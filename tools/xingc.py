@@ -857,6 +857,8 @@ def main():
 
     root = os.environ.get("ASTER_ROOT") or os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     cross = os.environ.get("CROSS", "aarch64-linux-gnu-")
+    if not cross.endswith("-"):
+        cross += "-"
     src = open(args.src, encoding="utf-8").read()
     name = os.path.splitext(os.path.basename(args.src))[0]
     asm = build_asm(src)

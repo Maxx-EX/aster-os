@@ -19,7 +19,8 @@ sudo apt-get update
 #   git/gh 用来推代码和发 Release；curl/xz/zip 用来打包和上传
 sudo apt-get install -y \
     gcc-aarch64-linux-gnu g++-aarch64-linux-gnu binutils-aarch64-linux-gnu \
-    qemu-system-arm dosfstools mtools \
+    qemu-system-arm qemu-utils dosfstools mtools \
+    genisoimage xorriso zstd pv socat pigz jq parted fdisk ntfs-3g udisks2 \
     openssl python3 python3-pil \
     git curl wget xz-utils zip unzip ca-certificates
 

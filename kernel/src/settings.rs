@@ -342,7 +342,7 @@ fn draw_about(w: fb::Win, x: u32, y: &mut u32) {
     *y += 24;
     kv(x, *y, "型号", "ARM64 · QEMU virt", 0xdadde2);
     *y += 24;
-    kv(x, *y, "系统版本", "Aster 1.0.4", 0xdadde2);
+    kv(x, *y, "系统版本", "Aster 1.0.5", 0xdadde2);
     *y += 24;
     kv(x, *y, "内核版本", crate::update::CURRENT_VER, 0xdadde2);
     *y += 24;
@@ -478,7 +478,7 @@ fn draw_update(w: fb::Win, x: u32, y: &mut u32) {
     fb::frame_rect(bx, by, 160, 44, 0x5b99ff);
     fb::draw_text_ui(bx + 44, by + 13, "检查更新", 0xdadde2);
     if checked {
-        fb::draw_text_ui(x, by + 58, "已是最新 v1.0.4 · 离线镜像不含远端回滚", 0x46c46a);
+        fb::draw_text_ui(x, by + 58, "已是最新 v1.0.5 · 离线镜像不含远端回滚", 0x46c46a);
     } else {
         fb::draw_text_ui(x, by + 58, "点一下检查：本机不吃远端，走的是镜像内版本号", 0x6a7179);
     }

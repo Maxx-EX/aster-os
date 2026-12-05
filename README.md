@@ -2,7 +2,7 @@
 
 从零写起的 ARM64 系统：**原创引导器 + 原创内核 + 原创三级镜像校验**，不基于任何现有内核（没有 Linux、没有 Zircon、没有 *BSD 的任何代码）。
 
-当前源码版本常量为 **v1.0.4**，main 与 `v1.0.4` tag 已推送，GitHub Release 已发布：用户态调度、图形桌面、网络、AsterFS、包管理、多语言 SDK、树莓派双分区镜像、开发者模式和桌面任务管理器都已经长在这套内核里；`make test` 保持 49 项回归全绿。v1.0.4 在 `v1.0.3` tag 之后收口桌面 WiFi 演示、可变长占位包大小和 aedit 鼠标切行修复；9 个发行资产已上传并通过 sha256 校验——
+当前源码版本常量为 **v1.0.5**，正在准备 `v1.0.5` tag 与 GitHub Release：用户态调度、图形桌面、网络、AsterFS、包管理、多语言 SDK、树莓派双分区镜像、开发者模式和桌面任务管理器都已经长在这套内核里；前置 `make test` 保持 49 项回归全绿。v1.0.5 在 v1.0.4 之后打通 QEMU raspi3b SDHCI 数据读、MBR 与 AsterFS 挂载，补全 Ubuntu 构建/打包依赖、QEMU TCG 启动参数、可追踪的 ELF/Termux 启动脚本、完整 SDK 与独立星语工具链包，并把 `xhello.asp` 纳入默认镜像；发布资产与双官网状态以发布提交为准——
 
 - 内核把程序装进只属于它的 4 KiB 代码页和栈页，切到 EL0 执行，程序只能通过 `svc` 请求内核做事；每 2 ms 定时器中断打断一次，调度器在任务之间轮转。
 - ramfb/virtio-gpu 图形通路把内存帧缓冲交给 QEMU 的显示器，画的是**桌面**：顶栏、左侧六格图标（终端 / 系统 / 网络 / 浏览 / 星语 / 任务）、带标题栏的窗口、底部 dock 与状态灯。窗口能拖、能收进 dock、能最大化与还原，底是毛玻璃；侧栏「任务」可直接打开任务管理器。
@@ -420,12 +420,13 @@ aster-os/
 
 ## 构建与运行
 
-依赖：`aarch64-none-elf-gcc`（或 `gcc-aarch64-none-elf`）、`qemu-system-aarch64`、Rust + `aarch64-unknown-none` 目标、`make`、`python3`、`git`。制作 SD 镜像还需要 `dosfstools`、`mtools`、`xz` 和 `curl`/`wget`；制作 ISO 还需要 `genisoimage`。
+依赖：`aarch64-none-elf-gcc`（或 `gcc-aarch64-linux-gnu`）、`qemu-system-aarch64`、Rust + `aarch64-unknown-none` 目标、`make`、`python3`、`git`。制作 SD 镜像还需要 `dosfstools`、`mtools`、`xz` 和 `curl`/`wget`；发行打包额外建议安装 `qemu-utils`、`zstd`、`pv`、`socat`、`pigz`、`jq`、`parted`、`fdisk`、`ntfs-3g`、`udisks2` 和 `python3-pil`。
 
 ```bash
 # Debian/Ubuntu 一次性准备（交叉编译器也可使用项目已验证的 aarch64-none-elf 工具链）
-sudo apt install build-essential git python3 qemu-system-arm \
-  dosfstools mtools xz-utils curl genisoimage
+sudo apt install build-essential git python3 python3-pil qemu-system-arm qemu-utils \
+  gcc-aarch64-linux-gnu dosfstools mtools xz-utils zstd curl wget zip unzip \
+  genisoimage xorriso pv socat pigz jq parted fdisk ntfs-3g udisks2
 rustup target add aarch64-unknown-none
 
 # QEMU virt 纯串口启动（无磁盘，适合快速看内核日志）
@@ -433,6 +434,9 @@ make run
 
 # QEMU virt 桌面 + AsterFS 磁盘：VNC 127.0.0.1:5902，串口 TCP 127.0.0.1:4455
 make run-disk
+
+# 带网卡和 VNC 的桌面会话：VNC 127.0.0.1:5901，串口 TCP 127.0.0.1:4444
+make run-gfx
 
 # QEMU raspi3b + 1GiB MBR/FAT32/AsterFS SD 镜像，串口直接交互
 make run-rpi3
@@ -442,9 +446,34 @@ make test
 
 # 生成树莓派真机 SD 镜像：build/aster-sdcard.img
 make sdcard
+
+# 一键出 ISO / SD / virt IMG / ELF / Termux / 源码 / SDK
+make dist VER=1.0.5
 ```
 
-`make run-rpi3` 会先构建 `build/aster-sdcard.img`，再用 QEMU `raspi3b` 启动；串口终端里输入 `help` 查看命令，退出 QEMU 用 `Ctrl+A X`。`make run-disk` 的图形界面通过 VNC 查看，串口用 `nc 127.0.0.1 4455` 连接。
+x86 主机构建 ARM64 时默认使用 TCG 软件模拟；ARM64 主机且存在 `/dev/kvm` 时可执行 `QEMU_ACCEL=kvm make run` 启用 KVM。`make run-rpi3` 会先构建 `build/aster-sdcard.img`，再用 QEMU `raspi3b` 启动；串口终端里输入 `help` 查看命令，退出 QEMU 用 `Ctrl+A X`。`make run-disk` 的图形界面通过 VNC 查看，串口用 `nc 127.0.0.1 4455` 连接。
+
+### 下载发行包后怎么运行
+
+```bash
+# Linux / macOS 云端 ELF 包
+tar xzf aster-1.0.5-elf.tar.gz
+cd aster-elf
+sh run.sh
+
+# Android Termux
+unzip aster-1.0.5-termux.zip
+cd aster-elf
+sh termux-run.sh
+# 然后用 VNC Viewer 连接 127.0.0.1:5901
+
+# 树莓派 SD 镜像（先确认 /dev/sdX 是目标卡，写错设备会覆盖磁盘）
+sudo python3 tools/flash_pi.py \
+  --image aster-os-1.0.5-sdcard.img.xz \
+  --device /dev/sdX --yes --verify
+```
+
+发行包内的 `run.sh` 会优先使用 KVM（仅 ARM64 主机），否则自动启用 QEMU TCG 多线程参数；Termux 脚本默认走 TCG 并把串口日志写到 `/sdcard/aster.log`。
 
 首次构建会自动生成引导密钥 `boot/keys/boot.key` 和 EX3 构建随机数 `boot/keys/ex3.nonce`（都**不会**提交到仓库），并据此生成 `boot/ex3.h` 与 `kernel/src/ex3.rs`。
 

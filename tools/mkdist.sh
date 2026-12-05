@@ -6,7 +6,7 @@
 # 用法： sh tools/mkdist.sh [版本]
 set -e
 cd "$(dirname "$0")/.."
-VER=${1:-1.0.4}
+VER=${1:-1.0.5}
 export PATH="$HOME/.cargo/bin:$PATH"
 for d in "$HOME/.local/opt/aarch64/bin" "$HOME/.local/opt/dosfstools/sbin" "$HOME/.local/opt/mtools/usr/bin"; do
   [ -d "$d" ] && PATH="$d:$PATH"
@@ -46,19 +46,12 @@ xz -f -9 -T0 "dist/aster-os-$VER-sdcard.img"
 # 6) ELF / Termux / 源码包
 sh tools/mkrelease.sh "$VER"
 
-# 7) 多语言 SDK（aster-pkg 与 aster-os 同级）
-if [ -d ../aster-pkg ]; then
-  tar czf "dist/aster-sdk-$VER-toolchains.tar.gz" \
-    --exclude='aster-pkg/.git' \
-    --exclude='aster-pkg/toolchains/build' \
-    --exclude='__pycache__' --exclude='*.pyc' \
-    --exclude='*.o' --exclude='*.elf' --exclude='*.asp' \
-    -C .. aster-pkg
-fi
+# 7) 完整 SDK + 独立星语工具链包
+sh tools/mksdk.sh "$VER"
 
 cd dist
 sha256sum "aster-os-$VER.iso" "aster-os-$VER-sdcard.img.xz" "aster-os-$VER-virt.img" \
   "aster-$VER-elf.tar.gz" "aster-$VER-termux.zip" "aster-os-$VER-src.tar.gz" \
-  "aster-sdk-$VER-toolchains.tar.gz" > "aster-os-$VER.sha256"
-sha256sum "aster-sdk-$VER-toolchains.tar.gz" >> "aster-$VER-packages.sha256"
-echo "[DIST] $(ls -lh aster-os-$VER.iso aster-os-$VER-sdcard.img.xz aster-os-$VER-virt.img aster-$VER-elf.tar.gz aster-$VER-termux.zip aster-os-$VER-src.tar.gz aster-sdk-$VER-toolchains.tar.gz | awk '{print $9, $5}')"
+  "aster-sdk-$VER-toolchains.tar.gz" "aster-xing-$VER.tar.gz" > "aster-os-$VER.sha256"
+sha256sum "aster-sdk-$VER-toolchains.tar.gz" "aster-xing-$VER.tar.gz" >> "aster-$VER-packages.sha256"
+echo "[DIST] $(ls -lh aster-os-$VER.iso aster-os-$VER-sdcard.img.xz aster-os-$VER-virt.img aster-$VER-elf.tar.gz aster-$VER-termux.zip aster-os-$VER-src.tar.gz aster-sdk-$VER-toolchains.tar.gz aster-xing-$VER.tar.gz | awk '{print $9, $5}')"
