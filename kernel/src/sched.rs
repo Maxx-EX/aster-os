@@ -70,9 +70,13 @@ pub struct Task {
     pub thread: bool,
     /// TLS 基址（TPIDR_EL0），切换任务时写回
     pub tls: u64,
+    /// 本任务累计占用 CPU 的定时器 tick 数（每个 tick 2 ms）
+    pub cpu_ticks: u64,
+    /// 任务名（桌面任务管理器显示）
+    pub name: [u8; 16],
 }
 
-const MAX_TASKS: usize = 8;
+pub const MAX_TASKS: usize = 8;
 
 impl Task {
     const EMPTY: Task = Task {
@@ -91,6 +95,8 @@ impl Task {
         tgid: 0,
         thread: false,
         tls: 0,
+        cpu_ticks: 0,
+        name: [0; 16],
     };
 }
 
@@ -167,6 +173,17 @@ pub fn spawn_child(space: crate::mmu::Space, parent: u32) -> Option<u32> {
         t.space = space;
         t.kstack_top = kstack + 0x2000;
         t.parent = parent;
+        if parent != 0 {
+            for k in 0..NTASKS {
+                if TASKS[k].id == parent {
+                    t.name = TASKS[k].name;
+                    break;
+                }
+            }
+        } else {
+            let raw = b"user";
+            t.name[..raw.len()].copy_from_slice(raw);
+        }
         // 所有任务的 VA 布局一致，只是背后的物理页各自独立
         t.ctx[IX_SP_EL0] = crate::mmu::user_va::STACK_TOP;
         t.ctx[IX_ELR] = crate::mmu::user_va::CODE;
@@ -234,6 +251,97 @@ pub fn current_id() -> u32 {
         } else {
             0
         }
+    }
+}
+
+#[derive(Clone, Copy)]
+pub struct TaskInfo {
+    pub id: u32,
+    pub parent: u32,
+    pub tgid: u32,
+    pub state: u8,
+    pub prio: u8,
+    pub switches: u32,
+    pub cpu_ticks: u64,
+    pub mem_kb: u32,
+    pub thread: bool,
+    pub name: [u8; 16],
+}
+
+impl TaskInfo {
+    const EMPTY: TaskInfo = TaskInfo {
+        id: 0,
+        parent: 0,
+        tgid: 0,
+        state: 0,
+        prio: 0,
+        switches: 0,
+        cpu_ticks: 0,
+        mem_kb: 0,
+        thread: false,
+        name: [0; 16],
+    };
+}
+
+fn copy_task_name(dst: &mut [u8; 16], name: &str) {
+    let bytes = name.as_bytes();
+    let n = bytes.len().min(15);
+    dst[..n].copy_from_slice(&bytes[..n]);
+    dst[n..].fill(0);
+}
+
+pub fn set_name(id: u32, name: &str) {
+    unsafe {
+        for i in 0..NTASKS {
+            if TASKS[i].id == id {
+                copy_task_name(&mut TASKS[i].name, name);
+                break;
+            }
+        }
+    }
+}
+
+pub fn set_current_name(name: &str) {
+    unsafe {
+        if CURRENT < NTASKS {
+            copy_task_name(&mut TASKS[CURRENT].name, name);
+        }
+    }
+}
+
+pub fn list() -> ([TaskInfo; MAX_TASKS], usize) {
+    let mut out = [TaskInfo::EMPTY; MAX_TASKS];
+    unsafe {
+        for i in 0..NTASKS {
+            let t = &TASKS[i];
+            let mem_kb = if t.thread {
+                0
+            } else {
+                (crate::mmu::resident_pages(&t.space) as u32).saturating_mul(4)
+            };
+            out[i] = TaskInfo {
+                id: t.id,
+                parent: t.parent,
+                tgid: t.tgid,
+                state: t.state as u8,
+                prio: t.prio,
+                switches: t.switches,
+                cpu_ticks: t.cpu_ticks,
+                mem_kb,
+                thread: t.thread,
+                name: t.name,
+            };
+        }
+        (out, NTASKS)
+    }
+}
+
+pub fn state_name(code: u8) -> &'static str {
+    match code {
+        0 => "就绪",
+        1 => "等待",
+        2 => "退出",
+        _ => "结束",
     }
 }
 
@@ -427,6 +535,7 @@ pub fn tick(frame: *mut u64) {
         if cur_ready {
             TASKS[CURRENT].ctx.copy_from_slice(&f);
             TASKS[CURRENT].slice = TASKS[CURRENT].slice.saturating_sub(1);
+            TASKS[CURRENT].cpu_ticks = TASKS[CURRENT].cpu_ticks.saturating_add(1);
         }
         age_ready();
 

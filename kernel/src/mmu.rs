@@ -792,6 +792,29 @@ pub fn drop_space(sp: &Space) {
     }
 }
 
+/// 统计地址空间当前映射的用户页（L3 + 高分页表），单位 4 KiB。
+/// 共享页/COW 页会在每个引用它的地址空间里各计一次，任务管理器只对主进程统计。
+pub fn resident_pages(sp: &Space) -> usize {
+    if !sp.valid() {
+        return 0;
+    }
+    unsafe {
+        let mut n = 0usize;
+        for table in [sp.l3, sp.l3w] {
+            if table == 0 {
+                continue;
+            }
+            let pt = pt_at(table);
+            for i in 0..512 {
+                if pt[i] & 0b11 == 0b11 {
+                    n += 1;
+                }
+            }
+        }
+        n
+    }
+}
+
 fn tlb_flush() {
     unsafe {
         asm!("dsb sy");

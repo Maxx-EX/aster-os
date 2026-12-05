@@ -1331,7 +1331,7 @@ const SIDE_Y0: u32 = 92;
 const SIDE_STEP: u32 = 88;
 const TILE: u32 = 46;
 
-const SIDE_LABELS: [&str; 5] = ["终端", "系统", "网络", "浏览", "星语"];
+const SIDE_LABELS: [&str; 6] = ["终端", "系统", "网络", "浏览", "星语", "任务"];
 
 pub fn lerp(a: u32, b: u32, t: u32, span: u32) -> u32 {
     let inv = span.saturating_sub(t);
@@ -1441,7 +1441,7 @@ static mut SIDE_ACTIVE: usize = 0;
 static mut SIDE_HOVER: usize = usize::MAX;
 
 pub fn set_side_active(i: usize) {
-    unsafe { SIDE_ACTIVE = i.min(4) };
+    unsafe { SIDE_ACTIVE = i.min(5) };
 }
 
 pub fn side_active() -> usize {
@@ -1451,7 +1451,7 @@ pub fn side_active() -> usize {
 /// 返回悬停项是否变化，变了才值得重绘
 pub fn set_side_hover(h: Option<usize>) -> bool {
     let v = match h {
-        Some(i) => i.min(4),
+        Some(i) => i.min(5),
         None => usize::MAX,
     };
     if unsafe { SIDE_HOVER } == v {
@@ -1465,7 +1465,7 @@ pub fn sidebar_item_at(x: i32, y: i32) -> Option<usize> {
     if x < SIDE_X as i32 - 8 || x > (SIDE_X + TILE + 8) as i32 {
         return None;
     }
-    for i in 0..5 {
+    for i in 0..6 {
         let y0 = (SIDE_Y0 + i as u32 * SIDE_STEP) as i32;
         if y >= y0 - 6 && y <= y0 + TILE as i32 + 30 {
             return Some(i as usize);
@@ -1475,7 +1475,7 @@ pub fn sidebar_item_at(x: i32, y: i32) -> Option<usize> {
 }
 
 pub fn draw_sidebar() {
-    for i in 0..5 {
+    for i in 0..6 {
         let y = SIDE_Y0 + i as u32 * SIDE_STEP;
         let active = unsafe { SIDE_ACTIVE } == i;
         let hover = unsafe { SIDE_HOVER } == i;
@@ -1494,6 +1494,15 @@ pub fn draw_sidebar() {
         };
         if i == 4 {
             draw_text_ui(SIDE_X + 8, y + 12, "Xn", if active { 0x9ecbff } else { fg });
+        } else if i == 5 {
+            draw_icon(
+                SIDE_X + (TILE - 28) / 2,
+                y + (TILE - 28) / 2,
+                crate::icons::IC_MONITOR,
+                28,
+                fg,
+                255,
+            );
         } else {
             draw_icon(
                 SIDE_X + (TILE - 28) / 2,
@@ -2421,6 +2430,11 @@ fn draw_one_ex(i: usize, shadow: bool) {
 }
 
 fn draw_title(i: usize, w: Win, active: bool, title: &str) {
+    let title = if i == 1 && crate::settings::page() == 8 {
+        "任务管理器"
+    } else {
+        title
+    };
     let bar = if active { WIN_BAR } else { 0x262a31 };
     rounded_rect(w.x + 1, w.y + 1, w.w - 2, TITLE_H as u32, 13, bar);
     fill_rect((w.x + 3) as u32, (w.y + 24) as u32, w.w - 6, 20, bar);
@@ -2462,11 +2476,15 @@ fn draw_title(i: usize, w: Win, active: bool, title: &str) {
     );
 
     let mut hx = draw_text_ui((w.x + 42) as u32, (w.y + 14) as u32, title, if active { TEXT } else { TEXT2 }) + 8;
-    let sub = match i {
-        0 => "TERMINAL",
-        1 => "SYSTEM",
-        2 => "NETWORK",
-        _ => "BROWSER",
+    let sub = if i == 1 && crate::settings::page() == 8 {
+        "TASK MANAGER"
+    } else {
+        match i {
+            0 => "TERMINAL",
+            1 => "SYSTEM",
+            2 => "NETWORK",
+            _ => "BROWSER",
+        }
     };
     hx = draw_text_ui(hx, (w.y + 15) as u32, sub, DIM);
     let _ = hx;

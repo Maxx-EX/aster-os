@@ -236,24 +236,32 @@ pub fn run_libcdemo() -> Result<u64, &'static str> {
     if USER_LIBCDEMO_SIZE == 0 {
         return Err("内核构建时没有内嵌 libcdemo（先 make build/user/libcdemo.elf）");
     }
-    run_elf(USER_LIBCDEMO)
+    run_elf_named(USER_LIBCDEMO, "libcdemo")
 }
 
 pub fn run_elf(bytes: &[u8]) -> Result<u64, &'static str> {
+    run_elf_named(bytes, "elfdemo")
+}
+
+pub fn run_elf_named(bytes: &[u8], name: &str) -> Result<u64, &'static str> {
     if bytes.is_empty() {
         return Err("文件是空的");
     }
     sched::reset();
     let mut sp = mmu::new_space().ok_or("页帧分配器耗尽（池 128 MiB）")?;
     let entry = mmu::load_elf(&mut sp, bytes)?;
-    if sched::spawn(sp).is_none() {
-        return Err("任务表已满");
-    }
+    let id = sched::spawn(sp).ok_or("任务表已满")?;
+    sched::set_name(id, display_name(name));
     crate::println!("[ELF] 装进新地址空间（entry {:#x}），切 EL0", entry);
     timer::arm();
     mmu::activate(&sp);
     let code = go_user(entry);
     Ok(code)
+}
+
+fn display_name(name: &str) -> &str {
+    let base = name.rsplit('/').next().unwrap_or(name);
+    base.strip_suffix(".asp").unwrap_or(base)
 }
 
 /// 从内存里的用户程序镜像直接起一个任务（`load` 用它把盘上的 .bin 跑起来）。
@@ -362,6 +370,7 @@ pub fn exec_current_args(frame: *mut u64, name: &str, args: &str) -> Result<(), 
     crate::mmu::drop_space(&old);
     crate::mmu::activate(&sp);
     crate::sched::reset_ctx_for_exec(frame, entry);
+    crate::sched::set_current_name(display_name(name));
     if !args.is_empty() {
         let argva = mmu::user_va::DATA + 0x1F000; // 数据段高位：避开 libc 的 .bss 与用户栈
         if !mmu::ensure_writable(&mut sp, argva, (args.len() + 1) as u64) {
@@ -443,9 +452,8 @@ pub fn run_named(name: &str, args: &str) -> Result<u64, &'static str> {
         }
     }
     crate::println!("[EXEC] {}{}{}（entry {:#x}）", name, if args.is_empty() { "" } else { " " }, args, entry);
-    if sched::spawn(sp).is_none() {
-        return Err("任务表已满");
-    }
+    let id = sched::spawn(sp).ok_or("任务表已满")?;
+    sched::set_name(id, display_name(name));
     timer::arm();
     let a = if args.is_empty() { 0 } else { argva };
     Ok(go_user_args(entry, a, args.len() as u64))

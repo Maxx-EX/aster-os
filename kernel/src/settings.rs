@@ -91,6 +91,12 @@ pub fn set_page(p: usize) {
     }
 }
 
+/// 桌面侧栏“任务”入口：不依赖开发者模式，直接打开任务管理器页。
+pub fn open_task_manager() {
+    unsafe { PAGE = 8 }
+    fb::layer_invalidate(1);
+}
+
 pub fn wall() -> usize {
     unsafe { WALL }
 }
@@ -617,11 +623,167 @@ fn put_nums3(b: &mut [u8; 40], a: u64, bb: u64, sep: u8) -> usize {
     n
 }
 
-/// P5-6：系统监视页（内存 / 文件 / 应用包一眼看完）
+/// 桌面任务管理器：物理内存、任务列表、CPU 采样和 AFS 占用。
+static mut TM_CPU_LAST_MS: u64 = 0;
+static mut TM_CPU_LAST_TICKS: [u64; crate::sched::MAX_TASKS] = [0; crate::sched::MAX_TASKS];
+static mut TM_CPU_PCT: [u8; crate::sched::MAX_TASKS] = [0; crate::sched::MAX_TASKS];
+
+fn tm_task_name(t: &crate::sched::TaskInfo) -> &str {
+    let len = t.name.iter().position(|&b| b == 0).unwrap_or(t.name.len());
+    core::str::from_utf8(&t.name[..len]).unwrap_or("task")
+}
+
+fn tm_stat_card(x: u32, y: u32, w: u32, h: u32, label: &str, value: &str, sub: &str, accent: u32) {
+    crate::theme::card(x as i32, y as i32, w, h);
+    fb::draw_text_ui(x + 14, y + 8, label, crate::theme::DIM);
+    fb::draw_text(x + 14, y + 24, value, accent, 2);
+    fb::draw_text_ui(x + 14, y + 57, sub, crate::theme::DIM);
+}
+
 fn draw_monitor(w: fb::Win, x: u32, y: &mut u32) {
-    section(x, y, "系统监视");
-    let up = crate::timer::now_ms() / 1000;
+    section(x, y, "任务管理器");
+
     let (used, total, ubytes) = crate::frame::stats();
+    let (tasks, ntasks) = crate::sched::list();
+    let now = crate::timer::now_ms();
+    let dt = now.saturating_sub(unsafe { TM_CPU_LAST_MS });
+    let mut cpu_total = 0u32;
+
+    unsafe {
+        if dt >= 250 {
+            for i in 0..crate::sched::MAX_TASKS {
+                if i < ntasks {
+                    let delta = tasks[i].cpu_ticks.saturating_sub(TM_CPU_LAST_TICKS[i]);
+                    let pct = delta
+                        .saturating_mul(2)
+                        .saturating_mul(100)
+                        .checked_div(dt)
+                        .unwrap_or(0)
+                        .min(100) as u8;
+                    TM_CPU_PCT[i] = pct;
+                    TM_CPU_LAST_TICKS[i] = tasks[i].cpu_ticks;
+                } else {
+                    TM_CPU_PCT[i] = 0;
+                    TM_CPU_LAST_TICKS[i] = 0;
+                }
+            }
+            TM_CPU_LAST_MS = now;
+        }
+        for i in 0..ntasks {
+            cpu_total = cpu_total.saturating_add(TM_CPU_PCT[i] as u32);
+        }
+    }
+    cpu_total = cpu_total.min(100);
+
+    let used_mib = ubytes / 1024 / 1024;
+    let total_mib = (total as u64) * 4 / 1024;
+    let mem_pct = if total > 0 { (used as u32 * 100) / total as u32 } else { 0 };
+    let mut ready = 0u32;
+    let mut blocked = 0u32;
+    let mut zombies = 0u32;
+    for i in 0..ntasks {
+        match tasks[i].state {
+            0 => ready += 1,
+            1 => blocked += 1,
+            2 => zombies += 1,
+            _ => {}
+        }
+    }
+
+    let cy = *y;
+    let cw = 136u32;
+    let gap = 10u32;
+    tm_stat_card(x, cy, cw, 74, "内存占用", &n(used_mib), "MiB 已用", crate::theme::ACCENT);
+    tm_stat_card(x + (cw + gap), cy, cw, 74, "内存页", &n(used as u64), "4 KiB / 页", crate::theme::TEXT);
+    tm_stat_card(x + 2 * (cw + gap), cy, cw, 74, "任务", &n(ntasks as u64), "进程 / 线程", crate::theme::OK);
+    tm_stat_card(x + 3 * (cw + gap), cy, cw, 74, "CPU", &n(cpu_total as u64), "% 采样占用", crate::theme::WARN);
+    *y = cy + 74;
+
+    let bw = w.w - (x - w.x as u32) - 24;
+    let my = *y + 10;
+    fb::draw_text_ui(x, my, "物理内存", crate::theme::MUTED);
+    let mut mr = [0u8; 40];
+    let mut mk = put_nums3(&mut mr, used_mib, total_mib, b'/');
+    for c in " MiB".bytes() {
+        mr[mk] = c;
+        mk += 1;
+    }
+    let mem_right = core::str::from_utf8(&mr[..mk]).unwrap_or("-");
+    fb::draw_text_ui(x + bw - fb::text_len_ui(mem_right), my, mem_right, crate::theme::TEXT);
+    crate::theme::bar(x, my + 20, bw, mem_pct, crate::theme::ACCENT);
+    *y = my + 40;
+
+    let ty = *y + 4;
+    let cols: [(&str, u32); 7] = [
+        ("PID", 8),
+        ("名称", 42),
+        ("状态", 166),
+        ("CPU", 232),
+        ("内存", 292),
+        ("切换", 370),
+        ("优先级", 448),
+    ];
+    for (label, dx) in cols.iter() {
+        fb::draw_text_ui(x + dx, ty, label, crate::theme::DIM);
+    }
+
+    let row_y = ty + 22;
+    let row_h = 26u32;
+    if ntasks == 0 {
+        fb::rounded_rect(x as i32, (row_y + 2) as i32, bw, 34, 8, 0x1a1d22);
+        let mut empty_buf = [0u8; 128];
+        let mut ek = 0;
+        for c in "暂无用户进程；就绪 ".bytes() {
+            empty_buf[ek] = c;
+            ek += 1;
+        }
+        ek += put_num(&mut empty_buf[ek..], ready as u64);
+        for c in " · 等待 ".bytes() {
+            empty_buf[ek] = c;
+            ek += 1;
+        }
+        ek += put_num(&mut empty_buf[ek..], blocked as u64);
+        for c in " · 已退出 ".bytes() {
+            empty_buf[ek] = c;
+            ek += 1;
+        }
+        ek += put_num(&mut empty_buf[ek..], zombies as u64);
+        let empty = core::str::from_utf8(&empty_buf[..ek]).unwrap_or("暂无用户进程");
+        let ew = fb::text_len_ui(empty);
+        fb::draw_text_ui(x + (bw - ew) / 2, row_y + 13, empty, crate::theme::DIM);
+    }
+    for i in 0..ntasks {
+        let ry = row_y + i as u32 * row_h;
+        if ry + 22 > w.y as u32 + w.h - 58 {
+            break;
+        }
+        fb::rounded_rect(x as i32, ry as i32, bw, 22, 6, if i % 2 == 0 { 0x1a1d22 } else { 0x171a1f });
+        let t = &tasks[i];
+        fb::draw_text_ui(x + 8, ry + 5, &n(t.id as u64), crate::theme::MUTED);
+        fb::draw_text_ui(x + 42, ry + 5, tm_task_name(t), crate::theme::TEXT);
+        let state_color = match t.state {
+            0 => crate::theme::OK,
+            1 => crate::theme::WARN,
+            2 => 0xf2686a,
+            _ => crate::theme::DIM,
+        };
+        crate::theme::tag((x + 166) as i32, (ry + 2) as i32, crate::sched::state_name(t.state), state_color);
+        fb::draw_text_ui(x + 232, ry + 5, &n(unsafe { TM_CPU_PCT[i] } as u64), crate::theme::TEXT);
+        if t.thread {
+            fb::draw_text_ui(x + 292, ry + 5, "共享", crate::theme::MUTED);
+        } else {
+            let mut mb = [0u8; 24];
+            let mn = put_num(&mut mb, t.mem_kb as u64);
+            let mem_s = core::str::from_utf8(&mb[..mn]).unwrap_or("0");
+            fb::draw_text_ui(x + 292, ry + 5, mem_s, crate::theme::TEXT);
+            fb::draw_text_ui(x + 292 + fb::text_len_ui(mem_s) + 4, ry + 5, "KiB", crate::theme::DIM);
+        }
+        fb::draw_text_ui(x + 370, ry + 5, &n(t.switches as u64), crate::theme::MUTED);
+        fb::draw_text_ui(x + 448, ry + 5, &n(t.prio as u64), crate::theme::MUTED);
+    }
+    let shown_rows = ntasks.max(6);
+    *y = row_y + shown_rows as u32 * row_h + 8;
+
     let mut files = 0u64;
     let mut kb = 0u64;
     let mut apps = 0u64;
@@ -635,55 +797,29 @@ fn draw_monitor(w: fb::Win, x: u32, y: &mut u32) {
             apps += 1;
         }
     });
-    let mut b1 = [0u8; 40];
-    let mut b2 = [0u8; 40];
-    let mut b3 = [0u8; 40];
-    let mut b4 = [0u8; 40];
-    // 运行时长 h:mm:ss
-    let (h, m, s2) = (up / 3600, (up % 3600) / 60, up % 60);
-    let n = put_num(&mut b1[..20], h);
-    let mut n = n;
-    b1[n] = b':'; n += 1;
-    let mut n2 = 0usize;
-    if m < 10 { b1[n] = b'0'; n += 1; }
-    n2 += put_num(&mut b1[n..n + 20], m);
-    b1[n + n2] = b':';
-    let mut n3 = 0usize;
-    if s2 < 10 { b1[n + n2 + 1] = b'0'; n3 += 1; }
-    n3 += put_num(&mut b1[n + n2 + 1 + n3..n + n2 + 21], s2);
-    let up_s = core::str::from_utf8(&b1[..n + n2 + 1 + n3]).unwrap_or("-");
-    let mut nb = put_num(&mut b2[..20], ubytes / 1024 / 1024);
-    for c in " MiB / 池".bytes() { b2[nb] = c; nb += 1; }
-    let b_s = core::str::from_utf8(&b2[..nb]).unwrap_or("-");
-    let np_ = put_nums3(&mut b3, used as u64, total as u64, b'/');
-    let p_s = core::str::from_utf8(&b3[..np_]).unwrap_or("-");
-    let mut nf = put_num(&mut b4[..20], files);
-    for c in " 个 · ".bytes() { b4[nf] = c; nf += 1; }
-    nf += put_num(&mut b4[nf..nf + 20], kb);
-    for c in " KiB".bytes() { b4[nf] = c; nf += 1; }
-    let f_s = core::str::from_utf8(&b4[..nf]).unwrap_or("-");
-    let mut b5 = [0u8; 16];
-    let na = put_num(&mut b5, apps);
-    let a_s = core::str::from_utf8(&b5[..na]).unwrap_or("0");
+    let mut fb_buf = [0u8; 40];
+    let mut fk = put_num(&mut fb_buf, files);
+    for c in " 个 · ".bytes() {
+        fb_buf[fk] = c;
+        fk += 1;
+    }
+    fk += put_num(&mut fb_buf[fk..], kb);
+    for c in " KiB".bytes() {
+        fb_buf[fk] = c;
+        fk += 1;
+    }
+    let f_s = core::str::from_utf8(&fb_buf[..fk]).unwrap_or("-");
+    let mut ab = [0u8; 16];
+    let an = put_num(&mut ab, apps);
+    let a_s = core::str::from_utf8(&ab[..an]).unwrap_or("0");
 
-    kv(x, *y, "运行时长", up_s, 0xdadde2); *y += 24;
-    kv(x, *y, "物理内存", b_s, 0xdadde2); *y += 24;
-    kv(x, *y, "内存页", p_s, 0xdadde2); *y += 24;
-    let bw = w.w - (x - w.x as u32) - 24;
-    fb::rounded_rect(x as i32, *y as i32, bw, 10, 5, 0x1b1e23);
-    let frac = if total > 0 { (used as u32 * bw) / total as u32 } else { 0 };
-    fb::rounded_rect(x as i32, *y as i32, frac.max(6), 10, 5, 0x5b99ff);
-    *y += 26;
-    kv(x, *y, "文件", f_s, 0xdadde2); *y += 24;
-    fb::rounded_rect(x as i32, *y as i32, bw, 8, 4, 0x1b1e23);
-    let afrac = if kb * 1024 > 8 * 1024 * 1024 { bw } else { ((kb * 1024) as u32 * bw) / (8 * 1024 * 1024) };
-    fb::rounded_rect(x as i32, *y as i32, afrac.max(4), 8, 4, 0x46c46a);
-    *y += 22;
-    kv(x, *y, "AFS", "8 MiB 镜像", 0x9aa1a9); *y += 24;
-    kv(x, *y, "应用包", a_s, 0xdadde2); *y += 24;
-    kv(x, *y, "窗口", "4 个 · app 窗 1 层", 0xdadde2); *y += 24;
-    kv(x, *y, "内核版本", crate::update::CURRENT_VER, 0xdadde2); *y += 30;
-    fb::draw_text_ui(x, *y, "数字每次重绘刷新；文件与应用包都来自 AFS 根目录", 0x6a7179);
+    kv(x, *y, "AFS 文件", f_s, 0xdadde2);
+    *y += 24;
+    kv(x, *y, "应用包", a_s, 0xdadde2);
+    *y += 24;
+    kv(x, *y, "内核版本", crate::update::CURRENT_VER, 0xdadde2);
+    *y += 24;
+    fb::draw_text_ui(x, *y, "列表每 0.5 秒刷新；线程共享主进程内存", 0x6a7179);
 }
 
 /// P5-6e：包管理页 —— 三个数字卡 + 胶囊 tab + 分类 chips + 卡片行

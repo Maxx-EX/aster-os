@@ -343,6 +343,7 @@ fn handle_mouse() -> bool {
                         match a {
                             crate::settings::Act::Page(p) => {
                                 crate::settings::set_page(p);
+                                fb::set_side_active(if p == 8 { 5 } else { 1 });
                                 fb::layer_invalidate(1);
                             }
                             crate::settings::Act::Wall(k) => {
@@ -394,6 +395,16 @@ fn handle_mouse() -> bool {
                         continue;
                     }
                     crate::shell::request_xide();
+                    crate::kb::set_open(false);
+                    want = true;
+                    continue;
+                }
+                if s == 5 {
+                    // 任务管理器：设置窗的监视页，桌面直接打开，不依赖开发者模式
+                    crate::settings::open_task_manager();
+                    fb::set_side_active(5);
+                    fb::show_win(1);
+                    fb::layer_invalidate(1);
                     crate::kb::set_open(false);
                     want = true;
                     continue;

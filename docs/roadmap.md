@@ -95,7 +95,7 @@
 | UPD-1 | 更新包与 A/B 槽 | 🟡 | AUP 头（CRC + EX3 绑定 12 字节）+ `update check/stage/apply/rollback` 状态机 + `boot.conf` 槽记录；引导器读盘启动待 BOARD-6 |
 | BOARD-6 | 引导器块设备 + 裸槽 | 未开始 | 引导器自带 virtio-blk/EMMC 读、disk 上开 2 MiB 裸槽、按 `boot.conf` 选 A/B、失败自动回 A |
 | PKG-1 | SD 卡镜像 | 完成 | `make sdcard` 生成 1024 MiB MBR 双分区镜像：64 MiB FAT32 boot + 959 MiB AsterFS；`flash_pi.py` 提供 CLI/GUI、压缩镜像、回读校验 |
-| DEV-1 | 开发者模式 | 完成 | 关于页版本号连点 7 次解锁监视页；`devmode.cfg` 持久化，详见 `docs/DEV_MODE.md` |
+| DEV-1 | 开发者模式 | 完成 | 关于页版本号连点 7 次解锁设置内监视导航；桌面侧栏「任务」可直接打开任务管理器，`devmode.cfg` 持久化，详见 `docs/DEV_MODE.md` |
 | UI-9 | 交互可测 | 完成 | `sim move/click/drag` 内核内注入，与真实事件同一状态机；拖拽、置顶、侧栏开窗均已实拍验证 |
 | UI-8 | 过渡与反馈 | 完成 部分 | 窗口淡入淡出（alpha 逐帧）、悬停变亮、按钮按下态、光标闪烁、托盘图标动效 |
 

@@ -1941,14 +1941,15 @@ pub fn run() -> ! {
                 println!("  控件页已打开（设置 → 控件）：按钮 / 输入框 / 列表 / 滚动条 / 对话框");
             }
 
-            "monitor" | "mnt" => {
+            "monitor" | "mnt" | "taskmgr" => {
                 crate::fb::minimize_win(0);
                 crate::fb::show_win(1);
                 crate::fb::raise(1);
-                crate::settings::set_page(8);
+                crate::settings::open_task_manager();
+                crate::fb::set_side_active(5);
                 crate::fb::layer_invalidate(1);
                 crate::ui::redraw();
-                println!("  系统监视已打开（设置 → 监视）：时长 / 内存 / 文件 / 应用包");
+                println!("  任务管理器已打开：内存占用 / 进程 / CPU / 调度");
             }
 
             "perf" => cmd_perf(),
