@@ -57,8 +57,9 @@ cd dist
 sha256sum "aster-os-$VER.iso" "aster-os-$VER-sdcard.img.xz" "aster-os-$VER-virt.img" \
   "aster-$VER-elf.tar.gz" "aster-$VER-linux.tar.gz" "aster-$VER-termux.zip" "aster-os-$VER-src.tar.gz" \
   "aster-sdk-$VER-toolchains.tar.gz" "aster-xing-$VER.tar.gz" "aster-os-$VER-windows-xing.zip" \
+  "aster-os-$VER-linux-xing.tar.gz" \
   > "aster-os-$VER.sha256"
 sha256sum "aster-sdk-$VER-toolchains.tar.gz" "aster-xing-$VER.tar.gz" \
   "aster-xing-$VER-linux.tar.gz" "aster-xing-$VER-windows.zip" "aster-xing-$VER-termux.zip" \
   "aster-xing-$VER-all-platforms.zip" >> "aster-$VER-packages.sha256"
-echo "[DIST] $(ls -lh aster-os-$VER.iso aster-os-$VER-sdcard.img.xz aster-os-$VER-virt.img aster-$VER-elf.tar.gz aster-$VER-linux.tar.gz aster-$VER-termux.zip aster-os-$VER-src.tar.gz aster-sdk-$VER-toolchains.tar.gz aster-xing-$VER.tar.gz aster-os-$VER-windows-xing.zip | awk '{print $9, $5}')"
+echo "[DIST] $(ls -lh aster-os-$VER.iso aster-os-$VER-sdcard.img.xz aster-os-$VER-virt.img aster-$VER-elf.tar.gz aster-$VER-linux.tar.gz aster-$VER-termux.zip aster-os-$VER-src.tar.gz aster-sdk-$VER-toolchains.tar.gz aster-xing-$VER.tar.gz aster-os-$VER-windows-xing.zip aster-os-$VER-linux-xing.tar.gz | awk '{print $9, $5}')"
