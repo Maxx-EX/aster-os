@@ -6,7 +6,7 @@
 # 用法： sh tools/mkdist.sh [版本]
 set -e
 cd "$(dirname "$0")/.."
-VER=${1:-1.0.3}
+VER=${1:-1.0.4}
 export PATH="$HOME/.cargo/bin:$PATH"
 for d in "$HOME/.local/opt/aarch64/bin" "$HOME/.local/opt/dosfstools/sbin" "$HOME/.local/opt/mtools/usr/bin"; do
   [ -d "$d" ] && PATH="$d:$PATH"
