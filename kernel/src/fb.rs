@@ -1880,7 +1880,7 @@ static mut WINS: [Win; NWIN] = [
     // 终端窗退役：桌面终端现在由用户态 aterm 提供，这扇窗只在 `term` 调试时才开
     Win { x: 138, y: 86, w: 748, h: 546, open: false },
     Win { x: 176, y: 78, w: 704, h: 548, open: false },
-    Win { x: 604, y: 424, w: 372, h: 266, open: false },
+    Win { x: 112, y: 50, w: 792, h: 526, open: false },
     // 浏览器：内置，但先收在 dock，点一下"网页"格子就出来
     Win { x: 286, y: 74, w: 676, h: 468, open: false },
 ];
@@ -2503,7 +2503,7 @@ fn draw_body(i: usize, w: Win) {
             draw_term_status(w);
         }
         1 => draw_sys_body(w),
-        2 => draw_net_body(w),
+        2 => crate::wifi::draw(w),
         3 => crate::web::draw(
             (w.x + 12) as u32,
             (w.y + TITLE_H as i32) as u32,
@@ -2649,7 +2649,7 @@ fn num_str(v: u64) -> [u8; 20] {
     b
 }
 
-fn draw_num_ui(x: u32, y: u32, v: u64) -> u32 {
+pub fn draw_num_ui(x: u32, y: u32, v: u64) -> u32 {
     let s = num_str(v);
     let n = s.iter().position(|&c| c == b' ').unwrap_or(20);
     let t = core::str::from_utf8(&s[..n]).unwrap_or("0");

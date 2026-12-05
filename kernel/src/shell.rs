@@ -491,6 +491,41 @@ fn cmd_sim(a: &str) {
     let op = it.next().unwrap_or("");
     let n = |s: Option<&str>| s.and_then(|v| v.parse::<i32>().ok());
     match op {
+        "type" => {
+            let text = a.trim_start_matches("type").trim();
+            let mut count = 0usize;
+            for &b in text.as_bytes() {
+                crate::input::push_char(b);
+                count += 1;
+            }
+            println!("  [SIM] 注入 {} 个字符", count);
+        }
+        "key" => {
+            let name = it.next().unwrap_or("");
+            let code = match name {
+                "enter" | "return" => b'\n',
+                "backspace" | "bs" => 0x08,
+                "tab" => b'\t',
+                "esc" => 0x1b,
+                "space" => b' ',
+                "delete" | "del" => 0x7f,
+                "up" => 0x90,
+                "down" => 0x91,
+                "left" => 0x92,
+                "right" => 0x93,
+                "home" => 0x94,
+                "end" => 0x95,
+                "pageup" => 0x96,
+                "pagedown" => 0x97,
+                _ => 0,
+            };
+            if code != 0 {
+                crate::input::push_char(code);
+                println!("  [SIM] 注入按键 {}", name);
+            } else {
+                println!("  用法: sim key enter|backspace|tab|esc|space|delete|up|down|left|right|home|end");
+            }
+        }
         "move" => match (n(it.next()), n(it.next())) {
             (Some(x), Some(y)) => {
                 crate::input::inject_move_to(x, y);
@@ -890,11 +925,11 @@ fn cmd_help() {
     println!("  libc      AsterLibc 冒烟（printf/malloc/string/pthread，ELF 载入）");
     println!("  gfx       重绘图形界面（ramfb / VNC 远程可见）");
     println!("  net       网络状态（virtio-net / IP / DNS / 收发计数）");
-    println!("  wifi     无线状态（后端 / SDHCI / SDIO），wifi scan 扫 AP");
+    println!("  wifi     无线状态（后端 / SDHCI / SDIO），wifi scan 扫 AP，wifi demo 看界面");
     println!("  fetch    从网络取一个文件落到 AsterFS，例: fetch 10.0.2.2:8088/a.txt a.txt");
     println!("  dhcp      DHCP 自动取地址（DISCOVER→OFFER→REQUEST→ACK）");
     println!("  dns <名>  查 A 记录，例: dns example.com");
-    println!("  wifi      无线网现状（无 802.11 硬件，WIFI-1 未开工）");
+    println!("  wifi      无线桌面：扫描、选网、输密码；真机驱动仍待 SDIO/WPA2 打通");
     println!("  web       内置浏览器：web / web home / web <ip:port/path> / web scroll up|down|top");
     println!("  date      当前时间（固定 Asia/Shanghai）");
     println!("  tz        时区详情（UTC+8 / 无夏令时）");
@@ -929,7 +964,7 @@ fn cmd_help() {
     println!("  bootframe <ms>  把动画某一时刻静态画出来（取证用）");
     println!("  ex        Extreme 权限（等同安卓 root，提示符变 #）");
     println!("  ex off    关闭 Extreme 权限");
-    println!("  sim       sim move x y | sim click x y | sim drag x1 y1 x2 y2（无头交互）
+    println!("  sim       sim move/click/drag/type/key（无头交互）
   in        输入设备诊断（键盘/鼠标事件数、修饰键、滚轮）
   aup <f>   校验 AUP1 更新包：长度 / CRC32 / EX3 指纹");
     println!("  wins      多窗口状态（位置/层序/焦点）");
@@ -1337,22 +1372,28 @@ pub fn run() -> ! {
                 println!("  串口留证据，屏幕（如果有）画一张红屏，然后不再回来");
                 panic!("shell 手动触发内核 panic");
             },
-            "wifi" | "wifi scan" | "wifi status" => {
+            "wifi" | "wifi status" | "wifi scan" | "wifi demo" | "wifi disconnect" => {
                 let st = crate::wifi::probe();
                 println!("  后端      : {}", crate::wifi::backend_name(st.backend));
+                println!("  状态      : {}", crate::wifi::state_text());
                 println!("  SDHCI     : {}", crate::sdhci::status_text());
                 println!("  SDIO 卡   : {}", if st.sdio_card { "CMD5 有应答" } else { "无应答（没有卡/没有控制器）" });
                 println!("  进度      : {}", crate::wifi::phase_text(crate::wifi::phase()));
                 if line == "wifi scan" {
-                    let mut buf: [(&str, i16); 8] = [("", 0); 8];
-                    let n = crate::wifi::scan(&mut buf);
+                    let n = crate::wifi::scan_aps();
                     if n == 0 {
                         println!("  扫描      : 0 个 AP（没有驱动，不编造热点）");
                     } else {
-                        for i in 0..n {
-                            println!("  AP        : {:<16} {} dBm", buf[i].0, buf[i].1);
-                        }
+                        println!("  扫描      : {} 个 AP（演示数据仅用于界面验收）", n);
                     }
+                }
+                if line == "wifi demo" {
+                    crate::wifi::enable_demo();
+                    println!("  演示模式  : 已载入示例热点；不会真实联网");
+                }
+                if line == "wifi disconnect" {
+                    crate::wifi::disconnect();
+                    println!("  已断开    : 无线连接状态已清空");
                 }
                 if crate::board::ACTIVE.emmc.is_none() {
                     println!("  QEMU virt : 没有 EMMC / SDIO，无线只能等真机验证");
@@ -2800,7 +2841,7 @@ fn cmd_pkg(a: &str) {
                     println!("  来源      : 远程安装，字节与 ASEPKG1 头自洽");
                 } else {
                     println!("  版本      : {}   （索引占位）", p.ver);
-                    println!("  包体      : {} 字节（索引内嵌占位体）", p.blob.len().saturating_sub(40));
+                    println!("  包体      : {} 字节（96 字节头 + {} 字节占位体）", p.blob.len(), p.blob.len().saturating_sub(96));
                 }
                 println!("  分类      : {}", p.cat);
                 println!("  说明      : {}", p.desc);

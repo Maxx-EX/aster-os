@@ -2,11 +2,11 @@
 """生成 Aster 包（.ase）与内核侧索引表 kernel/src/pkgidx.rs。
 
 这不是"把 Python 编译进来"——Aster 还没有 ELF 加载器与动态链接。
-这里做的是**包格式与安装链路**：144 字节头 + 48 字节占位程序体，
+这里做的是**包格式与安装链路**：96 字节头 + 按包名生成的可变长占位程序体，
 用来验证 pkg 索引 / 分类 / 搜索 / 落盘 / ls 可见这条完整通路。
-真正的包体要等 PKG-2（HTTP 客户端 + 签名校验 + 依赖解析）。
+占位体不是可运行应用；真正的包体由官方仓库 / pkg get 下载并校验。
 
-头布局（144 字节）：
+头布局（96 字节）：
   0   8  魔数 "ASEPKG1\\0"
   8  16  包名        (ASCII，补零)
  24  12  版本号
@@ -14,7 +14,7 @@
  40   4  CRC32       (LE u32)
  44   8  分类        (lang/build/vcs/net/edit/sys/db/media/sec/android)
  52  44  一行描述    (UTF-8 截断到 44 字节)
- 96  48  包体（占位）
+ 96  ... 包体（占位，长度随包名稳定变化）
 
 加包只改下面的 PKGS 列表，然后重跑本脚本并重编内核。
 """
@@ -325,11 +325,30 @@ CATS = [
 
 MAGIC = b"ASEPKG1\x00"
 HDR = 96
-BODY = 48
+
+
+def body_size(name):
+    # 同一包名每次生成同样大小；不同包不再全部挤成 48 字节。
+    # 占位体保持小体积，避免 310 个内嵌资源把引导 ELF 撑到与内核搬运区重叠。
+    return 256 + (zlib.crc32(name.encode("utf-8")) % 384)
 
 
 def build(name, ver, cat, desc):
-    body = bytes(((ord(name[i % len(name)]) ^ (i * 7)) & 0xFF) for i in range(BODY))
+    target = body_size(name)
+    note = (
+        "ASTER PLACEHOLDER PACKAGE\n"
+        f"name={name}\n"
+        f"version={ver}\n"
+        f"category={cat}\n"
+        f"note={desc}\n"
+        "This body validates ASEPKG1 layout and install flow; it is not an executable app.\n"
+    ).encode("utf-8")
+    body = bytearray(note[:target])
+    seed = name.encode("utf-8")
+    while len(body) < target:
+        i = len(body)
+        body.append((seed[i % len(seed)] ^ (i * 7)) & 0xFF)
+    body = bytes(body)
     head = bytearray()
     head += MAGIC
     head += name.encode().ljust(16, b"\x00")
@@ -377,7 +396,7 @@ def gen_rust(path):
             '    PkgEnt { name: "%s", ver: "%s", cat: "%s", size: %d, '
             'desc: "%s（占位包体）", path: "%s", blob: '
             'include_bytes!("../../assets/pkg/%s.ase") },'
-            % (name, ver, cat, HDR + BODY, desc, disk_name(name), name)
+            % (name, ver, cat, HDR + body_size(name), desc, disk_name(name), name)
         )
     out.append("];")
     out.append("")
@@ -399,8 +418,10 @@ for name, ver, cat, desc in PKGS:
 gen_rust(os.path.join("kernel", "src", "pkgidx.rs"))
 
 cnt = {}
-for _, _, c, _ in PKGS:
+sizes = []
+for name, _, c, _ in PKGS:
     cnt[c] = cnt.get(c, 0) + 1
-print(f"{len(PKGS)} 个包 → {out}/（每个 {HDR + BODY} 字节）")
+    sizes.append(HDR + body_size(name))
+print(f"{len(PKGS)} 个包 → {out}/（{min(sizes)}–{max(sizes)} 字节，可变长占位体）")
 print("分类：" + "  ".join(f"{k}={v}" for k, v in cnt.items()))
 print("索引表：kernel/src/pkgidx.rs")

@@ -846,6 +846,15 @@ fn pg_cat_name() -> &'static str {
     }
 }
 
+fn pkg_cat_short(cat: &str) -> &'static str {
+    for (i, (key, _)) in crate::pkgidx::CATS.iter().enumerate() {
+        if *key == cat {
+            return CAT_SHORT[i.min(CAT_SHORT.len() - 1)];
+        }
+    }
+    "其他"
+}
+
 fn num_s(n: usize) -> ([u8; 8], usize) {
     let mut b = [b'0'; 8];
     let mut d = 1usize;
@@ -862,6 +871,25 @@ fn num_s(n: usize) -> ([u8; 8], usize) {
         v /= 10;
     }
     (b, d)
+}
+
+fn pkg_size_text(n: usize, out: &mut [u8; 16]) -> &str {
+    let (b, d) = num_s(n);
+    let mut k = 0;
+    for i in 0..d {
+        out[k] = b[i];
+        k += 1;
+    }
+    if n < 1024 {
+        out[k] = b' ';
+        out[k + 1] = b'B';
+        k += 2;
+    } else {
+        out[k] = b'K';
+        out[k + 1] = b'B';
+        k += 2;
+    }
+    core::str::from_utf8(&out[..k]).unwrap_or("?")
 }
 
 fn draw_pkg(w: fb::Win, x: u32, y: &mut u32) {
@@ -907,7 +935,7 @@ fn draw_pkg(w: fb::Win, x: u32, y: &mut u32) {
     fb::draw_text_ui((rx - 52) as u32, (ty + 6) as u32, ps, crate::theme::DIM);
 
     // 分类 chips：一行 12 个（全部 + 11 类）
-    let qy = ty + 38;
+    let qy = ty + 34;
     let qw = 40u32;
     let gap = 2i32;
     for i in 0..12 {
@@ -918,8 +946,13 @@ fn draw_pkg(w: fb::Win, x: u32, y: &mut u32) {
     }
 
     // 列表
-    let ly = qy + 36;
+    let ly = qy + 50;
     let lw = 528u32;
+    fb::draw_text_ui(x + 22, (ly - 16) as u32, "名称", crate::theme::DIM);
+    fb::draw_text_ui(x + 150, (ly - 16) as u32, "版本", crate::theme::DIM);
+    fb::draw_text_ui(x + 238, (ly - 16) as u32, "分类", crate::theme::DIM);
+    fb::draw_text_ui(x + 310, (ly - 16) as u32, "大小", crate::theme::DIM);
+    fb::draw_text_ui(x + 480, (ly - 16) as u32, "状态", crate::theme::DIM);
     let cat = unsafe { PG_CAT };
     let only = unsafe { PG_TAB == 1 };
     let top = unsafe { PG_TOP };
@@ -939,8 +972,11 @@ fn draw_pkg(w: fb::Win, x: u32, y: &mut u32) {
         }
         fb::circle((x + 8) as i32, ry + 10, 4, if on_i { crate::theme::OK } else { 0x3a4048 }, 255);
         fb::draw_text_ui(x + 22, (ry + 3) as u32, p.name, if on_i { crate::theme::TEXT } else { crate::theme::SUB });
-        fb::draw_text_ui(x + 196, (ry + 3) as u32, p.ver, crate::theme::DIM);
-        fb::draw_text_ui(x + 286, (ry + 3) as u32, crate::shell::pkg_cat_cn(&p.cat), crate::theme::MUTED);
+        fb::draw_text_ui(x + 150, (ry + 3) as u32, p.ver, crate::theme::DIM);
+        fb::draw_text_ui(x + 238, (ry + 3) as u32, pkg_cat_short(&p.cat), crate::theme::MUTED);
+        let mut size_buf = [0u8; 16];
+        let size_s = pkg_size_text(p.blob.len(), &mut size_buf);
+        fb::draw_text_ui(x + 310, (ry + 3) as u32, size_s, crate::theme::MUTED);
         crate::theme::tag(
             (x + lw - 48) as i32,
             ry + 4,
@@ -951,7 +987,7 @@ fn draw_pkg(w: fb::Win, x: u32, y: &mut u32) {
 
     // 底部
     let by = (w.y + 510) as u32;
-    fb::draw_text_ui(x, by, "点行装/卸 · ↑↓翻页 · 点分类换组", crate::theme::DIM);
+    fb::draw_text_ui(x, by, "点行装/卸 · ↑↓翻页 · 点分类换组 · 本地为占位包", crate::theme::DIM);
     let msg = unsafe { PG_MSG };
     if !msg.is_empty() {
         fb::draw_text_ui(x, by + 18, brief(msg, 40), crate::theme::OK);
@@ -961,7 +997,7 @@ fn draw_pkg(w: fb::Win, x: u32, y: &mut u32) {
 /// 包页命中
 fn pkg_click(x: i32, y: i32, w: fb::Win) {
     let cx = w.x + NAV_X + NAV_W + 18;
-    let ty = w.y + 56 + 34 - 4 + 66; // 与 draw 里一致：section 起点 56，卡片 y0-4，再 +66
+    let ty = w.y + 82 + 66; // 与 draw 里一致：section 返回 w.y+86，卡片再上移 4px
     if y >= ty && y <= ty + 28 {
         if x >= cx && x <= cx + 68 {
             unsafe { PG_TAB = 0; PG_TOP = 0; PG_SEL = 0; PG_MSG = "" };
@@ -985,7 +1021,7 @@ fn pkg_click(x: i32, y: i32, w: fb::Win) {
         return;
     }
     // 分类 chips
-    let qy = ty + 38;
+    let qy = ty + 34;
     if y >= qy && y <= qy + 26 {
         let qw = 40;
         for i in 0..12 {
@@ -1003,7 +1039,7 @@ fn pkg_click(x: i32, y: i32, w: fb::Win) {
         return;
     }
     // 行
-    let ly = qy + 36;
+    let ly = qy + 50;
     if y >= ly && y < ly + (PG_ROWS as i32) * PG_ROWH {
         let r = ((y - ly) / PG_ROWH) as usize;
         let idx = match crate::shell::pkg_nth(unsafe { PG_CAT }, unsafe { PG_TAB == 1 }, unsafe { PG_TOP } + r) {
@@ -1012,7 +1048,7 @@ fn pkg_click(x: i32, y: i32, w: fb::Win) {
         };
         unsafe { PG_SEL = r };
         match crate::shell::pkg_toggle(idx) {
-            Ok(true) => unsafe { PG_MSG = "已装入 · 144 字节落盘" },
+            Ok(true) => unsafe { PG_MSG = "已装入 · 占位包已落盘" },
             Ok(false) => unsafe { PG_MSG = "已卸载 · 文件保留" },
             Err(_) => unsafe { PG_MSG = "写盘失败 · 先 fmt+mkfs" },
         }

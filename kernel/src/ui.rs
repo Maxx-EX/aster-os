@@ -76,6 +76,11 @@ pub fn tick() {
         }
     }
 
+    // 网络窗的 Wi-Fi 密码框聚焦时，字符先交给 Wi-Fi 状态机
+    if fb::focus() == 2 && crate::wifi::editing() && handle_wifi_keys() {
+        want = true;
+    }
+
     // APK 帧回调：30ms 一拍，交给 dex 跑 Main.frame()V，跑完就重绘
     if crate::shell::app_active() {
         let now = timer::now_ms();
@@ -136,6 +141,23 @@ fn handle_lab_keys() -> bool {
             // 输入框没聚焦时打回字符环，让终端/内核 shell 照常收
             input::push_char(c);
             break;
+        }
+    }
+    want
+}
+
+/// 网络窗 Wi-Fi 密码输入：退格、回车和可打印字符都由 wifi 模块消费
+fn handle_wifi_keys() -> bool {
+    let mut want = false;
+    while let Some(c) = input::read_char() {
+        crate::wifi::key(c);
+        want = true;
+    }
+    if want {
+        // 密码圆点、连接状态和错误文案都在网络窗层内；只触发整屏重绘不会重贴旧层。
+        fb::layer_invalidate(2);
+        if !crate::wifi::editing() {
+            crate::kb::set_open(false);
         }
     }
     want
@@ -366,6 +388,44 @@ fn handle_mouse() -> bool {
                             }
                         }
                         fb::layer_invalidate(1);
+                        crate::ui::redraw();
+                        crate::cursor::invalidate();
+                        want = true;
+                        continue;
+                    }
+                }
+                // 网络窗：Wi-Fi 扫描、选热点、密码框和连接按钮
+                if i == 2 {
+                    if let Some(a) = crate::wifi::hit(w0, x, y) {
+                        match a {
+                            crate::wifi::Act::Scan => {
+                                crate::wifi::start_scan();
+                                crate::kb::set_open(false);
+                            }
+                            crate::wifi::Act::Select(n) => {
+                                crate::wifi::select(n);
+                                if crate::wifi::editing() {
+                                    crate::kb::set_open(true);
+                                } else {
+                                    crate::kb::set_open(false);
+                                }
+                            }
+                            crate::wifi::Act::EditPwd => {
+                                crate::wifi::begin_password();
+                                crate::kb::set_open(true);
+                            }
+                            crate::wifi::Act::TogglePwd => crate::wifi::toggle_show(),
+                            crate::wifi::Act::Connect => {
+                                crate::wifi::connect();
+                                crate::kb::set_open(false);
+                            }
+                            crate::wifi::Act::Cancel => {
+                                crate::wifi::cancel();
+                                crate::kb::set_open(false);
+                            }
+                            crate::wifi::Act::Disconnect => crate::wifi::disconnect(),
+                        }
+                        fb::layer_invalidate(2);
                         crate::ui::redraw();
                         crate::cursor::invalidate();
                         want = true;
