@@ -2,8 +2,8 @@
 # Aster OS v1.0.6 Termux 专用安装器
 # 用法：
 #   sh termux-install.sh all        # 安装 Aster OS QEMU 运行包 + 星语工具链（默认）
-#   sh termux-install.sh os        # 只安装 Aster OS Termux 运行包
-#   sh termux-install.sh xing      # 只安装星语工具链
+#   sh termux-install.sh os          # 只安装 Aster OS Termux 运行包
+#   sh termux-install.sh xing        # 只安装星语工具链
 #   ASTER_SKIP_PKG=1 sh termux-install.sh all   # 跳过 pkg 依赖安装
 set -eu
 
@@ -22,6 +22,13 @@ XING_DIR="$OPT_DIR/aster-xing"
 BASE_URL="https://github.com/Maxx-EX/aster-os/releases/download/v$VER"
 SCRIPT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 MODE="${1:-all}"
+
+REQUIRED_FAILED=0
+OPTIONAL_FAILED=0
+PKG_SKIPPED=0
+if [ "${ASTER_SKIP_PKG:-0}" = "1" ]; then
+  PKG_SKIPPED=1
+fi
 
 usage() {
   cat <<'EOF'
@@ -67,23 +74,55 @@ qemu_present() {
   pkg_is_installed qemu-system-aarch64-headless
 }
 
-pkg_ensure() {
-  if [ "${ASTER_SKIP_PKG:-0}" = "1" ]; then
+apt_fix_broken() {
+  if command -v apt-get >/dev/null 2>&1; then
+    apt-get -f install -y || true
+  elif command -v apt >/dev/null 2>&1; then
+    apt -f install -y || true
+  fi
+}
+
+pkg_update() {
+  [ "$PKG_SKIPPED" = "1" ] && return 0
+  command -v pkg >/dev/null 2>&1 || return 0
+  echo "[termux-install] pkg update"
+  pkg update -y || echo "WARN: pkg update failed; continuing with existing package lists" >&2
+}
+
+ensure_qemu() {
+  if qemu_present; then
+    echo "[termux-install] QEMU already present; skip full/headless variant install"
+    return 0
+  fi
+  if [ "$PKG_SKIPPED" = "1" ]; then
+    echo "[termux-install] ASTER_SKIP_PKG=1; skip QEMU installation"
     return 0
   fi
   if ! command -v pkg >/dev/null 2>&1; then
-    echo "WARN: pkg not found; install dependencies manually: $*" >&2
+    echo "ERROR: pkg not found; install qemu-system-aarch64 or qemu-system-aarch64-headless manually" >&2
+    return 1
+  fi
+
+  pkg_update
+  if pkg install -y qemu-system-aarch64-headless; then
+    return 0
+  fi
+  echo "WARN: headless QEMU install failed; trying qemu-system-aarch64" >&2
+  if pkg install -y qemu-system-aarch64; then
     return 0
   fi
 
+  echo "WARN: QEMU install failed; trying apt --fix-broken and retry" >&2
+  apt_fix_broken
+  if pkg install -y qemu-system-aarch64-headless; then
+    return 0
+  fi
+  pkg install -y qemu-system-aarch64
+}
+
+ensure_required() {
   missing=""
   for pkg in "$@"; do
-    if [ "$pkg" = "qemu-system-aarch64-headless" ] || [ "$pkg" = "qemu-system-aarch64" ]; then
-      if qemu_present; then
-        echo "[termux-install] QEMU already present; skip $pkg"
-        continue
-      fi
-    fi
     if pkg_is_installed "$pkg"; then
       echo "[termux-install] $pkg already installed"
     else
@@ -92,14 +131,51 @@ pkg_ensure() {
   done
 
   if [ -z "$missing" ]; then
-    echo "[termux-install] requested packages are already present"
+    echo "[termux-install] required packages are already present"
+    return 0
+  fi
+  if [ "$PKG_SKIPPED" = "1" ]; then
+    echo "[termux-install] ASTER_SKIP_PKG=1; skip required packages:$missing"
+    return 0
+  fi
+  if ! command -v pkg >/dev/null 2>&1; then
+    echo "ERROR: pkg not found; install required packages manually:$missing" >&2
+    return 1
+  fi
+
+  pkg_update
+  if pkg install -y $missing; then
     return 0
   fi
 
-  echo "[termux-install] pkg update"
-  pkg update -y || echo "WARN: pkg update failed; continuing with existing package lists" >&2
-  echo "[termux-install] pkg install$missing"
-  pkg install -y $missing || echo "WARN: pkg install failed for:$missing" >&2
+  echo "WARN: pkg install failed; trying apt --fix-broken install" >&2
+  apt_fix_broken
+  pkg install -y $missing
+}
+
+ensure_optional() {
+  if [ "$PKG_SKIPPED" = "1" ]; then
+    echo "[termux-install] ASTER_SKIP_PKG=1; skip optional packages"
+    return 0
+  fi
+  if ! command -v pkg >/dev/null 2>&1; then
+    echo "WARN: pkg not found; optional packages skipped: $*" >&2
+    return 0
+  fi
+
+  pkg_update
+  for pkg in "$@"; do
+    if pkg_is_installed "$pkg"; then
+      echo "[termux-install] optional $pkg already installed"
+      continue
+    fi
+    if pkg install -y "$pkg"; then
+      echo "[termux-install] optional $pkg installed"
+    else
+      echo "WARN: optional $pkg failed; CLI/ZIP installation can continue without it" >&2
+      OPTIONAL_FAILED=1
+    fi
+  done
 }
 
 download_asset() {
@@ -138,19 +214,65 @@ extract_zip_to() {
   trap - EXIT HUP INT TERM
 }
 
-link_bin() {
-  target="$1"
-  link="$2"
+make_wrapper() {
+  name="$1"
+  target="$2"
   mkdir -p "$BIN_DIR"
-  ln -sfn "$target" "$link"
+  # deb postinst 可能已经创建同名符号链接；先删除，避免 cat 顺着链接覆盖真实启动脚本。
+  rm -f "$BIN_DIR/$name"
+  cat > "$BIN_DIR/$name" <<EOF
+#!/data/data/com.termux/files/usr/bin/sh
+exec "$target" "\$@"
+EOF
+  chmod 755 "$BIN_DIR/$name"
+}
+
+install_local_deb() {
+  deb="$1"
+  [ -f "$deb" ] || return 1
+  echo "[termux-install] install local package: $deb"
+  if command -v pkg >/dev/null 2>&1; then
+    if pkg install -y "$deb"; then
+      return 0
+    fi
+    echo "WARN: pkg install failed; trying apt --fix-broken install" >&2
+    apt_fix_broken
+    pkg install -y "$deb"
+    return $?
+  fi
+  if command -v apt-get >/dev/null 2>&1; then
+    apt-get install -y "$deb"
+    return $?
+  fi
+  if command -v apt >/dev/null 2>&1; then
+    apt install -y "$deb"
+    return $?
+  fi
+  echo "ERROR: pkg/apt not found; cannot resolve local deb dependencies. Do not use dpkg -i --force-depends." >&2
+  return 1
 }
 
 install_os() {
   echo "[termux-install] Aster OS Termux runtime -> $OS_DIR"
+  local_deb="$SCRIPT_DIR/aster-os-termux_${VER}_aarch64.deb"
+  if [ -f "$local_deb" ]; then
+    if install_local_deb "$local_deb"; then
+      make_wrapper aster-os "$OS_DIR/termux-run.sh"
+      make_wrapper aster "$OS_DIR/termux-run.sh"
+      echo "[termux-install] done. Run: aster-os or aster"
+      echo "[termux-install] VNC: 127.0.0.1:5901; serial log: /sdcard/aster.log"
+    else
+      REQUIRED_FAILED=1
+    fi
+    return 0
+  fi
+
   if qemu_present; then
     echo "[termux-install] detected existing QEMU; skip the conflicting QEMU variant"
   fi
-  pkg_ensure python unzip qemu-system-aarch64-headless
+  ensure_qemu || REQUIRED_FAILED=1
+  ensure_required python unzip || REQUIRED_FAILED=1
+
   mkdir -p "$OS_DIR"
   if [ -f "$SCRIPT_DIR/aster-boot.elf" ]; then
     cp -a "$SCRIPT_DIR/." "$OS_DIR/"
@@ -161,14 +283,31 @@ install_os() {
     rm -f "$tmp_zip"
   fi
   chmod +x "$OS_DIR/termux-run.sh"
-  link_bin "$OS_DIR/termux-run.sh" "$BIN_DIR/aster-os"
-  echo "[termux-install] done. Run: aster-os"
+  make_wrapper aster-os "$OS_DIR/termux-run.sh"
+  make_wrapper aster "$OS_DIR/termux-run.sh"
+  echo "[termux-install] done. Run: aster-os or aster"
   echo "[termux-install] VNC: 127.0.0.1:5901; serial log: /sdcard/aster.log"
 }
 
 install_xing() {
   echo "[termux-install] Xingyu toolchain -> $XING_DIR"
-  pkg_ensure python clang binutils
+  local_deb="$SCRIPT_DIR/aster-xing_${VER}_aarch64.deb"
+  if [ -f "$local_deb" ]; then
+    if install_local_deb "$local_deb"; then
+      make_wrapper xing "$XING_DIR/xing"
+      make_wrapper aster-xing "$XING_DIR/xing"
+      echo "[termux-install] done. Run: xing run examples/hello.xn"
+    else
+      REQUIRED_FAILED=1
+    fi
+    return 0
+  fi
+
+  ensure_required python || REQUIRED_FAILED=1
+  # clang/binutils/python-tk are optional for the Python CLI; a repository conflict
+  # must not block the core Xingyu toolchain installation.
+  ensure_optional clang binutils python-tk
+
   mkdir -p "$XING_DIR"
   if [ -f "$SCRIPT_DIR/xing.py" ]; then
     cp -a "$SCRIPT_DIR/." "$XING_DIR/"
@@ -179,8 +318,8 @@ install_xing() {
     rm -f "$tmp_zip"
   fi
   chmod +x "$XING_DIR/xing" "$XING_DIR/termux-xing.sh"
-  link_bin "$XING_DIR/xing" "$BIN_DIR/xing"
-  link_bin "$XING_DIR/xing" "$BIN_DIR/aster-xing"
+  make_wrapper xing "$XING_DIR/xing"
+  make_wrapper aster-xing "$XING_DIR/xing"
   echo "[termux-install] done. Run: xing run examples/hello.xn"
   echo "[termux-install] Graphical editor needs python-tk; CLI works without it."
 }
@@ -202,4 +341,22 @@ case "$MODE" in
     ;;
 esac
 
-echo "[termux-install] complete. PREFIX=$PREFIX"
+if [ "$REQUIRED_FAILED" = "1" ]; then
+  echo "" >&2
+  echo "ERROR: required dependencies or local deb installation failed." >&2
+  echo "Do not use 'dpkg -i --force-depends'; it can leave a broken package database." >&2
+  echo "Try these commands in order, then rerun the installer:" >&2
+  echo "  pkg update" >&2
+  echo "  pkg upgrade -y" >&2
+  echo "  apt --fix-broken install -y" >&2
+  echo "  pkg install -y python unzip qemu-system-aarch64-headless" >&2
+  exit 1
+fi
+
+if [ "$PKG_SKIPPED" = "1" ]; then
+  echo "[termux-install] complete with ASTER_SKIP_PKG=1; ensure python/unzip/QEMU are installed manually."
+elif [ "$OPTIONAL_FAILED" = "1" ]; then
+  echo "[termux-install] complete with optional package warnings; core CLI/runtime files were installed."
+else
+  echo "[termux-install] complete. PREFIX=$PREFIX"
+fi

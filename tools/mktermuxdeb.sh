@@ -54,6 +54,18 @@ Description: Aster OS Xingyu toolchain for Termux
  The package installs under $PREFIX/opt/aster-xing and provides xing.
 EOF
 
+cat > "$STAGE/xing/DEBIAN/postinst" <<'EOF'
+#!/data/data/com.termux/files/usr/bin/sh
+set -e
+PREFIX=/data/data/com.termux/files/usr
+mkdir -p "$PREFIX/bin"
+for name in xing aster-xing; do
+  ln -sfn "$PREFIX/opt/aster-xing/xing" "$PREFIX/bin/$name"
+done
+chmod 755 "$PREFIX/opt/aster-xing/xing" "$PREFIX/opt/aster-xing/termux-xing.sh"
+EOF
+chmod 755 "$STAGE/xing/DEBIAN/postinst"
+
 dpkg-deb --root-owner-group -b "$STAGE/xing" "$DIST/aster-xing_${VER}_aarch64.deb"
 
 # 2) Aster OS Termux QEMU 运行包 deb
@@ -61,9 +73,11 @@ OS_ROOT="$STAGE/os$PREFIX/opt/aster-os"
 OS_BIN="$STAGE/os$PREFIX/bin"
 mkdir -p "$OS_ROOT" "$OS_BIN"
 cp -a "$OS_SRC/." "$OS_ROOT/"
+cp tools/termux-run.sh "$OS_ROOT/termux-run.sh"
 cp packaging/termux-install.sh "$OS_ROOT/install-termux.sh"
 chmod 755 "$OS_ROOT/install-termux.sh" "$OS_ROOT/termux-run.sh"
 ln -sfn "../opt/aster-os/termux-run.sh" "$OS_BIN/aster-os"
+ln -sfn "../opt/aster-os/termux-run.sh" "$OS_BIN/aster"
 
 cat > "$STAGE/os/DEBIAN/control" <<EOF
 Package: aster-os-termux
@@ -78,8 +92,20 @@ Homepage: https://github.com/Maxx-EX/aster-os
 Description: Aster OS QEMU runtime for Termux
  Aster OS ARM64 boot payload, AsterFS data image, Termux QEMU launcher,
  VNC instructions, Xingyu sources and prebuilt .asp applications.
- The package installs under $PREFIX/opt/aster-os and provides aster-os.
+ The package installs under $PREFIX/opt/aster-os and provides aster-os and aster.
 EOF
+
+cat > "$STAGE/os/DEBIAN/postinst" <<'EOF'
+#!/data/data/com.termux/files/usr/bin/sh
+set -e
+PREFIX=/data/data/com.termux/files/usr
+mkdir -p "$PREFIX/bin"
+for name in aster-os aster; do
+  ln -sfn "$PREFIX/opt/aster-os/termux-run.sh" "$PREFIX/bin/$name"
+done
+chmod 755 "$PREFIX/opt/aster-os/termux-run.sh"
+EOF
+chmod 755 "$STAGE/os/DEBIAN/postinst"
 
 dpkg-deb --root-owner-group -b "$STAGE/os" "$DIST/aster-os-termux_${VER}_aarch64.deb"
 

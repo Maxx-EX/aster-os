@@ -2,7 +2,16 @@
 # Aster OS Termux 启动脚本：qemu-system-aarch64 或 qemu-system-aarch64-headless 均可
 # 手机上查看画面：安装 VNC Viewer，连接 127.0.0.1:5901。
 set -e
-SCRIPT_DIR=$(cd "$(dirname "$0")" && pwd)
+SCRIPT_PATH=$0
+while [ -L "$SCRIPT_PATH" ]; do
+  SCRIPT_DIR=$(cd -P "$(dirname "$SCRIPT_PATH")" 2>/dev/null && pwd)
+  LINK_TARGET=$(readlink "$SCRIPT_PATH")
+  case "$LINK_TARGET" in
+    /*) SCRIPT_PATH=$LINK_TARGET ;;
+    *) SCRIPT_PATH=$SCRIPT_DIR/$LINK_TARGET ;;
+  esac
+done
+SCRIPT_DIR=$(cd -P "$(dirname "$SCRIPT_PATH")" && pwd)
 if [ -f "$SCRIPT_DIR/aster-boot.elf" ]; then
   cd "$SCRIPT_DIR"
 else

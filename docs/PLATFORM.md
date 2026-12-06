@@ -66,7 +66,7 @@ pkg install ./aster-xing_1.0.6_aarch64.deb
 pkg install ./aster-os-termux_1.0.6_aarch64.deb
 ```
 
-OS deb 使用 `qemu-system-aarch64-headless | qemu-system-aarch64` 替代依赖，已安装任一 QEMU 变体时不会强制安装互斥版本。若 `pkg` 不接受本地 deb 路径，改用 `apt install ./<包名>.deb`；旧包仍报冲突且 QEMU 命令已存在时，可先 `dpkg -i ./aster-os-termux_1.0.6_aarch64.deb`。手动 ZIP 方式：
+OS deb 使用 `qemu-system-aarch64-headless | qemu-system-aarch64` 替代依赖，已安装任一 QEMU 变体时不会强制安装互斥版本。若 `pkg` 不接受本地 deb 路径，改用 `apt install ./<包名>.deb`；不要使用 `dpkg -i --force-depends` 强装旧包。若 `pkg install python clang binutils` 因 Python 版本冲突失败，先执行 `pkg update && pkg upgrade -y` 和 `apt --fix-broken install -y`，再重跑安装器；`clang/binutils/python-tk` 为可选依赖，失败不阻塞 CLI。手动 ZIP 方式：
 
 ```sh
 unzip aster-xing-1.0.6-termux.zip
@@ -74,7 +74,7 @@ cd aster-xing-1.0.6
 sh termux-xing.sh run examples/hello.xn
 ```
 
-安装后可使用 `aster-os` 启动 QEMU/VNC，使用 `xing run/check/compile/lexicon` 操作星语。图形编辑器需要 `python-tk`；无 Tk 环境时使用命令行。
+安装后可使用 `aster` 或 `aster-os` 启动 QEMU/VNC，使用 `xing run/check/compile/lexicon` 操作星语。图形编辑器需要 `python-tk`；无 Tk 环境时使用命令行。
 
 ## ISO 与 IMG 的边界
 
@@ -89,4 +89,6 @@ sh termux-xing.sh run examples/hello.xn
 - `docs/XUI.md`：星芒 UI 布局语言。
 - `docs/XING-LEXICON.md`：766 个词法符号目录。
 - `docs/SDK.md`：完整 SDK 布局与构建方式。
+- `docs/PHONE_UI_REQUIREMENTS.md`：Aster Phone 手机 UI 布局、玻璃、设置页与动效要求。
+- `docs/ECOSYSTEM_REQUIREMENTS.md`：星语/XUI、包格式、商店、文件、通知、安全、Termux 与发布生态要求。
 - `termux-run/TERMUX.md`：Termux + QEMU + VNC 运行说明。
