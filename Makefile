@@ -760,7 +760,7 @@ run-sock: image
 
 # 非交互冒烟测试：跳过 3 秒菜单，进内核跑命令，逐项断言
 test: image img
-	@printf '\nhelp\nex3\ndl\nex\ndl info\ndev\nrun\nslp\nfork\ncow\nexecd\nwaitz\nthrd\nlibc\nrunp\nrunf\nsched\nhash\niso\napk2 dex\ndex hello\ndex run\ndex big\ndex str\ndex poly\nxce\nxce run\nupdate check\npkg list\npkg info git\ntz\nwifi\nwifi scan\nweb\nweb scroll down\ndhcp\ndns example.com\nwhoami\nusers\npasswd\nsu root\napp start\napp step\napp step\napp stop\nhalt\n' | timeout 60 \
+	@printf '\nhelp\nex3\ndl\nex\ndl info\ndev\nrun\nslp\nfork\ncow\nexecd\nwaitz\nthrd\nlibc\nrunp\nrunf\nsched\nhash\niso\napk2 dex\ndex hello\ndex run\ndex big\ndex str\ndex poly\nxce\nxce run\nupdate check\npkg list\npkg info git\ntz\nwifi\nwifi scan\nweb\nweb text\nweb scroll down\ndhcp\ndns example.com\nwhoami\nusers\npasswd\nsu root\napp start\napp step\napp step\napp stop\nhalt\n' | timeout 60 \
 	    $(QEMU) -M virt -cpu cortex-a72 -m 512M -nographic -kernel $(BOOT_ELF) \
 	    | tee $(B)/test.log
 	@grep -q "Aster 内核已接管" $(B)/test.log && echo "[TEST] PASS 内核接管" || (echo "[TEST] FAIL 内核未接管" && exit 1)
@@ -822,6 +822,13 @@ test: image img
 	    echo "[TEST] PASS 内置浏览器首页（行数随窗口自适应，>=30）" || (echo "[TEST] FAIL web 首页" && exit 1)
 	@grep -q "当前位置 80" $(B)/test.log && \
 	    echo "[TEST] PASS 浏览器滚动" || (echo "[TEST] FAIL web 滚动" && exit 1)
+	@grep -q "表格  : 1 张 · 6 行 × 最多 3 列" $(B)/test.log && \
+	    echo "[TEST] PASS 表格进解析器（1 表 6 行 3 列）" || (echo "[TEST] FAIL 表格统计" && exit 1)
+	@python3 -c "import re,sys; t=open('$(B)/test.log',encoding='utf-8',errors='replace').read(); \
+rows=[l.split('] ',1)[1].rstrip() for l in t.split('\n') if re.match(r'\s*\[1[01]\] ', l)]; \
+pos=[[sum(2 if ord(c)>127 else 1 for c in s[:i]) for i,c in enumerate(s) if c=='|'] for s in rows]; \
+ok=len(rows)>=6 and all(p==pos[0] for p in pos) and len(pos[0])==2; \
+print('[TEST] PASS 表格列宽对齐（6 行分隔符同列 %s）' % pos[0] if ok else '[TEST] FAIL 表格对齐 %s' % pos); raise SystemExit(0 if ok else 1)"
 	@grep -q "DHCP: DISCOVER → OFFER → REQUEST → ACK" $(B)/test.log && grep -q "没拿到租约" $(B)/test.log && \
 	    echo "[TEST] PASS DHCP 命令在无网时如实失败" || (echo "[TEST] FAIL dhcp" && exit 1)
 	@grep -q "没回 A 记录" $(B)/test.log && \

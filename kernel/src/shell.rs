@@ -1347,10 +1347,38 @@ pub fn run() -> ! {
             l if l == "web" || l.starts_with("web ") => {
                 let a = l[3..].trim();
                 crate::fb::show_win(3);
-                if a.is_empty() || a == "home" {
+                if a == "text" || a == "dump" {
+                    // 把解析出来的行按顺序打到串口：无屏时也能核对排版（表格行在里面对齐）
+                    for i in 0..crate::html::count() {
+                        let l = crate::html::get(i);
+                        let mut b = [0u8; 512];
+                        let mut k = 0usize;
+                        for j in 0..l.len as usize {
+                            let cp = l.cells[j];
+                            let ch = core::char::from_u32(cp as u32).unwrap_or('?');
+                            let mut t2 = [0u8; 4];
+                            let s = ch.encode_utf8(&mut t2);
+                            for by in s.as_bytes() {
+                                if k + 1 < b.len() { b[k] = *by; k += 1; }
+                            }
+                        }
+                        if l.kind != 8 {
+                            println!("  [{:02}] {}", l.kind, core::str::from_utf8(&b[..k]).unwrap_or("?"));
+                            // UART 只有 16 字节 FIFO，一整页连发会丢字：一行一停
+                            let t0 = crate::timer::now_ms();
+                            while crate::timer::now_ms().wrapping_sub(t0) < 10 {}
+                        }
+                    }
+                } else if a.is_empty() || a == "home" {
                     crate::web::open_home();
                     println!("  已打开内置起始页（窗口「浏览器」）");
                     println!("  地址栏: {}   行数: {}", crate::web::url_str(), crate::html::count());
+                    let (nt, nr, nc) = crate::html::table_stats();
+                    if nt > 0 {
+                        println!("  表格  : {} 张 · {} 行 × 最多 {} 列（列宽按内容对齐）", nt, nr, nc);
+                    } else {
+                        println!("  表格  : 0 张（本页没有 <table>）");
+                    }
                 } else if let Some(rest) = a.strip_prefix("scroll ") {
                     let d = match rest.trim() {
                         "up" => -80,
@@ -1367,6 +1395,10 @@ pub fn run() -> ! {
                     println!("  拉取 {} …", a);
                     if crate::web::open_addr(a) {
                         println!("  成功  行数 {}", crate::html::count());
+                        let (nt, nr, nc) = crate::html::table_stats();
+                        if nt > 0 {
+                            println!("  表格  : {} 张 · {} 行 × 最多 {} 列", nt, nr, nc);
+                        }
                     } else {
                         println!("  失败，页面里写了原因（窗口「浏览器」）");
                     }

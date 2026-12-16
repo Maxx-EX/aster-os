@@ -40,6 +40,8 @@ fn row_h(kind: u8) -> u32 {
         1 => 34,
         2 => 26,
         7 => 18,
+        // 表格行：表头行留一点呼吸，正文行与普通行同高，滚动位置才对得上
+        11 => 23,
         8 => 10,
         9 => {
             let ih = crate::img::height();
@@ -631,9 +633,15 @@ pub fn draw(x: u32, y: u32, w: u32, h: u32) {
                     4 => fb::ACCENT,
                     5 => 0x9fd6a0,
                     9 => fb::DIM,
+                    11 => fb::TEXT,
+                    10 => 0xc3cbd8,
                     _ => fb::TEXT2,
                 };
                 fb::draw_text(lx, yy as u32 + 2, s, color, 1);
+                // 表头行压一条细线，正文行只靠对齐说话
+                if l.kind == 11 {
+                    fb::fill_rect(x + 16, yy as u32 + 21, w - 40, 1, 0x333941);
+                }
                 if l.kind == 4 {
                     // 链接下划线
                     fb::fill_rect(lx, yy as u32 + 19, fb::text_len(s, 1).min(lw), 1, fb::ACCENT);

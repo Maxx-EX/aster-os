@@ -1,5 +1,5 @@
 #!/data/data/com.termux/files/usr/bin/sh
-# Aster OS v1.0.7 Termux 专用安装器
+# Aster OS v1.0.8 Termux 专用安装器
 # 用法：
 #   sh termux-install.sh all        # 安装 Aster OS QEMU 运行包 + 星语工具链（默认）
 #   sh termux-install.sh os          # 只安装 Aster OS Termux 运行包
@@ -8,7 +8,7 @@
 #   ASTER_SKIP_PKG=1 sh termux-install.sh all   # 跳过 pkg 依赖安装
 set -eu
 
-# 版本号优先取环境变量，其次从安装器文件名（aster-termux-installer-1.0.7.sh）推断，
+# 版本号优先取环境变量，其次从安装器文件名（aster-termux-installer-1.0.8.sh）推断，
 # 最后落到本行常量。这样同一份脚本改名换版本也不用再手改内部逻辑。
 VER="${ASTER_VERSION:-}"
 if [ -z "$VER" ]; then
@@ -16,7 +16,7 @@ if [ -z "$VER" ]; then
     aster-termux-installer-*.sh) VER=$(basename "$0" | sed 's/^aster-termux-installer-//; s/\.sh$//') ;;
   esac
 fi
-[ -n "$VER" ] || VER=1.0.7
+[ -n "$VER" ] || VER=$(cat "$(dirname "$0")"/../VERSION 2>/dev/null || echo 1.0.8)
 if [ -z "${PREFIX:-}" ]; then
   if [ -d /data/data/com.termux/files/usr ]; then
     PREFIX=/data/data/com.termux/files/usr
@@ -54,7 +54,7 @@ Modes:
   xing  Install only the Xingyu compiler/interpreter/editor
 
 Environment:
-  ASTER_VERSION=1.0.7   Override release version
+  ASTER_VERSION=1.0.8   Override release version
   ASTER_SKIP_PKG=1      Skip Termux pkg dependency installation
   PREFIX=/path          Override install prefix
 EOF

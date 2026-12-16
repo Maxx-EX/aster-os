@@ -16,10 +16,21 @@
 <li>内核 Rust + C，无任何现成内核代码</li>
 <li>引导器两级：AVP 三级校验 + EX3 指纹</li>
 <li>图形：virtio-gpu 2D，双缓冲整帧上屏</li>
-</ul>
+</ul><hr>
+<h2>规格表</h2>
+<p>下面是一张真表格：列宽按内容算，表头压一条细线。</p>
+<table>
+<tr><th>部件</th><th>做法</th><th>状态</th></tr>
+<tr><td>引导器</td><td>AVP + EX3 指纹</td><td>已上机</td></tr>
+<tr><td>内核</td><td>Rust + C 混编</td><td>49 项测试</td></tr>
+<tr><td>文件系统</td><td>AsterFS 4 KiB 块</td><td>可读写</td></tr>
+<tr><td>网络</td><td>自研 TCP/IP</td><td>DHCP DNS</td></tr>
+<tr><td>浏览器</td><td>自写分词与排版</td><td>表格 图片</td></tr>
+</table>
+
 <hr>
 <h2>这个浏览器能做什么</h2>
-<p>自己写的 HTML 分词器与块级排版：标题、段落、列表、分隔线、链接、代码。</p>
+<p>自己写的 HTML 分词器与块级排版：标题、段落、列表、分隔线、链接、代码、表格。</p>
 <p>没有 JavaScript，没有 CSS 层叠，没有图片解码 —— 它只保证一件事：
 文字能排整齐、能滚动、链接能点。</p>
 <hr>

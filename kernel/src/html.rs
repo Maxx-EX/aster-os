@@ -2,7 +2,7 @@
 //
 // 目标不是"兼容浏览器"，是**把一段真实 HTML 排成能读的文字**：
 // 认标题、段落、列表、分隔线、链接、代码，折叠空白，按窗宽自动折行。
-// 不做 CSS 层叠、不做表格布局、不解码图片（img 只显示占位与 alt）。
+// 不做 CSS 层叠、不解码图片（img 占位或走 img.rs 真解码）；表格按列宽对齐排（v1.0.8）。
 //
 // 输出是一串"行"（Line），窗口滚动就是在这串行上平移 ——
 // 排版只算一次，滚动只改偏移。
@@ -13,7 +13,16 @@ pub const CELLS: usize = 96;
 /// 一行最宽（半角单位）：ASCII 1，汉字 2
 pub const MAXW: usize = 76;
 
+/// 表格缓冲：先攒完 `<table>` 再一次排版，才有列宽可算。
+/// 一屏正文只有 320 行，40 行 × 6 列 × 36 字足够读真实规格表了。
+const TBL_ROWS: usize = 40;
+const TBL_COLS: usize = 6;
+const TBL_CELL: usize = 36;
+/// 列宽上限（半角单位），避免一列吃掉整行
+const TBL_COLW: usize = 18;
+
 /// kind：0 正文　1 h1　2 h2　3 h3　4 链接　5 代码　6 引用　7 分隔线　8 空行　9 图片占位
+/// 　　　10 表格正文行　11 表格表头行
 #[derive(Clone, Copy)]
 pub struct Line {
     pub cells: [u16; CELLS],
@@ -46,6 +55,21 @@ static mut IN_TITLE: bool = false;
 /// 当前行是否已"封口"：flush/blank/折行之后必须开新行，不能再往里写
 static mut CUR_CLOSED: bool = true;
 static mut SKIP: u8 = 0;
+
+// ---- 表格：攒行 → 算列宽 → 一次落成 Line ----
+static mut TBL: [[[u16; TBL_CELL]; TBL_COLS]; TBL_ROWS] = [[[0; TBL_CELL]; TBL_COLS]; TBL_ROWS];
+static mut TLEN: [[u8; TBL_COLS]; TBL_ROWS] = [[0; TBL_COLS]; TBL_ROWS];
+static mut THDR: [[bool; TBL_COLS]; TBL_ROWS] = [[false; TBL_COLS]; TBL_ROWS];
+static mut ROWHDR: [bool; TBL_ROWS] = [false; TBL_ROWS];
+static mut IN_TBL: bool = false;
+static mut TRN: usize = 0; // 当前行
+static mut TCN: usize = 0; // 当前列
+static mut TROW_CELLS: usize = 0; // 当前行已开的格子数
+static mut TNCOL: usize = 0; // 本表最宽列数
+static mut TCELL_OPEN: bool = false;
+static mut TSKIP_CELL: bool = false; // 超出 6 列的多余格子直接丢
+/// 统计：表数 / 总行数 / 最大列数（给 shell 与测试看，不靠猜）
+static mut TSTATS: [usize; 3] = [0; 3];
 
 pub fn count() -> usize {
     unsafe { N }
@@ -154,6 +178,10 @@ fn add_char(cp: u16, w: usize) {
         if SKIP != 0 {
             return;
         }
+        if IN_TBL {
+            tbl_char(cp);
+            return;
+        }
         if IN_TITLE {
             add_title(cp);
             return;
@@ -187,6 +215,238 @@ fn add_space() {
             add_char(b' ' as u16, 1);
         }
     }
+}
+
+
+// ---------------- 表格 ----------------
+
+fn tbl_row_clear(r: usize) {
+    unsafe {
+        for c in 0..TBL_COLS {
+            TLEN[r][c] = 0;
+            THDR[r][c] = false;
+        }
+        ROWHDR[r] = false;
+    }
+}
+
+fn tbl_begin() {
+    unsafe {
+        IN_TBL = true;
+        TRN = 0;
+        TCN = 0;
+        TROW_CELLS = 0;
+        TNCOL = 0;
+        TCELL_OPEN = false;
+        TSKIP_CELL = false;
+        for r in 0..TBL_ROWS {
+            tbl_row_clear(r);
+        }
+    }
+}
+
+/// `<tr>`：上一行已经有格子才换行，空 `<tr>` 不占位
+fn tbl_row() {
+    unsafe {
+        if TROW_CELLS > 0 && TRN + 1 < TBL_ROWS {
+            TRN += 1;
+            tbl_row_clear(TRN);
+            TCN = 0;
+            TROW_CELLS = 0;
+            TCELL_OPEN = false;
+            TSKIP_CELL = false;
+        } else {
+            TCN = 0;
+            TCELL_OPEN = false;
+            TSKIP_CELL = false;
+        }
+    }
+}
+
+fn tbl_cell(hdr: bool) {
+    unsafe {
+        if TCELL_OPEN {
+            TCN += 1;
+        }
+        TCELL_OPEN = true;
+        if TCN >= TBL_COLS {
+            TSKIP_CELL = true;
+            return;
+        }
+        TSKIP_CELL = false;
+        TLEN[TRN][TCN] = 0;
+        THDR[TRN][TCN] = hdr;
+        if hdr {
+            ROWHDR[TRN] = true;
+        }
+        if TROW_CELLS < TCN + 1 {
+            TROW_CELLS = TCN + 1;
+        }
+        if TNCOL < TCN + 1 {
+            TNCOL = TCN + 1;
+        }
+    }
+}
+
+fn cp_w(cp: u16) -> usize {
+    if (cp as u32) < 0x80 { 1 } else { 2 }
+}
+
+fn tbl_char(cp: u16) {
+    unsafe {
+        if !IN_TBL || TSKIP_CELL || !TCELL_OPEN {
+            return;
+        }
+        let n = TLEN[TRN][TCN] as usize;
+        if n + 1 < TBL_CELL {
+            TBL[TRN][TCN][n] = cp;
+            TLEN[TRN][TCN] = (n + 1) as u8;
+        }
+    }
+}
+
+/// 格子里的空白：词间只留一个，行首不留
+fn tbl_space() {
+    unsafe {
+        if !IN_TBL || TSKIP_CELL || !TCELL_OPEN {
+            return;
+        }
+        let n = TLEN[TRN][TCN] as usize;
+        if n == 0 || TBL[TRN][TCN][n - 1] == b' ' as u16 {
+            return;
+        }
+        if n + 1 < TBL_CELL {
+            TBL[TRN][TCN][n] = b' ' as u16;
+            TLEN[TRN][TCN] = (n + 1) as u8;
+        }
+    }
+}
+
+/// 格子的显示宽度（半角单位），尾随空白不算
+fn cell_w(r: usize, c: usize) -> usize {
+    unsafe {
+        let mut n = TLEN[r][c] as usize;
+        while n > 0 && TBL[r][c][n - 1] == b' ' as u16 {
+            n -= 1;
+        }
+        let mut w = 0usize;
+        for k in 0..n {
+            w += cp_w(TBL[r][c][k]);
+        }
+        w
+    }
+}
+
+fn put_cp(li: usize, cp: u16) {
+    unsafe {
+        let k = L[li].len as usize;
+        if k + 1 < CELLS {
+            L[li].cells[k] = cp;
+            L[li].len += 1;
+        }
+    }
+}
+
+/// `</table>`：算列宽，把攒下的格子一次排成 Line（kind 10 正文行 / 11 表头行）
+fn tbl_end() {
+    unsafe {
+        IN_TBL = false;
+        TSKIP_CELL = false;
+        TCELL_OPEN = false;
+        let rows = if TROW_CELLS > 0 { TRN + 1 } else { TRN };
+        let ncol = TNCOL;
+        if rows == 0 || ncol == 0 {
+            return;
+        }
+
+        let mut w = [0usize; TBL_COLS];
+        for c in 0..ncol {
+            let mut m = 1usize;
+            for r in 0..rows {
+                let cw = cell_w(r, c);
+                if cw > m {
+                    m = cw;
+                }
+            }
+            w[c] = m.min(TBL_COLW);
+        }
+        // 总宽超出行宽就削最宽的那列，保底 3，别把字挤没
+        let mut total = 3 * (ncol - 1);
+        for c in 0..ncol {
+            total += w[c];
+        }
+        while total > MAXW {
+            let mut widest = 0usize;
+            let mut k = 0usize;
+            for c in 0..ncol {
+                if w[c] > widest {
+                    widest = w[c];
+                    k = c;
+                }
+            }
+            if widest <= 3 {
+                break;
+            }
+            w[k] -= 1;
+            total -= 1;
+        }
+
+        TSTATS[0] += 1;
+        TSTATS[1] += rows;
+        if ncol > TSTATS[2] {
+            TSTATS[2] = ncol;
+        }
+
+        blank();
+        for r in 0..rows {
+            let kind = if ROWHDR[r] { 11 } else { 10 };
+            push_line(kind, 0);
+            let li = N - 1;
+            let mut used_line = 0usize;
+            for c in 0..ncol {
+                if c > 0 {
+                    put_cp(li, b' ' as u16);
+                    put_cp(li, b'|' as u16);
+                    put_cp(li, b' ' as u16);
+                    used_line += 3;
+                }
+                let n = TLEN[r][c] as usize;
+                let mut used = 0usize;
+                for k in 0..n {
+                    let cp = TBL[r][c][k];
+                    if cp == 0 {
+                        break;
+                    }
+                    put_cp(li, cp);
+                    used += cp_w(cp);
+                }
+                used_line += used;
+                // 最后一列不补尾空格，行宽才等于真实内容宽
+                if c + 1 < ncol {
+                    let mut pad = w[c].saturating_sub(used);
+                    if used_line + pad > MAXW {
+                        pad = MAXW.saturating_sub(used_line);
+                    }
+                    while pad > 0 {
+                        put_cp(li, b' ' as u16);
+                        pad -= 1;
+                        used_line += 1;
+                    }
+                }
+            }
+        }
+        blank();
+        CUR_W = 0;
+        CUR_CLOSED = true;
+        CUR_KIND = 0;
+        CUR_INDENT = 0;
+        CUR_HREF = [0; 72];
+    }
+}
+
+/// 表数 / 行数合计 / 最大列数：命令 `web` 与 `make test` 都靠它，不靠肉眼
+pub fn table_stats() -> (usize, usize, usize) {
+    unsafe { (TSTATS[0], TSTATS[1], TSTATS[2]) }
 }
 
 fn ascii_lower(b: u8) -> u8 {
@@ -304,6 +564,14 @@ pub fn parse(src: &[u8], base: &str) {
         CUR_HREF = [0; 72];
         IN_TITLE = false;
         SKIP = 0;
+        IN_TBL = false;
+        TCELL_OPEN = false;
+        TSKIP_CELL = false;
+        TRN = 0;
+        TCN = 0;
+        TROW_CELLS = 0;
+        TNCOL = 0;
+        TSTATS = [0; 3];
     }
     let mut i = 0usize;
     while i < src.len() {
@@ -328,6 +596,35 @@ pub fn parse(src: &[u8], base: &str) {
             }
             let tag = &src[s..j];
             i = (j + 1).min(src.len());
+
+            // 表格入口：先开缓冲，之后只认 tr/td/th
+            if !close && tag_is(tag, b"table") {
+                flush();
+                tbl_begin();
+                continue;
+            }
+            // 表格里：行/格/换行，其余标签一律不产生行
+            if unsafe { IN_TBL } {
+                if close && tag_is(tag, b"table") {
+                    tbl_end();
+                } else if tag_is(tag, b"tr") {
+                    // 开闭都算换行：上一行有格子才真的往下走，空 <tr> 不占位
+                    tbl_row();
+                } else if !close && tag_is(tag, b"td") {
+                    tbl_cell(false);
+                } else if !close && tag_is(tag, b"th") {
+                    tbl_cell(true);
+                } else if tag_is(tag, b"br") || tag_is(tag, b"p") || tag_is(tag, b"div") {
+                    tbl_space();
+                } else if tag_is(tag, b"img") {
+                    if let Some(alt) = attr(tag, b"alt") {
+                        for &c in alt {
+                            tbl_char(c as u16);
+                        }
+                    }
+                }
+                continue;
+            }
 
             // script / style：整段丢掉
             if tag_is(tag, b"script") || tag_is(tag, b"style") {
@@ -453,6 +750,11 @@ pub fn parse(src: &[u8], base: &str) {
         }
 
         if b == b'\n' || b == b'\r' || b == b'\t' || b == b' ' {
+            if unsafe { IN_TBL } {
+                tbl_space();
+                i += 1;
+                continue;
+            }
             add_space();
             i += 1;
             continue;
