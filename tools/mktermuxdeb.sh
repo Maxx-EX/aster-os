@@ -5,7 +5,7 @@
 # 用法：sh tools/mktermuxdeb.sh [版本]
 set -eu
 cd "$(dirname "$0")/.."
-VER=${1:-1.0.6}
+VER=${1:-$(cat VERSION 2>/dev/null || echo 0.0.0)}
 DIST=dist
 PREFIX=/data/data/com.termux/files/usr
 STAGE="$DIST/termux-deb"

@@ -2,12 +2,22 @@
 # 出 1.0.x 发行包：ELF / Termux / 源码 / 多语言 SDK
 set -e
 cd "$(dirname "$0")/.."
-VER=${1:-1.0.6}
+VER=${1:-$(cat VERSION 2>/dev/null || echo 0.0.0)}
 export PATH="$HOME/.cargo/bin:$PATH"
 for d in "$HOME/.local/opt/aarch64/bin" "$HOME/.local/opt/dosfstools/sbin" "$HOME/.local/opt/mtools/usr/bin"; do
   [ -d "$d" ] && PATH="$d:$PATH"
 done
 export PATH
+
+# 可复现打包：同源码同参数得到逐字节一致的 tar.gz（排序、去时间戳、uid/gid 归零）。
+# 顺带用 gzip -9n，比默认 -6 更小；zip 用 -9 -X 去掉额外属性。
+pack_tar() { # pack_tar <out.tar.gz> <base_dir> <entry>
+  tar --sort=name --mtime='UTC 2020-01-01' --owner=0 --group=0 --numeric-owner \
+      -cf - -C "$2" "$3" | gzip -9n -c > "$1"
+}
+pack_zip() { # pack_zip <out.zip> <base_dir> <entry>
+  ( cd "$2" && rm -f "$1.tmp" && zip -qr -9 -X "$1.tmp" "$3" && mv "$1.tmp" "$1" )
+}
 if ! command -v aarch64-linux-gnu-gcc >/dev/null 2>&1 && command -v aarch64-none-elf-gcc >/dev/null 2>&1; then
   export CROSS=aarch64-none-elf
   export ASTER_CC=aarch64-none-elf-gcc
@@ -60,14 +70,16 @@ sed -i "s/Aster 1\.0\.[0-9]\+/Aster $VER/g" "$S/run.sh" "$S/termux-run.sh" 2>/de
 cd dist
 DIST_DIR="$PWD"
 rm -f "aster-$VER-elf.tar.gz" "aster-$VER-termux.zip"
-tar czf "aster-$VER-elf.tar.gz" -C pk aster-elf
+pack_tar "$DIST_DIR/aster-$VER-elf.tar.gz" pk aster-elf
 cp "aster-$VER-elf.tar.gz" "aster-$VER-linux.tar.gz"
 rm -rf /tmp/aster-release-tm
 mkdir -p /tmp/aster-release-tm
 cp -a pk/aster-elf /tmp/aster-release-tm/aster-elf
-(cd /tmp/aster-release-tm && zip -qr "$DIST_DIR/aster-$VER-termux.zip" aster-elf)
+pack_zip "$DIST_DIR/aster-$VER-termux.zip" /tmp/aster-release-tm aster-elf
 cd ..
-sh tools/get-src.sh "$VER" 2>/dev/null || tar czf "dist/aster-os-$VER-src.tar.gz" --exclude=build --exclude=dist --exclude=.git .
+sh tools/get-src.sh "$VER" 2>/dev/null || tar --sort=name --mtime='UTC 2020-01-01' --owner=0 --group=0 --numeric-owner \
+      --exclude=build --exclude=dist --exclude=.git --exclude=kernel/target \
+      -cf - . | gzip -9n -c > "dist/aster-os-$VER-src.tar.gz"
 cd dist
 sha256sum "aster-$VER-elf.tar.gz" "aster-$VER-linux.tar.gz" "aster-$VER-termux.zip" "aster-os-$VER-src.tar.gz" > "aster-$VER-packages.sha256"
 echo "[DIST] $(ls -lh aster-$VER-elf.tar.gz aster-$VER-linux.tar.gz aster-$VER-termux.zip aster-os-$VER-src.tar.gz | awk '{print $9,$5}')"

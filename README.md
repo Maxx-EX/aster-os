@@ -2,7 +2,7 @@
 
 从零写起的 ARM64 系统：**原创引导器 + 原创内核 + 原创三级镜像校验**，不基于任何现有内核（没有 Linux、没有 Zircon、没有 *BSD 的任何代码）。
 
-当前源码版本常量为 **v1.0.6**，`v1.0.6` 发布主线扩展了星语词法目录、跨平台解释器、图形编写器和多平台发行包：766 个星语/XUI 词法符号、`xing run/check/compile/edit` 统一入口、Windows/Linux/macOS/Termux 启动器、扩展 XUI 布局控件与 Markdown 词法文档。系统侧延续用户态调度、图形桌面、网络、AsterFS、包管理、多语言 SDK、树莓派双分区镜像、开发者模式和桌面任务管理器；`make test` 保持 49 项回归全绿，`python3 tools/test-xing.py` 覆盖星语解释器、编译器检查与 XUI 生成。v1.0.5 已发布 QEMU raspi3b SDHCI 数据读、MBR/AsterFS 挂载、ELF/Termux 启动脚本、完整 SDK 与独立星语包；v1.0.6 在此基础上补齐主机工具链平台资产——
+当前源码版本常量为 **v1.0.7**（唯一来源是仓库根的 `VERSION` 文件，内核与打包脚本都从这里读）。`v1.0.7` 是一次全线更新与优化：内核启用跨模块 LTO、版本号集中到单点，发行包改为可复现打包（排序、去时间戳、uid/gid 归零）并用 `gzip -9n` / `zip -9 -X` 压低体积，Termux 安装器新增 `--check` 只读体检与失败清单。系统能力延续 `v1.0.6`：星语词法目录、跨平台解释器、图形编写器和多平台发行包：766 个星语/XUI 词法符号、`xing run/check/compile/edit` 统一入口、Windows/Linux/macOS/Termux 启动器、扩展 XUI 布局控件与 Markdown 词法文档。系统侧延续用户态调度、图形桌面、网络、AsterFS、包管理、多语言 SDK、树莓派双分区镜像、开发者模式和桌面任务管理器；`make test` 保持 49 项回归全绿，`python3 tools/test-xing.py` 覆盖星语解释器、编译器检查与 XUI 生成。v1.0.5 已发布 QEMU raspi3b SDHCI 数据读、MBR/AsterFS 挂载、ELF/Termux 启动脚本、完整 SDK 与独立星语包；v1.0.6 在此基础上补齐主机工具链平台资产——
 
 - 内核把程序装进只属于它的 4 KiB 代码页和栈页，切到 EL0 执行，程序只能通过 `svc` 请求内核做事；每 2 ms 定时器中断打断一次，调度器在任务之间轮转。
 - ramfb/virtio-gpu 图形通路把内存帧缓冲交给 QEMU 的显示器，画的是**桌面**：顶栏、左侧六格图标（终端 / 系统 / 网络 / 浏览 / 星语 / 任务）、带标题栏的窗口、底部 dock 与状态灯。窗口能拖、能收进 dock、能最大化与还原，底是毛玻璃；侧栏「任务」可直接打开任务管理器。
@@ -448,7 +448,7 @@ make test
 make sdcard
 
 # 一键出 ISO / SD / virt IMG / ELF / Termux / 源码 / SDK
-make dist VER=1.0.6
+make dist VER=1.0.7
 ```
 
 x86 主机构建 ARM64 时默认使用 TCG 软件模拟；ARM64 主机且存在 `/dev/kvm` 时可执行 `QEMU_ACCEL=kvm make run` 启用 KVM。`make run-rpi3` 会先构建 `build/aster-sdcard.img`，再用 QEMU `raspi3b` 启动；串口终端里输入 `help` 查看命令，退出 QEMU 用 `Ctrl+A X`。`make run-disk` 的图形界面通过 VNC 查看，串口用 `nc 127.0.0.1 4455` 连接。
@@ -457,19 +457,19 @@ x86 主机构建 ARM64 时默认使用 TCG 软件模拟；ARM64 主机且存在 
 
 ```bash
 # Linux / macOS 云端 ELF 包
-tar xzf aster-1.0.6-linux.tar.gz
+tar xzf aster-1.0.7-linux.tar.gz
 cd aster-elf
 sh run.sh
 
 # Android Termux
-unzip aster-1.0.6-termux.zip
+unzip aster-1.0.7-termux.zip
 cd aster-elf
 sh termux-run.sh
 # 然后用 VNC Viewer 连接 127.0.0.1:5901
 
 # 树莓派 SD 镜像（先确认 /dev/sdX 是目标卡，写错设备会覆盖磁盘）
 sudo python3 tools/flash_pi.py \
-  --image aster-os-1.0.6-sdcard.img.xz \
+  --image aster-os-1.0.7-sdcard.img.xz \
   --device /dev/sdX --yes --verify
 ```
 
@@ -479,17 +479,17 @@ sudo python3 tools/flash_pi.py \
 
 ```bash
 # Linux / macOS
-tar xzf aster-xing-1.0.6-linux.tar.gz
-cd aster-xing-1.0.6
+tar xzf aster-xing-1.0.7-linux.tar.gz
+cd aster-xing-1.0.7
 ./xing run examples/hello.xn
 ./xing check examples/syntax.xn
 ./xing edit examples/hello.xn
 
-# Windows：解压 aster-os-1.0.6-windows-xing.zip 后
+# Windows：解压 aster-os-1.0.7-windows-xing.zip 后
 xing.bat run examples\hello.xn
 xing-editor.bat examples\hello.xn
 
-# Termux：解压 aster-xing-1.0.6-termux.zip 后
+# Termux：解压 aster-xing-1.0.7-termux.zip 后
 sh termux-xing.sh run examples/hello.xn
 ```
 

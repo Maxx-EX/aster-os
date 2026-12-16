@@ -19,6 +19,6 @@ rpi3 = []
 [profile.release]
 panic = "abort"
 opt-level = 2
-lto = false
+lto = true
 codegen-units = 1
 debug = false

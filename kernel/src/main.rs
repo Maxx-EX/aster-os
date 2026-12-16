@@ -5,6 +5,7 @@
 #![no_main]
 #![allow(static_mut_refs)]
 
+mod version;
 mod cursor;
 mod exceptions;
 mod ex3;
@@ -108,9 +109,9 @@ fn banner() {
     println!();
     match crate::rtc::local() {
         Some((y, mo, d, h, mi, _s)) => {
-            println!("  Aster 1.0.6 ARM64   {:04}-{:02}-{:02} {:02}:{:02} CST", y, mo, d, h, mi)
+            println!("  {} ARM64   {:04}-{:02}-{:02} {:02}:{:02} CST", crate::version::FULL, y, mo, d, h, mi)
         }
-        None => println!("  Aster 1.0.6 ARM64"),
+        None => println!("  {} ARM64", crate::version::FULL),
     }
 }
 

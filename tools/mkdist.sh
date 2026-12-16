@@ -6,7 +6,7 @@
 # 用法： sh tools/mkdist.sh [版本]
 set -e
 cd "$(dirname "$0")/.."
-VER=${1:-1.0.6}
+VER=${1:-$(cat VERSION 2>/dev/null || echo 0.0.0)}
 export PATH="$HOME/.cargo/bin:$PATH"
 for d in "$HOME/.local/opt/aarch64/bin" "$HOME/.local/opt/dosfstools/sbin" "$HOME/.local/opt/mtools/usr/bin"; do
   [ -d "$d" ] && PATH="$d:$PATH"
@@ -68,5 +68,5 @@ sha256sum "aster-sdk-$VER-toolchains.tar.gz" "aster-xing-$VER.tar.gz" \
   "aster-xing-$VER-linux.tar.gz" "aster-xing-$VER-windows.zip" "aster-xing-$VER-termux.zip" \
   "aster-xing-$VER-all-platforms.zip" \
   "aster-xing_${VER}_aarch64.deb" "aster-os-termux_${VER}_aarch64.deb" \
-  "aster-termux-installer-$VER.sh" >> "aster-$VER-packages.sha256"
+  "aster-termux-installer-$VER.sh" > "aster-$VER-packages.sha256"
 echo "[DIST] $(ls -lh aster-os-$VER.iso aster-os-$VER-sdcard.img.xz aster-os-$VER-virt.img aster-$VER-elf.tar.gz aster-$VER-linux.tar.gz aster-$VER-termux.zip aster-os-$VER-src.tar.gz aster-sdk-$VER-toolchains.tar.gz aster-xing-$VER.tar.gz aster-os-$VER-windows-xing.zip aster-os-$VER-linux-xing.tar.gz | awk '{print $9, $5}')"

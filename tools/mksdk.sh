@@ -3,8 +3,19 @@
 # 用法：sh tools/mksdk.sh [版本]
 set -eu
 cd "$(dirname "$0")/.."
+
+# 可复现打包：同源码同参数得到逐字节一致的 tar.gz（排序、去时间戳、uid/gid 归零）。
+# 顺带用 gzip -9n，比默认 -6 更小；zip 用 -9 -X 去掉额外属性。
+pack_tar() { # pack_tar <out.tar.gz> <base_dir> <entry>
+  tar --sort=name --mtime='UTC 2020-01-01' --owner=0 --group=0 --numeric-owner \
+      -cf - -C "$2" "$3" | gzip -9n -c > "$1"
+}
+pack_zip() { # pack_zip <out.zip> <base_dir> <entry>
+  ( cd "$2" && rm -f "$1.tmp" && zip -qr -9 -X "$1.tmp" "$3" && mv "$1.tmp" "$1" )
+}
+
 ROOT=$(pwd)
-VER=${1:-1.0.6}
+VER=${1:-$(cat VERSION 2>/dev/null || echo 0.0.0)}
 export PATH="$HOME/.cargo/bin:$PATH"
 for d in "$HOME/.local/opt/aarch64/bin" "$HOME/.local/opt/dosfstools/sbin" "$HOME/.local/opt/mtools/usr/bin"; do
   [ -d "$d" ] && PATH="$d:$PATH"
@@ -110,12 +121,12 @@ rm -f "dist/aster-xing-$VER-windows/xing" "dist/aster-xing-$VER-windows/termux-x
 chmod +x "dist/aster-xing-$VER-linux/xing" "dist/aster-xing-$VER-linux/termux-xing.sh" \
          "dist/aster-xing-$VER-termux/xing" "dist/aster-xing-$VER-termux/termux-xing.sh"
 
-tar czf "dist/aster-sdk-$VER-toolchains.tar.gz" -C dist "aster-sdk-$VER"
-tar czf "dist/aster-xing-$VER.tar.gz" -C dist "aster-xing-$VER"
-tar czf "dist/aster-xing-$VER-linux.tar.gz" -C dist "aster-xing-$VER-linux"
-(cd dist && zip -qr "aster-xing-$VER-all-platforms.zip" "aster-xing-$VER")
-(cd dist && zip -qr "aster-xing-$VER-windows.zip" "aster-xing-$VER-windows")
-(cd dist && zip -qr "aster-xing-$VER-termux.zip" "aster-xing-$VER-termux")
+pack_tar "$PWD/dist/aster-sdk-$VER-toolchains.tar.gz" dist "aster-sdk-$VER"
+pack_tar "$PWD/dist/aster-xing-$VER.tar.gz" dist "aster-xing-$VER"
+pack_tar "$PWD/dist/aster-xing-$VER-linux.tar.gz" dist "aster-xing-$VER-linux"
+pack_zip "$PWD/dist/aster-xing-$VER-all-platforms.zip" dist "aster-xing-$VER"
+pack_zip "$PWD/dist/aster-xing-$VER-windows.zip" dist "aster-xing-$VER-windows"
+pack_zip "$PWD/dist/aster-xing-$VER-termux.zip" dist "aster-xing-$VER-termux"
 echo "[SDK] dist/aster-sdk-$VER-toolchains.tar.gz $(du -h "dist/aster-sdk-$VER-toolchains.tar.gz" | cut -f1)"
 echo "[XING] dist/aster-xing-$VER.tar.gz $(du -h "dist/aster-xing-$VER.tar.gz" | cut -f1)"
 echo "[XING] windows/linux/termux packages ready"

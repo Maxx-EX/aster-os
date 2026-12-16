@@ -8,6 +8,16 @@ fn main() {
     let manifest = PathBuf::from(env::var("CARGO_MANIFEST_DIR").unwrap());
     let c_dir = manifest.join("c");
 
+    // 版本号：仓库根 VERSION 是唯一来源，编进内核供 version.rs 读取
+    let ver_file = manifest.join("../VERSION");
+    println!("cargo:rerun-if-changed={}", ver_file.display());
+    let ver = std::fs::read_to_string(&ver_file)
+        .map(|s| s.trim().to_string())
+        .ok()
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "0.0.0".to_string());
+    println!("cargo:rustc-env=ASTER_VERSION={}", ver);
+
     let cc = env::var("ASTER_CC").unwrap_or_else(|_| "aarch64-linux-gnu-gcc".to_string());
     let flags = [
         "-c", "-O2", "-ffreestanding", "-fno-builtin",

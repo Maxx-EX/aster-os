@@ -1,13 +1,22 @@
 #!/data/data/com.termux/files/usr/bin/sh
-# Aster OS v1.0.6 Termux 专用安装器
+# Aster OS v1.0.7 Termux 专用安装器
 # 用法：
 #   sh termux-install.sh all        # 安装 Aster OS QEMU 运行包 + 星语工具链（默认）
 #   sh termux-install.sh os          # 只安装 Aster OS Termux 运行包
 #   sh termux-install.sh xing        # 只安装星语工具链
+#   sh termux-install.sh --check     # 只体检环境，不改动任何文件
 #   ASTER_SKIP_PKG=1 sh termux-install.sh all   # 跳过 pkg 依赖安装
 set -eu
 
-VER="${ASTER_VERSION:-1.0.6}"
+# 版本号优先取环境变量，其次从安装器文件名（aster-termux-installer-1.0.7.sh）推断，
+# 最后落到本行常量。这样同一份脚本改名换版本也不用再手改内部逻辑。
+VER="${ASTER_VERSION:-}"
+if [ -z "$VER" ]; then
+  case "$(basename "$0")" in
+    aster-termux-installer-*.sh) VER=$(basename "$0" | sed 's/^aster-termux-installer-//; s/\.sh$//') ;;
+  esac
+fi
+[ -n "$VER" ] || VER=1.0.7
 if [ -z "${PREFIX:-}" ]; then
   if [ -d /data/data/com.termux/files/usr ]; then
     PREFIX=/data/data/com.termux/files/usr
@@ -26,6 +35,7 @@ MODE="${1:-all}"
 REQUIRED_FAILED=0
 OPTIONAL_FAILED=0
 PKG_SKIPPED=0
+FAILED_ITEMS=""
 if [ "${ASTER_SKIP_PKG:-0}" = "1" ]; then
   PKG_SKIPPED=1
 fi
@@ -36,6 +46,7 @@ Aster OS Termux installer
 
 Usage:
   sh termux-install.sh [all|os|xing]
+  sh termux-install.sh --check     # environment report only, no changes
 
 Modes:
   all   Install Aster OS QEMU runtime and Xingyu toolchain (default)
@@ -43,7 +54,7 @@ Modes:
   xing  Install only the Xingyu compiler/interpreter/editor
 
 Environment:
-  ASTER_VERSION=1.0.6   Override release version
+  ASTER_VERSION=1.0.7   Override release version
   ASTER_SKIP_PKG=1      Skip Termux pkg dependency installation
   PREFIX=/path          Override install prefix
 EOF
@@ -53,6 +64,67 @@ if [ "$MODE" = "-h" ] || [ "$MODE" = "--help" ]; then
   usage
   exit 0
 fi
+
+# 只读体检：把「装不上到底是哪一环」一次说清楚，不改文件、不调 pkg。
+run_check() {
+  say() { printf '%-22s %s\n' "$1" "$2"; }
+  ok=0; bad=0
+  mark() { if [ "$2" = "1" ]; then ok=$((ok+1)); else bad=$((bad+1)); fi; }
+  have() { command -v "$1" >/dev/null 2>&1 && echo 1 || echo 0; }
+
+  echo "Aster Termux installer check · v$VER"
+  say "script" "$SCRIPT_DIR"
+  case "$PREFIX" in
+    /data/data/com.termux/files/usr) say "prefix" "$PREFIX (Termux)" ;;
+    *) say "prefix" "$PREFIX (非 Termux 前缀，仅本地调试用)" ;;
+  esac
+
+  # 真机 Termux 必须有 pkg；其他前缀（CI/桌面调试）只要 apt 在就算依赖管理可用
+  p=$(have pkg); a=$(have apt)
+  if [ "$PREFIX" = "/data/data/com.termux/files/usr" ]; then
+    mark pkg "$p"
+  elif [ "$p" = 1 ] || [ "$a" = 1 ]; then
+    mark pkg 1
+  else
+    mark pkg 0
+  fi
+  say "pkg" "$([ "$p" = 1 ] && pkg --version 2>/dev/null | head -n1 || echo missing)"
+  say "apt" "$([ "$a" = 1 ] && echo present || echo missing)"
+  d=$(have dpkg);       mark dpkg "$d";       say "dpkg" "$([ "$d" = 1 ] && echo present || echo missing)"
+
+  py=$(have python);    mark python "$py";    say "python" "$([ "$py" = 1 ] && python --version 2>&1 || echo missing)"
+  c=$(have curl);       mark curl "$c";       say "curl" "$([ "$c" = 1 ] && echo present || echo missing)"
+  u=$(have unzip);      mark unzip "$u";      say "unzip" "$([ "$u" = 1 ] && echo present || echo missing)"
+
+  q=0; qemu_present && q=1; mark qemu "$q"
+  if [ "$(have qemu-system-aarch64-headless)" = 1 ]; then say "qemu" "qemu-system-aarch64-headless"
+  elif [ "$(have qemu-system-aarch64)" = 1 ]; then say "qemu" "qemu-system-aarch64"
+  elif [ "$q" = 1 ]; then say "qemu" "包已安装，命令不在 PATH"
+  else say "qemu" "missing (必需)"; fi
+
+  # 可选依赖只提示，不计入失败
+  opt=""
+  for pkg in clang binutils python-tk; do
+    if pkg_is_installed "$pkg"; then opt="$opt $pkg=ok"; else opt="$opt $pkg=missing"; fi
+  done
+  say "optional" "$opt"
+
+  if [ "$d" = 1 ] && dpkg --audit 2>/dev/null | grep -q '[^[:space:]]'; then
+    echo "WARN: dpkg --audit 报告有损坏/半安装包；先跑 apt --fix-broken install -y" >&2
+  fi
+
+  for f in "aster-os-termux_${VER}_aarch64.deb" "aster-xing_${VER}_aarch64.deb"; do
+    if [ -f "$SCRIPT_DIR/$f" ]; then say "local asset" "$f"; else say "local asset" "$f (缺失，将走网络/脚本目录)"; fi
+  done
+  if [ -x "$BIN_DIR/aster" ]; then say "aster" "$BIN_DIR/aster 已存在"; else say "aster" "未安装"; fi
+  if [ -x "$BIN_DIR/xing" ]; then say "xing" "$BIN_DIR/xing 已存在"; else say "xing" "未安装"; fi
+
+  echo "----"
+  echo "必需项通过 $ok，缺失 $bad"
+  [ "$bad" = 0 ] && echo "环境可以安装：sh $0 all" || echo "先补齐缺失项，再运行：sh $0 all"
+  [ "$bad" = 0 ]
+}
+
 
 pkg_is_installed() {
   pkg="$1"
@@ -263,6 +335,7 @@ install_os() {
       echo "[termux-install] VNC: 127.0.0.1:5901; serial log: /sdcard/aster.log"
     else
       REQUIRED_FAILED=1
+      FAILED_ITEMS="$FAILED_ITEMS aster-os-termux.deb"
     fi
     return 0
   fi
@@ -270,8 +343,8 @@ install_os() {
   if qemu_present; then
     echo "[termux-install] detected existing QEMU; skip the conflicting QEMU variant"
   fi
-  ensure_qemu || REQUIRED_FAILED=1
-  ensure_required python unzip || REQUIRED_FAILED=1
+  ensure_qemu || { REQUIRED_FAILED=1; FAILED_ITEMS="$FAILED_ITEMS qemu"; }
+  ensure_required python unzip || { REQUIRED_FAILED=1; FAILED_ITEMS="$FAILED_ITEMS python/unzip"; }
 
   mkdir -p "$OS_DIR"
   if [ -f "$SCRIPT_DIR/aster-boot.elf" ]; then
@@ -299,11 +372,12 @@ install_xing() {
       echo "[termux-install] done. Run: xing run examples/hello.xn"
     else
       REQUIRED_FAILED=1
+      FAILED_ITEMS="$FAILED_ITEMS aster-xing.deb"
     fi
     return 0
   fi
 
-  ensure_required python || REQUIRED_FAILED=1
+  ensure_required python || { REQUIRED_FAILED=1; FAILED_ITEMS="$FAILED_ITEMS python"; }
   # clang/binutils/python-tk are optional for the Python CLI; a repository conflict
   # must not block the core Xingyu toolchain installation.
   ensure_optional clang binutils python-tk
@@ -325,6 +399,11 @@ install_xing() {
 }
 
 case "$MODE" in
+  --check|check)
+    # 必须放在函数定义之后执行：dash 会按执行顺序找函数
+    run_check
+    exit $?
+    ;;
   all)
     install_os
     install_xing
@@ -343,7 +422,7 @@ esac
 
 if [ "$REQUIRED_FAILED" = "1" ]; then
   echo "" >&2
-  echo "ERROR: required dependencies or local deb installation failed." >&2
+  echo "ERROR: required dependencies or local deb installation failed:${FAILED_ITEMS:- unknown}" >&2
   echo "Do not use 'dpkg -i --force-depends'; it can leave a broken package database." >&2
   echo "Try these commands in order, then rerun the installer:" >&2
   echo "  pkg update" >&2
@@ -360,3 +439,4 @@ elif [ "$OPTIONAL_FAILED" = "1" ]; then
 else
   echo "[termux-install] complete. PREFIX=$PREFIX"
 fi
+echo "[termux-install] 自检：sh $0 --check；启动：aster 或 aster-os"
