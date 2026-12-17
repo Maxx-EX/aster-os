@@ -760,7 +760,7 @@ run-sock: image
 
 # 非交互冒烟测试：跳过 3 秒菜单，进内核跑命令，逐项断言
 test: image img
-	@printf '\nhelp\nex3\ndl\nex\ndl info\ndev\nrun\nslp\nfork\ncow\nexecd\nwaitz\nthrd\nlibc\nrunp\nrunf\nsched\nhash\niso\napk2 dex\ndex hello\ndex run\ndex big\ndex str\ndex poly\nxce\nxce run\nupdate check\npkg list\npkg info git\ntz\nwifi\nwifi scan\nweb\nweb text\nweb scroll down\ndhcp\ndns example.com\nwhoami\nusers\npasswd\nsu root\napp start\napp step\napp step\napp stop\nhalt\n' | timeout 60 \
+	@printf '\nhelp\nex3\ndl\nex\ndl info\ndev\nrun\nslp\nfork\ncow\nexecd\nwaitz\nthrd\nlibc\nrunp\nrunf\nsched\nhash\niso\napk2 dex\ndex hello\ndex run\ndex big\ndex str\ndex poly\nxce\nxce run\nupdate check\npkg list\npkg info git\npkg info ls\npkg run libcdemo\npkg run python3\ntz\nwifi\nwifi scan\nweb\nweb text\nweb scroll down\ndhcp\ndns example.com\nwhoami\nusers\npasswd\nsu root\napp start\napp step\napp step\napp stop\nhalt\n' | timeout 60 \
 	    $(QEMU) -M virt -cpu cortex-a72 -m 512M -nographic -kernel $(BOOT_ELF) \
 	    | tee $(B)/test.log
 	@grep -q "Aster 内核已接管" $(B)/test.log && echo "[TEST] PASS 内核接管" || (echo "[TEST] FAIL 内核未接管" && exit 1)
@@ -806,8 +806,14 @@ test: image img
 	    grep -q "FAR     = 0x0000000044400" $(B)/test-wx.log && \
 	    echo "[TEST] PASS W^X（EL0 写代码页被拦）" || (echo "[TEST] FAIL W^X 未生效" && exit 1)
 	# 页帧分配器：两个任务各 6 页 + 内核页表 10 页 + 双缓冲 768 页（3 MiB 后台帧缓冲）
-	@grep -q "310 个 / 11 类" $(B)/test.log && grep -q "2.44.0" $(B)/test.log && \
-	    echo "[TEST] PASS 包管理器索引（310 包 / 11 类 / git 2.44.0）" || (echo "[TEST] FAIL 包索引" && exit 1)
+	@grep -q "315 个 / 12 类" $(B)/test.log && grep -q "2.44.0" $(B)/test.log && \
+	    echo "[TEST] PASS 包管理器索引（315 包 / 12 类 / git 2.44.0）" || (echo "[TEST] FAIL 包索引" && exit 1)
+	@grep -q "带可执行 ELF 的 5 个" $(B)/test.log && grep -q "96 字节头 + 10360 字节 ELF" $(B)/test.log && \
+	    echo "[TEST] PASS 真包：apps 分类 5 个带 ELF，pkg info 认得出包体" || (echo "[TEST] FAIL 真包标记" && exit 1)
+	@grep -q "PRINTF-OK -42 beef 00001234 str Z" $(B)/test.log && grep -q "libcdemo 退出码 0" $(B)/test.log && \
+	    echo "[TEST] PASS pkg run：包体里的 ELF 装进新地址空间跑完回 shell" || (echo "[TEST] FAIL pkg run" && exit 1)
+	@grep -q "python3 是索引占位包" $(B)/test.log && \
+	    echo "[TEST] PASS 占位包如实拒绝 pkg run（不假装能跑）" || (echo "[TEST] FAIL 占位包没拒绝" && exit 1)
 	@grep -q "Asia/Shanghai (CST)" $(B)/test.log && grep -q "UTC 偏移  : +8" $(B)/test.log && \
 	    echo "[TEST] PASS 时区固定上海（UTC+8，无夏令时）" || (echo "[TEST] FAIL 时区" && exit 1)
 	@grep -q "没有 SDHCI 控制器" $(B)/test.log && grep -q "0 个 AP" $(B)/test.log && \
@@ -815,7 +821,7 @@ test: image img
 	# 23x 字节序：AOSP 表 AA|op CC|BB（unit2 低字节 vB、高字节 vC）；数组求和 30 与 2096128 是反证
 	@grep -q "\[DEX\] 30" $(B)/test.log && grep -q "\[DEX\] 2096128" $(B)/test.log && \
 	    echo "[TEST] PASS 23x 字节序（B 低 C 高，数组 30 / 长度 2096128）" || (echo "[TEST] FAIL 23x" && exit 1)
-	@python3 -c "t=open('$(B)/test.log').read(); ok=t.count('S1')==3 and t.count('S2')==3 and t.count('让出 CPU')>=2 and t.count('PARENT-OK')==1 and t.count('CHILD-OK')==1 and t.count('COW-P-OK')==1 and t.count('COW-C-OK')==1 and t.count('WAIT-7-OK')==1 and t.count('EXEC-BEFORE')==1 and t.count('EXEC-FAIL')==0 and t.count('THREADS-2-OK')==1 and t.count('SHARED-MEM-OK')==1 and t.count('THREAD-A')>=1 and t.count('THREAD-B')>=1 and t.count('THREAD-X-BAD')==0 and t.count('PRINTF-OK -42 beef 00001234 str Z')==1 and t.count('HEAP-OK')==1 and t.count('STR-OK')==1 and t.count('PTHREAD-OK')==1 and t.count('LIBC-OK')==1 and t.count('LIBC-BAD')==0; print('[TEST] PASS 阻塞/唤醒 + fork/COW/exec/wait/线程/libc' if ok else '[TEST] FAIL 进程语义不对'); raise SystemExit(0 if ok else 1)"
+	@python3 -c "t=open('$(B)/test.log').read(); ok=t.count('S1')==3 and t.count('S2')==3 and t.count('让出 CPU')>=2 and t.count('PARENT-OK')==1 and t.count('CHILD-OK')==1 and t.count('COW-P-OK')==1 and t.count('COW-C-OK')==1 and t.count('WAIT-7-OK')==1 and t.count('EXEC-BEFORE')==1 and t.count('EXEC-FAIL')==0 and t.count('THREADS-2-OK')==1 and t.count('SHARED-MEM-OK')==1 and t.count('THREAD-A')>=1 and t.count('THREAD-B')>=1 and t.count('THREAD-X-BAD')==0 and t.count('PRINTF-OK -42 beef 00001234 str Z')>=1 and t.count('HEAP-OK')>=1 and t.count('STR-OK')>=1 and t.count('PTHREAD-OK')>=1 and t.count('LIBC-OK')>=1 and t.count('LIBC-BAD')==0; print('[TEST] PASS 阻塞/唤醒 + fork/COW/exec/wait/线程/libc' if ok else '[TEST] FAIL 进程语义不对'); raise SystemExit(0 if ok else 1)"
 	@grep -q "页帧池 784 / 32768 页已用" $(B)/test.log && \
 	    echo "[TEST] PASS 页帧分配器" || (echo "[TEST] FAIL 页帧计数不对" && exit 1)
 	@grep -q "已打开内置起始页" $(B)/test.log && python3 -c "import re,sys; t=open('$(B)/test.log').read(); m=re.search(r'行数: (\\d+)',t); sys.exit(0 if m and int(m.group(1))>=30 else 1)" && \

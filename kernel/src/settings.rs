@@ -834,14 +834,14 @@ const PG_ROWS: usize = 10;
 const PG_ROWH: i32 = 27;
 
 /// 分类 chips 的短名（与 pkgidx::CATS 的顺序一一对应）
-const CAT_SHORT: [&str; 11] = ["语言", "构建", "版本", "网络", "编辑", "系统", "数据", "媒体", "安全", "库", "安卓"];
+const CAT_SHORT: [&str; 12] = ["语言", "构建", "版本", "网络", "编辑", "系统", "数据", "媒体", "安全", "库", "安卓", "应用"];
 
 fn pg_cat_name() -> &'static str {
     unsafe {
         if PG_CAT == 99 {
             "全部"
         } else {
-            CAT_SHORT[PG_CAT.min(10)]
+            CAT_SHORT[PG_CAT.min(CAT_SHORT.len() - 1)]
         }
     }
 }
@@ -934,11 +934,11 @@ fn draw_pkg(w: fb::Win, x: u32, y: &mut u32) {
     let ps = core::str::from_utf8(&pb[..k]).unwrap_or("1/1");
     fb::draw_text_ui((rx - 52) as u32, (ty + 6) as u32, ps, crate::theme::DIM);
 
-    // 分类 chips：一行 12 个（全部 + 11 类）
+    // 分类 chips：一行 13 个（全部 + 12 类）
     let qy = ty + 34;
-    let qw = 40u32;
+    let qw = 38u32;
     let gap = 2i32;
-    for i in 0..12 {
+    for i in 0..13 {
         let qx = x as i32 + i as i32 * (qw as i32 + gap);
         let lab = if i == 0 { "全部" } else { CAT_SHORT[i - 1] };
         let sel = unsafe { if i == 0 { PG_CAT == 99 } else { PG_CAT == i - 1 } };
@@ -987,7 +987,7 @@ fn draw_pkg(w: fb::Win, x: u32, y: &mut u32) {
 
     // 底部
     let by = (w.y + 510) as u32;
-    fb::draw_text_ui(x, by, "点行装/卸 · ↑↓翻页 · 点分类换组 · 本地为占位包", crate::theme::DIM);
+    fb::draw_text_ui(x, by, "点行装/卸 · ↑↓翻页 · 点分类换组 · 应用类带 ELF", crate::theme::DIM);
     let msg = unsafe { PG_MSG };
     if !msg.is_empty() {
         fb::draw_text_ui(x, by + 18, brief(msg, 40), crate::theme::OK);

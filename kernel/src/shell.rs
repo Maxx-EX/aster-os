@@ -2397,7 +2397,23 @@ pub fn pkg_doc() -> Result<usize, &'static str> {
         one[0] = b[i];
         w.push(core::str::from_utf8(&one).unwrap_or(""));
     }
-    w.push(" 个 / 11 类（桌面 pkg 命令看详情）\n");
+    d = 0usize;
+    v = CATS.len();
+    loop {
+        b[d] = b'0' + (v % 10) as u8;
+        d += 1;
+        v /= 10;
+        if v == 0 || d >= 8 {
+            break;
+        }
+    }
+    w.push(" 个 / ");
+    for i in (0..d).rev() {
+        let mut one = [0u8; 1];
+        one[0] = b[i];
+        w.push(core::str::from_utf8(&one).unwrap_or(""));
+    }
+    w.push(" 类（桌面 pkg 命令看详情）\n");
     for p in PKGS.iter() {
         w.push(p.name);
         w.push("  ");
@@ -2832,6 +2848,8 @@ fn cmd_pkg(a: &str) {
                     }
                     println!("    {:<6} {:<14} {:>3} 个   已装 {}", c, label, n, on_c);
                 }
+                let execs = PKGS.iter().filter(|p| p.exec).count();
+                println!("  带可执行 ELF 的 {} 个（pkg list apps 看全，pkg run <名> 直接跑）", execs);
                 if let Some(i) = pkg_find("git") {
                     println!("  示例条目：git {} （pkg info git 看单个）", PKGS[i].ver);
                 }
@@ -2847,7 +2865,7 @@ fn cmd_pkg(a: &str) {
                 (arg, false, 0usize)
             };
             pkg_page(cat, only_on, page);
-            println!("  用法: pkg list <页码> · pkg list <分类> · pkg list installed · pkg info <名> · pkg install <名> · pkg get <url> · pkg pull <url>");
+            println!("  用法: pkg list <页码> · pkg list <分类> · pkg list installed · pkg info <名> · pkg install <名> · pkg get <url> · pkg pull <url> · pkg run <名>");
         }
         "search" => {
             let kw = it.next().unwrap_or("");
@@ -2876,9 +2894,15 @@ fn cmd_pkg(a: &str) {
                     println!("  版本      : {}   （盘上包体）", core::str::from_utf8(&ver[..ve]).unwrap_or("?"));
                     println!("  包体      : {} 字节，CRC32 {:08x} {}", blen, crc, if ok { "通过" } else { "不匹配" });
                     println!("  来源      : 远程安装，字节与 ASEPKG1 头自洽");
+                } else if p.exec {
+                    println!("  版本      : {}   （内嵌真包）", p.ver);
+                    println!("  包体      : {} 字节（96 字节头 + {} 字节 ELF，\u{7f}ELF 魔数）",
+                        p.blob.len(), p.blob.len().saturating_sub(96));
+                    println!("  运行      : pkg run {}", p.name);
                 } else {
                     println!("  版本      : {}   （索引占位）", p.ver);
-                    println!("  包体      : {} 字节（96 字节头 + {} 字节占位体）", p.blob.len(), p.blob.len().saturating_sub(96));
+                    println!("  包体      : {} 字节（96 字节头 + {} 字节占位体，无二进制）",
+                        p.blob.len(), p.blob.len().saturating_sub(96));
                 }
                 println!("  分类      : {}", p.cat);
                 println!("  说明      : {}", p.desc);
@@ -2993,10 +3017,44 @@ fn cmd_pkg(a: &str) {
                     own,
                     (own as u32).div_ceil(4096)
                 );
-                if own < 4096 {
+                if PKGS[idx].exec {
+                    println!("  自带 ELF，直接运行: pkg run {}", name);
+                } else if own < 4096 {
                     println!("  注意：这是索引里的占位体，不是可运行应用；真包用 pkg get <url>，或等官方仓库有 {}.asp", name);
                 }
                 println!("  查看: ls / pkg info {}", name);
+            }
+        }
+        // pkg run <名>：把包体里那段真 ELF 交给内核装进新地址空间跑起来（v1.0.9）
+        // 占位包如实拒绝，不假装能跑。
+        "run" => {
+            let name = it.next().unwrap_or("");
+            if name.is_empty() {
+                println!("  用法: pkg run <名>（先 pkg list apps 看哪些带 ELF）");
+                return;
+            }
+            let idx = match pkg_find(name) {
+                Some(i) => i,
+                None => {
+                    println!("  索引里没有 {}", name);
+                    return;
+                }
+            };
+            if !PKGS[idx].exec {
+                println!("  {} 是索引占位包：只有 96 字节头和说明文字，没有二进制", name);
+                println!("  带 ELF 的包看 pkg list apps，或 pkg get <url> 取远程真包后 launch");
+                return;
+            }
+            let blob = PKGS[idx].blob;
+            if blob.len() <= 96 {
+                println!("  {} 包体只有头，没有 ELF", name);
+                return;
+            }
+            let elf = &blob[96..];
+            println!("  运行 {}（ELF {} 字节，{} 字节头已剥）", name, elf.len(), 96);
+            match crate::task::run_elf_named(elf, PKGS[idx].name) {
+                Ok(code) => println!("  {} 退出码 {}", name, code),
+                Err(why) => println!("  装载失败：{}", why),
             }
         }
         "check" => {

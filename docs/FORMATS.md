@@ -30,7 +30,7 @@
 |---|---|---|---|
 | ASPA 应用包 `.asp` | `ASPA` | `apps` / `launch <名>` | 32 字节头 + ELF 原样，标题 ≤ 15 字节 |
 | AUP1 更新包 `.aup` | `AUP1` | `update check` / `apply` | 绑本机 EX3 前 12 字节，只收本机的包 |
-| ASEPKG1 软件包 `.ase` | `ASEPKG1\0` | `pkg install` | 144 字节头+体，310 个索引条目，带依赖装 |
+| ASEPKG1 软件包 `.ase` | `ASEPKG1\0` | `pkg install` / `pkg run` | 96 字节头+体，315 个索引条目（5 个包体是真 ELF），带依赖装 |
 
 ## 图形与文档
 

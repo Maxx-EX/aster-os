@@ -309,6 +309,26 @@ for _n in EXTRA_NAMES.split():
     PKGS.append((_n, "0.0.0", _c, desc_of(_n, _c)))
 
 
+# --------------------------------------------------------------------------
+# 真实可执行包（v1.0.9）：Aster 自带的 EL0 程序，包体就是**真 ELF**，不是占位。
+# 名字 → (版本, 分类, 描述, 构建产物)。缺文件时该包自动退回占位体，不会假装。
+# --------------------------------------------------------------------------
+REAL_BINS = {
+    "echo":     ("1.0.9", "apps", "把参数原样打印（AsterLibc 工具）", "build/tools/echo.elf"),
+    "cat":      ("1.0.9", "apps", "打印文件内容（AsterLibc 工具）", "build/tools/cat.elf"),
+    "ls":       ("1.0.9", "apps", "列根目录（AsterLibc 工具）", "build/tools/ls.elf"),
+    "libcdemo": ("1.0.9", "apps", "AsterLibc 综合示例：printf / 堆 / 字符串", "build/user/libcdemo.elf"),
+    "elfdemo":  ("1.0.9", "apps", "ELF 装载示例：两段镜像与 .bss", "build/user/elfdemo.elf"),
+}
+
+_seen2 = set(n for n, _, _, _ in PKGS)
+for _n, (_v, _c, _d, _f) in REAL_BINS.items():
+    if _n in _seen2:
+        continue
+    _seen2.add(_n)
+    PKGS.append((_n, _v, _c, _d))
+
+
 CATS = [
     ("lang", "语言与运行时"),
     ("build", "构建工具链"),
@@ -321,6 +341,7 @@ CATS = [
     ("sec", "安全"),
     ("lib", "开发库与头文件"),
     ("android", "安卓工具链"),
+    ("apps", "Aster 自带应用"),
 ]
 
 MAGIC = b"ASEPKG1\x00"
@@ -334,6 +355,22 @@ def body_size(name):
 
 
 def build(name, ver, cat, desc):
+    real = REAL_BINS.get(name)
+    if real and os.path.exists(real[3]):
+        body = open(real[3], "rb").read()
+        head = bytearray()
+        head += MAGIC
+        head += name.encode().ljust(16, b"\x00")
+        head += ver.encode().ljust(12, b"\x00")
+        head += struct.pack("<I", len(body))
+        head += struct.pack("<I", zlib.crc32(body) & 0xFFFFFFFF)
+        head += cat.encode().ljust(8, b"\x00")
+        d = desc.encode()
+        while len(d) > 44:
+            d = d[:-1]
+        head += d.ljust(44, b"\x00")
+        return bytes(head) + body
+
     target = body_size(name)
     note = (
         "ASTER PLACEHOLDER PACKAGE\n"
@@ -384,6 +421,8 @@ def gen_rust(path):
     out.append("    pub cat: &'static str,")
     out.append("    pub size: u32,")
     out.append("    pub desc: &'static str,")
+    out.append("    /// 包体是不是能直接跑的 ELF（true = ELF，pkg run 可用）")
+    out.append("    pub exec: bool,")
     out.append("    pub path: &'static str,")
     out.append("    pub blob: &'static [u8],")
     out.append("}")
@@ -392,11 +431,16 @@ def gen_rust(path):
     out.append("")
     out.append("pub static PKGS: [PkgEnt; NPKG] = [")
     for name, ver, cat, desc in PKGS:
+        real = REAL_BINS.get(name)
+        is_real = bool(real) and os.path.exists(real[3])
+        body = len(open(real[3], "rb").read()) if is_real else body_size(name)
+        suffix = "（可执行 ELF，pkg run 直接跑）" if is_real else "（索引占位，无二进制）"
         out.append(
-            '    PkgEnt { name: "%s", ver: "%s", cat: "%s", size: %d, '
-            'desc: "%s（占位包体）", path: "%s", blob: '
+            '    PkgEnt { name: "%s", ver: "%s", cat: "%s", size: %d, exec: %s, '
+            'desc: "%s%s", path: "%s", blob: '
             'include_bytes!("../../assets/pkg/%s.ase") },'
-            % (name, ver, cat, HDR + body_size(name), desc, disk_name(name), name)
+            % (name, ver, cat, HDR + body, "true" if is_real else "false", desc, suffix,
+               disk_name(name), name)
         )
     out.append("];")
     out.append("")
