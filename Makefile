@@ -74,9 +74,10 @@ WAITZ_BIN := $(B)/user/waitz.bin
 THRD_BIN  := $(B)/user/thrd.bin
 ELFD_ELF  := $(B)/user/elfdemo.elf
 ELFB_ELF  := $(B)/user/elfbig.elf
+SEG3_ELF  := $(B)/user/seg3.elf
 XCE_PKG   := assets/xce/demo.xce
 
-user: $(USER_BIN) $(FAULT_BIN) $(BUSY_BIN) $(ISO_BIN) $(FP_BIN) $(WX_BIN) $(YL_BIN) $(FILE_BIN) $(XCE_BIN) $(FSS_BIN) $(DFAULT_BIN) $(UMAP_BIN) $(STKF_BIN) $(SLP_BIN) $(ELFD_ELF) $(ELFB_ELF)
+user: $(USER_BIN) $(FAULT_BIN) $(BUSY_BIN) $(ISO_BIN) $(FP_BIN) $(WX_BIN) $(YL_BIN) $(FILE_BIN) $(XCE_BIN) $(FSS_BIN) $(DFAULT_BIN) $(UMAP_BIN) $(STKF_BIN) $(SLP_BIN) $(ELFD_ELF) $(ELFB_ELF) $(SEG3_ELF)
 
 $(B)/user/%.o: user/%.S
 	@mkdir -p $(B)/user
@@ -95,6 +96,11 @@ $(ELFD_ELF): $(B)/user/elfdemo.o user/elfdemo.ld
 $(ELFB_ELF): $(B)/user/elfbig.o user/elfbig.ld
 	$(CROSS)-ld -T user/elfbig.ld -z max-page-size=0x1000 -o $@ $<
 	@echo "[BUILD] 用户 ELF elfbss: $$(stat -c%s $@) bytes"
+
+# 三段 ELF（v1.0.10）：.text / .data / .far 各一个 PT_LOAD，文件 29 KiB —— 同时压 16 KiB 静态读缓冲
+$(SEG3_ELF): $(B)/user/seg3.o user/seg3.ld
+	$(CROSS)-ld -T user/seg3.ld -z max-page-size=0x1000 -o $@ $<
+	@echo "[BUILD] 用户 ELF seg3: $$(stat -c%s $@) bytes"
 
 $(ISO_BIN): $(B)/user/iso.elf
 	$(CROSS)-objcopy -O binary $< $@
@@ -598,12 +604,12 @@ run: image
 # 图形 + 远程：画面走 VNC（默认 5901），命令行走 TCP（默认 4444）
 # 磁盘镜像：AsterDisk 头 + AsterFS 根目录，顺手把用户程序打进根目录，
 # 开机后 `load hello` 直接读盘装载（不再靠内核里的 include_bytes!）
-img: sign $(XIDE_ELF) $(XIDE_ASP) $(XHELLO_ASP) $(LIBCDEMO_ELF) $(LIBDEMO_SO) $(SOTEST_ELF) $(LDASTER_SO) $(LDSO_ELF) $(LIBM_SO) $(SOTEST2_ELF) $(SOTEST3_ELF) $(SOTEST4_ELF) $(LT_ELF) $(KLT_ELF) $(ASH_ELF) $(APPDEMO_ELF) $(ELFD_ELF) $(ELFB_ELF) $(DFAULT_BIN) $(UMAP_BIN) $(STKF_BIN) $(SLP_BIN) $(FORK_BIN) $(COW_BIN) $(EXECD_BIN) $(WAITZ_BIN) $(THRD_BIN) $(USER_BIN) $(FAULT_BIN) $(BUSY_BIN) $(ISO_BIN) $(FP_BIN) $(WX_BIN) $(YL_BIN) $(FILE_BIN) $(FSS_BIN) $(KBIN)
+img: sign $(SEG3_ELF) $(XIDE_ELF) $(XIDE_ASP) $(XHELLO_ASP) $(LIBCDEMO_ELF) $(LIBDEMO_SO) $(SOTEST_ELF) $(LDASTER_SO) $(LDSO_ELF) $(LIBM_SO) $(SOTEST2_ELF) $(SOTEST3_ELF) $(SOTEST4_ELF) $(LT_ELF) $(KLT_ELF) $(ASH_ELF) $(APPDEMO_ELF) $(ELFD_ELF) $(ELFB_ELF) $(DFAULT_BIN) $(UMAP_BIN) $(STKF_BIN) $(SLP_BIN) $(FORK_BIN) $(COW_BIN) $(EXECD_BIN) $(WAITZ_BIN) $(THRD_BIN) $(USER_BIN) $(FAULT_BIN) $(BUSY_BIN) $(ISO_BIN) $(FP_BIN) $(WX_BIN) $(YL_BIN) $(FILE_BIN) $(FSS_BIN) $(KBIN)
 	@mkdir -p build
 	@python3 tools/mkafs.py $(IMG) $(IMG_MB) \
 	    split:kernel=$(KBIN) manifest.txt=$(B)/manifest.txt hello=$(USER_BIN) fault=$(FAULT_BIN) busy=$(BUSY_BIN) \
 	    iso=$(ISO_BIN) fp=$(FP_BIN) wx=$(WX_BIN) yield=$(YL_BIN) \
-	    note.txt=README.md fss=$(FSS_BIN) dfault=$(DFAULT_BIN) unmap=$(UMAP_BIN) stackf=$(STKF_BIN) slp=$(SLP_BIN) fork=$(FORK_BIN) cow=$(COW_BIN) execd=$(EXECD_BIN) waitz=$(WAITZ_BIN) thrd=$(THRD_BIN) elfdemo=$(ELFD_ELF) libcdemo=$(LIBCDEMO_ELF) elfbss=$(ELFB_ELF) \
+	    note.txt=README.md fss=$(FSS_BIN) dfault=$(DFAULT_BIN) unmap=$(UMAP_BIN) stackf=$(STKF_BIN) slp=$(SLP_BIN) fork=$(FORK_BIN) cow=$(COW_BIN) execd=$(EXECD_BIN) waitz=$(WAITZ_BIN) thrd=$(THRD_BIN) elfdemo=$(ELFD_ELF) libcdemo=$(LIBCDEMO_ELF) elfbss=$(ELFB_ELF) seg3=$(SEG3_ELF) \
 	    ls=$(B)/tools/ls.elf cat=$(B)/tools/cat.elf echo=$(B)/tools/echo.elf \
 	    libdemo.so=$(LIBDEMO_SO) sotest=$(SOTEST_ELF) \
 	    ld-aster.so=$(LDASTER_SO) ldso=$(LDSO_ELF) libm.so=$(LIBM_SO) sotest2=$(SOTEST2_ELF) sotest3=$(SOTEST3_ELF) sotest4=$(SOTEST4_ELF) lt=$(LT_ELF) klt=$(KLT_ELF) ash=$(ASH_ELF) appdemo=$(APPDEMO_ELF) afiles=$(AFILES_ELF) aedit=$(AEDIT_ELF) helloapp=$(HELLOAPP_ELF) aterm=$(ATERM_ELF) xide=$(XIDE_ELF) xing.xn=examples/arrays.xn xuidemo=build/xuidemo.asp \
@@ -697,12 +703,14 @@ test-fault: image img
 # `elf` 命令解析 PT_LOAD、装进新地址空间、切 EL0 跑完、退出码回到 shell。
 # 顺手喂一个扁平 bin 进去，解析器必须拒绝。
 test-elf: image img
-	@{ sleep 4; printf 'elf elfdemo\nelf elfbss\nelf hello\nhalt\n'; } | timeout 40 $(QEMU) -M virt -cpu cortex-a72 -m 512M -nographic \
+	@{ sleep 4; printf 'elf elfdemo\nelf elfbss\nelf seg3\nelf hello\nhalt\n'; } | timeout 40 $(QEMU) -M virt -cpu cortex-a72 -m 512M -nographic \
 	    -global virtio-mmio.force-legacy=false \
 	    -drive if=none,file=$(IMG),format=raw,id=d0,file.locking=off,cache=writethrough \
 	    -device virtio-blk-device,drive=d0 -kernel $(BOOT_ELF) > $(B)/test-elf.log 2>&1 || true
 	@grep -qE "\[ELF\] entry=0x44400000  PT_LOAD 2 段  文件 [0-9]+ 字节" $(B)/test-elf.log && echo "ok  解析出两段 ELF（代码 + 数据）" || (echo "FAIL 段表不对"; exit 1)
 	@grep -qF "BSS OK" $(B)/test-elf.log && echo "ok  数据页 .bss 被清零" || (echo "FAIL .bss 没清零"; exit 1)
+	@grep -qE "PT_LOAD 3 段  文件 29736 字节" $(B)/test-elf.log && grep -qF "SEG3-OK" $(B)/test-elf.log && \
+	    echo "ok  三段 ELF（.text/.data/.far）装得下、29 KiB 文件读得全" || (echo "FAIL 三段 ELF"; exit 1)
 	@grep -qE "\[ELF\] 装进新地址空间（entry 0x44400000）" $(B)/test-elf.log && echo "ok  装进新地址空间" || (echo "FAIL 没装进去"; exit 1)
 	@grep -qF "TASK 1" $(B)/test-elf.log && echo "ok  ELF 里的程序在 EL0 跑起来了" || (echo "FAIL 程序没跑"; exit 1)
 	@grep -qE "\[ELF\] 任务结束，退出码 0" $(B)/test-elf.log && echo "ok  退出码回到 shell" || (echo "FAIL 退出码不对"; exit 1)

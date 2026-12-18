@@ -91,11 +91,17 @@ static int disk_manifest(uint8_t h[32], uint8_t m[32], uint8_t c[32], uint32_t *
     return 1;
 }
 
+/* 内核分段的段数上限。
+ * 以前写死 32 段（32 × 40 KiB = 1.25 MiB）—— 内核一旦长过 1.25 MiB，
+ * 后面的段直接被丢掉，校验报"分段缺失"，看起来像签名坏了。
+ * 现在放到 128 段（5 MiB），并且以"读不到就停"为准，不再靠魔法数字卡死。 */
+#define KSEG_MAX_N 128
+
 static uint32_t disk_kernel_total(void)
 {
     if (!afsro_ready()) return 0;
     uint32_t total = 0;
-    for (int i = 0; i < 32; i++) {
+    for (int i = 0; i < KSEG_MAX_N; i++) {
         char nm[16];
         const char *base = "kernel.";
         int k;

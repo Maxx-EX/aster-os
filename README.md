@@ -2,7 +2,7 @@
 
 从零写起的 ARM64 系统：**原创引导器 + 原创内核 + 原创三级镜像校验**，不基于任何现有内核（没有 Linux、没有 Zircon、没有 *BSD 的任何代码）。
 
-当前源码版本常量为 **v1.0.9**（唯一来源是仓库根的 `VERSION` 文件，内核与打包脚本都从这里读）。`v1.0.9` 让包索引里第一次出现**真包**：新增 `apps` 分类，`echo / cat / ls / libcdemo / elfdemo` 这 5 个包体不再是伪随机填充，而是 Aster 自己编出来的 ELF（`\x7fELF` 魔数），`pkg info` 认得出“96 字节头 + N 字节 ELF”，新增 `pkg run <名>` 把包体剥掉头交给内核 ELF 装载器、装进新地址空间切 EL0 跑完再回 shell；剩下 310 个没有二进制的包改叫“索引占位包”，`pkg run` 会如实拒绝而不是假装能跑。`v1.0.8` 把内置浏览器的表格补齐：`<table>/<tr>/<th>/<td>` 先攒行、再按内容算列宽、最后一次性排成行（表头行压细线），宽表自动削最宽的列、窄内容补空格对齐，`web` 命令报告“几张表 / 几行 / 最多几列”，新增 `web text` 把解析结果按行打到串口，无屏也能核对排版。v1.0.7 是一次全线更新与优化：内核启用跨模块 LTO、版本号集中到单点，发行包改为可复现打包（排序、去时间戳、uid/gid 归零）并用 `gzip -9n` / `zip -9 -X` 压低体积，Termux 安装器新增 `--check` 只读体检与失败清单。系统能力延续 `v1.0.6`：星语词法目录、跨平台解释器、图形编写器和多平台发行包（766 个星语/XUI 词法符号、`xing run/check/compile/edit` 统一入口、Windows/Linux/macOS/Termux 启动器、扩展 XUI 布局控件与 Markdown 词法文档）。系统侧延续用户态调度、图形桌面、网络、AsterFS、包管理、多语言 SDK、树莓派双分区镜像、开发者模式和桌面任务管理器；`make test` 现为 54 项回归全绿，`python3 tools/test-xing.py` 覆盖星语解释器、编译器检查与 XUI 生成。
+当前源码版本常量为 **v1.0.10**（唯一来源是仓库根的 `VERSION` 文件，内核与打包脚本都从这里读）。`v1.0.10` 拆的是底层几个写死的硬限制：ELF 装载器不再只吃 2 个 `PT_LOAD`（怎么切就按几段装，最多 8 段，同页多段复用物理页）；`load` / `elf` 的 4 KiB / 16 KiB 静态读缓冲换成页帧池借还（40 KiB）；引导器内核分段上限从 32 段放到 128 段，内核长大不会再被截断成"分段缺失"。新增 `user/seg3.S` 三段 29 KiB ELF 做反证。`v1.0.9` 让包索引第一次有**真包**：新增 `apps` 分类，`echo / cat / ls / libcdemo / elfdemo` 五个包体就是真 ELF，`pkg run <名>` 剥掉 96 字节头交给装载器跑起来；其余 310 个如实叫“索引占位包”，`pkg run` 直接拒绝。`v1.0.8` 把内置浏览器的表格补齐：`<table>/<tr>/<th>/<td>` 先攒行、再按内容算列宽、最后一次性排成行（表头行压细线），宽表自动削最宽的列、窄内容补空格对齐，`web` 命令报告“几张表 / 几行 / 最多几列”，新增 `web text` 把解析结果按行打到串口，无屏也能核对排版。v1.0.7 是一次全线更新与优化：内核启用跨模块 LTO、版本号集中到单点，发行包改为可复现打包（排序、去时间戳、uid/gid 归零）并用 `gzip -9n` / `zip -9 -X` 压低体积，Termux 安装器新增 `--check` 只读体检与失败清单。系统能力延续 `v1.0.6`：星语词法目录、跨平台解释器、图形编写器和多平台发行包（766 个星语/XUI 词法符号、`xing run/check/compile/edit` 统一入口、Windows/Linux/macOS/Termux 启动器、扩展 XUI 布局控件与 Markdown 词法文档）。系统侧延续用户态调度、图形桌面、网络、AsterFS、包管理、多语言 SDK、树莓派双分区镜像、开发者模式和桌面任务管理器；`make test` 现为 54 项回归全绿（`make test-elf` 另有 8 项 ELF 装载断言），`python3 tools/test-xing.py` 覆盖星语解释器、编译器检查与 XUI 生成。
 
 - 内核把程序装进只属于它的 4 KiB 代码页和栈页，切到 EL0 执行，程序只能通过 `svc` 请求内核做事；每 2 ms 定时器中断打断一次，调度器在任务之间轮转。
 - ramfb/virtio-gpu 图形通路把内存帧缓冲交给 QEMU 的显示器，画的是**桌面**：顶栏、左侧六格图标（终端 / 系统 / 网络 / 浏览 / 星语 / 任务）、带标题栏的窗口、底部 dock 与状态灯。窗口能拖、能收进 dock、能最大化与还原，底是毛玻璃；侧栏「任务」可直接打开任务管理器。
@@ -14,7 +14,7 @@
 
 - **界面抗锯齿**：字模从二值改成 4-bit 灰度，绘制时按覆盖率混合；窗口与图标是圆角（角落算到圆心的距离），带三层柔和投影和玻璃质感的高光边。1011 个汉字的点阵加起来约 126 KiB，全部在 `.rodata` 里，不依赖任何 GPU。
 
-鼠标、窗口管理、磁盘与 AsterFS、ELF64 加载器、设置面板、关机重启、桌面任务管理器都已落地；EXE 转译、树莓派真机 AFS 数据挂载验证、BCM43438/SDIO/WPA2 真机 WiFi 和 Windows 原生物理盘写入仍是明确边界，见 [docs/roadmap.md](docs/roadmap.md)。
+鼠标、窗口管理、磁盘与 AsterFS、ELF64 加载器、设置面板、关机重启、桌面任务管理器都已落地；EXE 转译、树莓派真机 AFS 挂载、BCM43438/SDIO/WPA2 真机 WiFi、Windows 原生物理盘写入仍是边界，见 [docs/roadmap.md](docs/roadmap.md)。
 
 ---
 
@@ -178,7 +178,7 @@ $ pkg install musl-dev
 | **引导器自带 virtio-blk + AsterFS 只读**（C，不复用内核代码） | 通过 | 串口 `[DISK] virtio-blk 就绪 16384 扇区`、`[AFS] AsterFS 挂上 2047 块`、根目录逐项列出 |
 | **引导器从盘加载内核**：`kernel.0..n` 分段拼接 | 通过 | `make run-disk`，日志 `[BOOT] 从磁盘镜像启动`，内核侧 EX3 复算一致 |
 | **信任根上盘**：期望值取盘上 `manifest.txt` | 通过 | `make test-diskboot`；翻掉 `kernel.0` 一个字节 → `L1 FAIL` → `REJECTED` |
-| **ELF64 加载器**：按 PT_LOAD 的 p_flags 分页（W^X） | 通过 | `make test-elf`，盘上真 ELF 两段装进代码页+数据页，bss 清零，EL0 跑完回 shell |
+| **ELF64 加载器**：按 PT_LOAD 的 p_flags 分页（W^X），最多 8 段 | 通过 | `make test-elf`，盘上真 ELF 两段/三段都装进代码页+数据页，bss 清零，29 KiB 文件读全，EL0 跑完回 shell |
 | **按需补页 + VMA**（P4-2）：数据 128 KiB / 栈 64 KiB 按需长，代码仍 1 页 | 通过 | `make test-fault`，两次 EL0 缺页被无感补齐；`elfbss` 12 KiB .bss 跨 4 页 |
 | **用户指针查实映射**：VMA 内但没补页的地址 → EFAULT | 通过 | `load unmap` 传未映射地址给 write，返回 -14 而不是内核 panic |
 | **每任务内核栈**（8 KiB，`NEXT_SP` + 汇编切栈） | 通过 | 两任务交替跑 30 轮无异常；`reset` 把栈还回页帧池（固定 784 页） |

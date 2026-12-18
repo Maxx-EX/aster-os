@@ -839,23 +839,47 @@ fn cmd_cache() {
 
 /// `load <名字>`：从 AsterFS 读一个用户程序镜像，装进新地址空间并切 EL0。
 /// 这条命令是"用户程序脱离内嵌"的验收点 —— 字节确实来自磁盘。
-fn cmd_load(a: &str) {
-    struct B(core::cell::UnsafeCell<[u8; 4096]>);
-    unsafe impl Sync for B {}
-    static BUF: B = B(core::cell::UnsafeCell::new([0u8; 4096]));
+/// 盘上加载用的读缓冲：按单文件上限（VFS_CAP = 40 KiB）从页帧池现借，
+/// 不再写死 4 KiB / 16 KiB —— 写死的缓冲会把大一点的应用硬切成"文件读不全"。
+fn disk_buf_pages() -> usize {
+    (crate::vfs::VFS_CAP + 4095) / 4096
+}
 
+fn disk_buf_get() -> Option<(u64, &'static mut [u8])> {
+    let pages = disk_buf_pages();
+    let pa = crate::frame::alloc_pages(pages)?;
+    let buf = unsafe { core::slice::from_raw_parts_mut(pa as *mut u8, pages * 4096) };
+    Some((pa, buf))
+}
+
+fn disk_buf_put(pa: u64) {
+    for i in 0..disk_buf_pages() {
+        crate::frame::free(pa + (i * 4096) as u64);
+    }
+}
+
+fn cmd_load(a: &str) {
     let name = if a.is_empty() { "hello" } else { a };
-    let buf = unsafe { &mut *BUF.0.get() };
+    let (pa, buf) = match disk_buf_get() {
+        Some(x) => x,
+        None => {
+            println!("  页帧池空了，借不到 {} KiB 读缓冲", crate::vfs::VFS_CAP / 1024);
+            return;
+        }
+    };
     let n = match crate::afs::read_file(name, buf) {
         Ok(n) => n,
         Err(e) => {
+            disk_buf_put(pa);
             println!("  {} → {}", name, e);
             println!("  盘上有：{}", if crate::blk::available() { "（ls 看一下）" } else { "没有磁盘，先 ip 一条 -device virtio-blk-device / make run-disk" });
             return;
         }
     };
     println!("[LOAD] 从盘读入 {}（{} 字节）", name, n);
-    match crate::task::run_from(&buf[..n]) {
+    let r = crate::task::run_from(&buf[..n]);
+    disk_buf_put(pa);
+    match r {
         Ok(code) => println!("[LOAD] 任务结束，退出码 {}", code),
         Err(e) => println!("[LOAD] 装载失败：{}", e),
     }
@@ -864,21 +888,26 @@ fn cmd_load(a: &str) {
 /// `elf <名字>`：从盘读一个 ELF，解析 PT_LOAD 再装进新地址空间（P4-1）。
 /// 这一版只吃单段单页，多段会明确拒绝并把段表打印出来。
 fn cmd_elf(a: &str) {
-    struct B(core::cell::UnsafeCell<[u8; 16384]>);
-    unsafe impl Sync for B {}
-    static BUF: B = B(core::cell::UnsafeCell::new([0u8; 16384]));
-
     let name = if a.is_empty() { "elfdemo" } else { a };
-    let buf = unsafe { &mut *BUF.0.get() };
+    let (pa, buf) = match disk_buf_get() {
+        Some(x) => x,
+        None => {
+            println!("  页帧池空了，借不到 {} KiB 读缓冲", crate::vfs::VFS_CAP / 1024);
+            return;
+        }
+    };
     let n = match crate::afs::read_file(name, buf) {
         Ok(n) => n,
         Err(e) => {
+            disk_buf_put(pa);
             println!("  {} → {}", name, e);
             return;
         }
     };
     println!("[ELF] 从盘读入 {}（{} 字节）", name, n);
-    match crate::task::run_elf(&buf[..n]) {
+    let r = crate::task::run_elf(&buf[..n]);
+    disk_buf_put(pa);
+    match r {
         Ok(code) => println!("[ELF] 任务结束，退出码 {}", code),
         Err(e) => println!("[ELF] 装载失败：{}", e),
     }

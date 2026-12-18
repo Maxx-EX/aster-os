@@ -1037,6 +1037,21 @@ pub fn load_image(sp: &Space, bytes: &[u8]) -> Result<(), &'static str> {
     Ok(())
 }
 
+/// 某个用户 VA 已经映射过没有：有就返回物理页，没有返回 None。
+/// 多段 ELF 里 .text/.rodata/.data 可能落在同一页上，装载器要复用而不是再分配一页。
+fn mapped_phys(sp: &Space, va: u64) -> Option<u64> {
+    if va < user_va::CODE || va >= user_va::DATA_MAX {
+        return None;
+    }
+    let idx = ((va - user_va::CODE) >> 12) as usize;
+    let d = unsafe { pt_at(sp.l3)[idx] };
+    if d & 0b11 == 0b11 {
+        Some(d & 0x0000_FFFF_FFFF_F000)
+    } else {
+        None
+    }
+}
+
 /// 把 ELF 的 PT_LOAD 段装进地址空间，返回入口点。
 ///
 /// P4-2 起：代码段仍限 1 页（W^X 的 X，避免和 guard 抢位置），
@@ -1049,8 +1064,11 @@ pub fn load_elf(sp: &mut Space, bytes: &[u8]) -> Result<u64, &'static str> {
     let img = crate::elf::parse(bytes)?;
     crate::elf::dump(&img, bytes.len());
 
-    if img.n > 2 {
-        return Err("PT_LOAD 多于 2 段（代码 + 数据），暂不支持第三段");
+    // v1.0.10：段数不再写死 2。链接脚本怎么切（.text / .data / .rodata / .bss …）
+    // 就按几段装，只要每段都落在代码或数据 VMA 里；同一页被多段碰到时复用已映射的
+    // 物理页，不重复分配、不覆盖页表项（否则会泄漏页帧、还可能把代码页换成数据页）。
+    if img.n > img.segs.len() {
+        return Err("PT_LOAD 段数超过解析器上限（8）");
     }
 
     let mut have_code = false;
@@ -1079,17 +1097,23 @@ pub fn load_elf(sp: &mut Space, bytes: &[u8]) -> Result<u64, &'static str> {
             if sg.flags & crate::elf::PF_X == 0 {
                 return Err("代码段没有 PF_X（和只读可执行页对不上）");
             }
-            if sg.memsz > user_va::CODE_SIZE {
-                return Err("代码段超过 CODE_SIZE（16 KiB），再大就得改链接脚本");
+            if sg.vaddr < user_va::CODE || sg.vaddr + sg.memsz > user_va::CODE + user_va::CODE_SIZE {
+                return Err("代码段越出代码 VMA（CODE..CODE+16 KiB）");
             }
             have_code = true;
-            code_end = sg.vaddr + sg.memsz;
+            let this_end = sg.vaddr + sg.memsz;
+            if this_end > code_end {
+                code_end = this_end;
+            }
             let pages = ((sg.memsz + 0xFFF) >> 12) as usize;
             for p in 0..pages {
                 let va = sg.vaddr + (p as u64) * 0x1000;
-                // 第 0 页复用 new_space 预分配的代码页，其余现分配现映射（R|X）
+                // 第 0 页复用 new_space 预分配的代码页；别的页先看是不是前面某段已经铺过
+                let reuse = mapped_phys(sp, va);
                 let pa = if va == user_va::CODE {
                     sp.code
+                } else if let Some(pa) = reuse {
+                    pa
                 } else {
                     match crate::frame::alloc() {
                         Some(x) => x,
@@ -1131,9 +1155,12 @@ pub fn load_elf(sp: &mut Space, bytes: &[u8]) -> Result<u64, &'static str> {
         let pages = ((sg.memsz + 0xFFF) >> 12) as usize;
         for p in 0..pages {
             let va = sg.vaddr + (p as u64) * 0x1000;
-            // 第 0 页复用 new_space 预分配的数据页，其余页现分配现映射
+            // 第 0 页复用 new_space 预分配的数据页；别的页若前面某段已铺过就接着用
+            let reuse = mapped_phys(sp, va);
             let pa = if va == user_va::DATA {
                 sp.data
+            } else if let Some(pa) = reuse {
+                pa
             } else {
                 match crate::frame::alloc() {
                     Some(x) => x,
