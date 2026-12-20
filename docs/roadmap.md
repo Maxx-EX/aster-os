@@ -138,7 +138,11 @@
 | AF-9 完成 | boot 的 virtio-blk（C） | `boot/blk.c` 独立实现 MMIO 探测 + modern 队列（32 槽扫描、只认 version 2、QMAX 内取 8 个描述符、三段描述符 16 B 头 / 数据 / 1 B 状态），只读。串口打 `[DISK] virtio-blk 就绪 16384 扇区 / 8 MiB` |
 | AF-10 完成 | boot 的 AsterFS 只读解析（C） | `boot/afsro.c`：磁盘头 / 分区表 / 超级块三处 CRC 校验、inode 表加载、目录遍历、整文件读。因为 AsterFS v0 单文件上限 10 个直接块（40 KiB），内核按 `kernel.0..n` 分段存放，引导器顺序读到不存在为止拼进 `0x40200000`。`mkafs.py` 新增 `split:kernel=...` 做切片 |
 | AF-11 完成 | 信任根演进 | `aster-sign.py sign` 同时写 `boot/manifest.h`（编译期）与 `build/manifest.txt`（随镜像上盘）。引导器读盘上 `manifest.txt` 拿 `sha256 / mac / chain / size`，用 `avp_check_with()` 比对 —— `AVP L1/L2/L3` 逻辑没变，只是期望值来源从 `.rodata` 变成磁盘。盘上没有清单才退回内嵌值（老路径仍可跑） |
-| AF-13 完成 | DL 锁 / Extreme / 测试激活 | `kernel/src/dl.rs`：DL 锁默认上锁，解锁码 `HMAC(SHA256("ASTER-DL-UNLOCK-V1"‖EX3[16]), "UNLOCK")[:8]`，由 `tools/aster-dev.py` 生成；Extreme 等同安卓 root，DL 锁定态下 `ex` 直接拒；测试模式随机 6 位编号 + 三层 HMAC 链（K1/K2/K3 各由不同标签派生，K3 绑编号），设备只收 16 位激活码 |
+| AF-13 完成 | DL 锁 / Extreme / 测试激活 | `kernel/src/dl.rs`：DL 锁默认上锁；**v1.0.11 起走 RSA-2048 签名授权**——解锁 `M = "ASTER-DL-UNLOCK-V2|"‖EX3`，测试激活 `M = "ASTER-DL-TEST-V2|"‖EX3‖id`，内核只嵌公钥（`kernel/src/dlkey.rs`），私钥在开发机 `keys/dl-unlock.pem`；旧的 16 位派生码与三层 HMAC 链已删除（SEC-001/002 实测可复现）。Extreme 等同安卓 root，DL 锁定态下 `ex` 直接拒 |
+| SEC-003 | 引导信任根改非对称 | `boot/manifest.h` 的 `ASTER_BOOT_KEY` 是对称密钥、编在引导器里，持有发行二进制即可伪造清单；清单也无版本号。计划：引导器内置 RSA 公钥（C 侧模幂）+ 清单单调版本号 + OTA 降级拒绝 |
+| SEC-004 | 网络栈恶意包测试集 | `kernel/src/net.rs` 1466 行自研栈，virtio 环形队列有 51 处 `unsafe` 裸指针；要先有恶意包集（超长选项、分片重叠、零窗口、畸形 TCP 头）与模糊测试，再谈"审过" |
+| SEC-005 完成 | 每任务 fd 表 | v1.0.11：`vfs::Fd` 加 `owner`，SVC 入口 `set_caller(sched::current_id())`，read/write/close/lseek/readdir/meta_of 全过归属校验；残余是 16 槽仍全局配额，后续把 fd 表挂到 `Space` |
+| UI-1 | Aster Aurora 视觉与交互 | 报告 B 的 P0/P1：深空背景 `#0B1020`、居中悬浮 Dock、顶栏 32–36px、圆角 14px、Inter/Noto CJK/JetBrains Mono、140–260ms 动效；交互加半屏吸附 / 四分屏 / Alt+Tab / 控制中心 / 通知中心 / 多工作区 |
 | AF-12 完成 | `make run-disk` | 新增 `boot-disk` 目标生成不内嵌内核的引导器（91 KB，`__payload_start == __payload_end`）；`run-disk` 去掉 `-kernel`，改用 `-device loader,file=build/aster-boot-disk.elf,cpu-num=0`，引导器基址换成 `0x40180000` 让开 QEMU 自带的 1 MiB DTB 区 |
 | AF-13 | 挂载校验与只读修复 | 超级块 CRC 不符 → 只读模式 + 打印差异，不自动"修复"（先保证不写坏） |
 | AF-13 | 挂载校验与只读修复 | 超级块 CRC 不符 → 只读模式 + 打印差异，不自动"修复"（先保证不写坏） |

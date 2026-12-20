@@ -2,16 +2,16 @@
 //
 // 三层概念，各管一层，不要混：
 //   1. DL 锁      设备锁，默认锁死。底层命令（peek/poke/fmt/刷写）全部拒绝。
-//                 解锁码不是屏幕上的公开值，要拿 "ASTER 刷机软件" 用本机 EX3
-//                 算出来：code = HMAC(SHA256("ASTER-DL-UNLOCK-V1" ‖ EX3), "UNLOCK")[:8]
+//                 解锁靠**持有私钥**，不靠"算得出的一串码"（v1.0.11 安全修复）：
+//                   M = "ASTER-DL-UNLOCK-V2|" ‖ EX3 公开段（32 hex）
+//                   /dl-unlock.sig 里放 256 字节 RSA-2048 签名（或 512 hex 文本）
+//                 旧方案 HMAC(SHA256("ASTER-DL-UNLOCK-V1"‖EX3),"UNLOCK") 已删除：
+//                 EX3 是公开值，谁都能算出同一串码，等于没有秘密（SEC-001）。
 //   2. Extreme    等同安卓 root。开启前提是 DL 已解，否则不给开。
-//   3. 测试模式   开发者内定编号激活。编号每次随机（6 位），激活码是三层
-//                 HMAC 链，三把钥匙各由不同标签派生，第三把还绑了编号：
-//                 k1 = SHA256("ASTER-DL-TEST-K1" ‖ EX3)
-//                 k2 = SHA256("ASTER-DL-TEST-K2" ‖ EX3)
-//                 k3 = SHA256("ASTER-DL-TEST-K3" ‖ EX3 ‖ id)
-//                 code = hex8(HMAC(k3, HMAC(k2, HMAC(k1, id))))
-//                 设备只收加密后的值，编号本身不上屏给别人看也算不上秘密。
+//   3. 测试模式   开发者编号 + 签名激活，同样是 RSA 验签，不再用 HMAC 链：
+//                   M = "ASTER-DL-TEST-V2|" ‖ EX3 公开段 ‖ "|" ‖ 编号十进制
+//                   /dl-test.sig 里放 256 字节签名（或 512 hex 文本）
+//                 旧的三层 HMAC 链由公开标签 + EX3 + 可见编号派生，不产生秘密（SEC-002）。
 #![allow(static_mut_refs)]
 
 use core::arch::asm;
@@ -21,10 +21,12 @@ extern "C" {
     fn aster_c_hmac(key: *const u8, klen: u64, data: *const u8, dlen: u64, out: *mut u8);
 }
 
-const K_UNLOCK: &[u8] = b"ASTER-DL-UNLOCK-V1";
-const K1: &[u8] = b"ASTER-DL-TEST-K1";
-const K2: &[u8] = b"ASTER-DL-TEST-K2";
-const K3: &[u8] = b"ASTER-DL-TEST-K3";
+const MSG_UNLOCK: &[u8] = b"ASTER-DL-UNLOCK-V2|";
+const MSG_TEST: &[u8] = b"ASTER-DL-TEST-V2|";
+
+pub const SIG_LEN: usize = 256;
+/// 签名文件上限：够放下 256 字节裸签名，也够 512 hex + 换行缩进
+pub const SIG_FILE_MAX: usize = 1024;
 
 pub fn sha256(d: &[u8]) -> [u8; 32] {
     let mut o = [0u8; 32];
@@ -38,59 +40,6 @@ pub fn hmac(key: &[u8], d: &[u8]) -> [u8; 32] {
     o
 }
 
-/// EX3 用它公开的那 16 字节（EX3_TAG 的 32 个 hex），
-/// 这样刷机软件只要读到 build/manifest.txt 的 ex3 行就能算出同一串码。
-fn ex3_pub() -> &'static [u8] {
-    &crate::ex3::EX3[..16]
-}
-
-/// 标签 ‖ EX3[16] → 一把 32 字节钥匙
-fn key_for(label: &[u8]) -> [u8; 32] {
-    let mut buf = [0u8; 64];
-    let n = label.len();
-    buf[..n].copy_from_slice(label);
-    buf[n..n + 16].copy_from_slice(ex3_pub());
-    sha256(&buf[..n + 16])
-}
-
-/// 第三把钥匙：标签 ‖ EX3 ‖ 编号，三层里唯一和本次编号绑定的
-fn key3_for(id: u32) -> [u8; 32] {
-    let mut buf = [0u8; 64];
-    let n = K3.len();
-    buf[..n].copy_from_slice(K3);
-    buf[n..n + 16].copy_from_slice(ex3_pub());
-    buf[n + 16..n + 20].copy_from_slice(&id.to_le_bytes());
-    sha256(&buf[..n + 20])
-}
-
-/// 8 字节 → 16 个大写 hex（写进自己的缓冲，避免冲突）
-fn hex16(b: &[u8], out: &mut [u8; 16]) {
-    for i in 0..8 {
-        let hi = (b[i] >> 4) & 0xf;
-        let lo = b[i] & 0xf;
-        out[i * 2] = if hi < 10 { b'0' + hi } else { b'A' + hi - 10 };
-        out[i * 2 + 1] = if lo < 10 { b'0' + lo } else { b'A' + lo - 10 };
-    }
-}
-
-/// 规范化输入：只留十六进制字符、转大写，正好 16 个才算合法
-fn norm(code: &str, out: &mut [u8; 16]) -> bool {
-    let mut n = 0usize;
-    for c in code.chars() {
-        if c == '-' || c == ' ' {
-            continue;
-        }
-        if !c.is_ascii_hexdigit() {
-            return false;
-        }
-        if n >= 16 {
-            return false;
-        }
-        out[n] = (c as u8).to_ascii_uppercase();
-        n += 1;
-    }
-    n == 16
-}
 
 static mut LOCKED: bool = true;
 static mut TEST_ON: bool = false;
@@ -113,34 +62,122 @@ pub fn set_test(v: bool) {
     unsafe { TEST_ON = v }
 }
 
-// ---------------------------- DL 解锁 ----------------------------
+// ---------------------------- EX3 公开段 ----------------------------
 
-/// 本机解锁码（刷机软件算出来的那个）
-pub fn unlock_code() -> &'static str {
-    static mut BUF: [u8; 16] = [0; 16];
-    let k = key_for(K_UNLOCK);
-    let mac = hmac(&k, b"UNLOCK");
+/// EX3 公开段（16 字节 = 32 个 hex），签名消息里必须带它，签一次只能用在这台机器
+pub fn ex3_hex() -> &'static str {
+    static mut B: [u8; 32] = [0; 32];
     unsafe {
-        hex16(&mac, &mut BUF);
-        core::str::from_utf8_unchecked(&BUF)
+        for i in 0..16 {
+            let hi = (crate::ex3::EX3[i] >> 4) & 0xf;
+            let lo = crate::ex3::EX3[i] & 0xf;
+            B[i * 2] = if hi < 10 { b'0' + hi } else { b'A' + hi - 10 };
+            B[i * 2 + 1] = if lo < 10 { b'0' + lo } else { b'A' + lo - 10 };
+        }
+        core::str::from_utf8_unchecked(&B)
     }
 }
 
-pub fn check_unlock(code: &str) -> bool {
-    let mut got = [0u8; 16];
-    if !norm(code, &mut got) {
+/// 内核信任的公钥指纹
+pub fn fingerprint() -> &'static str {
+    crate::dlkey::FINGERPRINT
+}
+
+// ---------------------------- 签名校验 ----------------------------
+
+fn hexval(b: u8) -> u8 {
+    match b {
+        b'0'..=b'9' => b - b'0',
+        b'a'..=b'f' => b - b'a' + 10,
+        _ => b - b'A' + 10,
+    }
+}
+
+/// 签名文件 → 256 字节。支持裸二进制，也支持 512 个 hex（空白/换行随便加），
+/// 这样 `cat dl-unlock.sig` 贴进终端、或用编辑器手敲都是同一条路。
+pub fn sig_bytes(raw: &[u8], out: &mut [u8; SIG_LEN]) -> bool {
+    if raw.len() == SIG_LEN {
+        out.copy_from_slice(raw);
+        return true;
+    }
+    let mut h = [0u8; SIG_LEN * 2];
+    let mut n = 0usize;
+    for &b in raw {
+        match b {
+            b' ' | b'\n' | b'\r' | b'\t' => {}
+            b'0'..=b'9' | b'a'..=b'f' | b'A'..=b'F' => {
+                if n >= h.len() {
+                    return false;
+                }
+                h[n] = b;
+                n += 1;
+            }
+            _ => return false,
+        }
+    }
+    if n != SIG_LEN * 2 {
         return false;
     }
-    let mut want = [0u8; 16];
-    let k = key_for(K_UNLOCK);
-    let mac = hmac(&k, b"UNLOCK");
-    hex16(&mac, &mut want);
-    // 逐字节比较，不提前 return
-    let mut eq = 0u8;
-    for i in 0..16 {
-        eq |= got[i] ^ want[i];
+    for i in 0..SIG_LEN {
+        out[i] = (hexval(h[i * 2]) << 4) | hexval(h[i * 2 + 1]);
     }
-    eq == 0
+    true
+}
+
+/// 公钥验签：rsa_verify_sha256(N, S, SHA256(M))
+pub fn verify(msg: &[u8], sig: &[u8; SIG_LEN]) -> bool {
+    let mut n = crate::bigint::ZERO;
+    let mut s = crate::bigint::ZERO;
+    if !crate::bigint::from_be(&crate::dlkey::N, &mut n) {
+        return false;
+    }
+    if !crate::bigint::from_be(sig, &mut s) {
+        return false;
+    }
+    let h = sha256(msg);
+    crate::bigint::rsa_verify_sha256(&n, &s, &h)
+}
+
+/// 前缀 ‖ EX3[32 hex]，返回有效长度
+fn msg_ex3(prefix: &[u8], out: &mut [u8; 96]) -> usize {
+    let n = prefix.len();
+    out[..n].copy_from_slice(prefix);
+    out[n..n + 32].copy_from_slice(ex3_hex().as_bytes());
+    n + 32
+}
+
+/// 解锁签名：M = "ASTER-DL-UNLOCK-V2|" ‖ EX3
+pub fn check_unlock_sig(sig: &[u8; SIG_LEN]) -> bool {
+    let mut m = [0u8; 96];
+    let n = msg_ex3(MSG_UNLOCK, &mut m);
+    verify(&m[..n], sig)
+}
+
+/// 测试模式签名：M = "ASTER-DL-TEST-V2|" ‖ EX3 ‖ "|" ‖ 编号（十进制，不补零）
+pub fn check_test_sig(id: u32, sig: &[u8; SIG_LEN]) -> bool {
+    let mut m = [0u8; 96];
+    let mut n = msg_ex3(MSG_TEST, &mut m);
+    m[n] = b'|';
+    n += 1;
+    let mut tmp = [0u8; 10];
+    let mut k = 10usize;
+    let mut v = id;
+    loop {
+        k -= 1;
+        tmp[k] = b'0' + (v % 10) as u8;
+        v /= 10;
+        if v == 0 {
+            break;
+        }
+    }
+    let d = 10 - k;
+    m[n..n + d].copy_from_slice(&tmp[k..]);
+    verify(&m[..n + d], sig)
+}
+
+/// 验签链路自检：固定消息 + 固定签名，不碰本机私钥
+pub fn selftest() -> bool {
+    verify(crate::dlkey::SELFTEST_MSG, &crate::dlkey::SELFTEST_SIG)
 }
 
 // ---------------------------- 测试激活 ----------------------------
@@ -183,58 +220,6 @@ pub fn id_str() -> &'static str {
             i -= 1;
             B[i] = b'0' + (v % 10) as u8;
             v /= 10;
-        }
-        core::str::from_utf8_unchecked(&B)
-    }
-}
-
-/// 编号 → 激活码（三层 HMAC 链；工具侧算同一个，设备侧校验）
-pub fn code_for(id: u32) -> &'static str {
-    static mut BUF: [u8; 16] = [0; 16];
-    let k1 = key_for(K1);
-    let k2 = key_for(K2);
-    let nb = id.to_le_bytes();
-    let k3 = key3_for(id);
-    let p1 = hmac(&k1, &nb);
-    let p2 = hmac(&k2, &p1);
-    let p3 = hmac(&k3, &p2);
-    unsafe {
-        hex16(&p3, &mut BUF);
-        core::str::from_utf8_unchecked(&BUF)
-    }
-}
-
-pub fn check_dev(code: &str) -> bool {
-    let mut got = [0u8; 16];
-    if !norm(code, &mut got) {
-        return false;
-    }
-    let mut want = [0u8; 16];
-    let k1 = key_for(K1);
-    let k2 = key_for(K2);
-    let id = dev_id();
-    let nb = id.to_le_bytes();
-    let k3 = key3_for(id);
-    let p1 = hmac(&k1, &nb);
-    let p2 = hmac(&k2, &p1);
-    let p3 = hmac(&k3, &p2);
-    hex16(&p3, &mut want);
-    let mut eq = 0u8;
-    for i in 0..16 {
-        eq |= got[i] ^ want[i];
-    }
-    eq == 0
-}
-
-/// EX3 公开段（16 字节 = 32 个 hex），刷机软件读它算解锁码用
-pub fn ex3_hex() -> &'static str {
-    static mut B: [u8; 32] = [0; 32];
-    unsafe {
-        for i in 0..16 {
-            let hi = (crate::ex3::EX3[i] >> 4) & 0xf;
-            let lo = crate::ex3::EX3[i] & 0xf;
-            B[i * 2] = if hi < 10 { b'0' + hi } else { b'A' + hi - 10 };
-            B[i * 2 + 1] = if lo < 10 { b'0' + lo } else { b'A' + lo - 10 };
         }
         core::str::from_utf8_unchecked(&B)
     }

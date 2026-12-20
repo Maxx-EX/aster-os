@@ -386,6 +386,17 @@ fn cmd_update(a: &str) {
     }
 }
 
+/// 读根目录下的签名文件，规整成 256 字节
+fn load_sig(name: &str) -> Result<[u8; crate::dl::SIG_LEN], &'static str> {
+    let mut raw = [0u8; crate::dl::SIG_FILE_MAX];
+    let n = crate::afs::read_file(name, &mut raw)?;
+    let mut sig = [0u8; crate::dl::SIG_LEN];
+    if !crate::dl::sig_bytes(&raw[..n], &mut sig) {
+        return Err("签名文件格式不对（要 256 字节二进制，或 512 个 hex）");
+    }
+    Ok(sig)
+}
+
 fn cmd_dl(a: &str) {
     let mut it = a.split_whitespace();
     match it.next().unwrap_or("") {
@@ -395,26 +406,45 @@ fn cmd_dl(a: &str) {
                 if dl_locked() { "锁定 —— 底层写操作全部拒绝（DL 锁默认上锁）" } else { "已解锁 —— 底层命令可用（仍需 Extreme）" }
             );
             println!("  范围      内存读写（peek/poke）、磁盘格式化（fmt/mkfs）、固件刷写、Extreme 权限");
-            println!("  解锁      刷机软件生成 16 位码：python3 tools/aster-dev.py unlock → dl unlock <码>");
-            println!("  本机 EX3  {}（刷机软件按它派生解锁码）", crate::dl::ex3_hex());
+            println!("  解锁      把签名文件放磁盘根目录，执行 dl unlock（RSA-2048 验签，不信派生码）");
+            println!("  本机 EX3  {}（签名消息里带它，签一次只认这台）", crate::dl::ex3_hex());
             println!("  重新上锁  dl lock（重启一律回到锁定）");
         }
         "info" => {
             println!("  EX3       {}", crate::dl::ex3_hex());
-            println!("  解锁码    {}", crate::dl::unlock_code());
-            println!("  算法      HMAC(SHA256(标签‖EX3), UNLOCK) 取前 8 字节，标签 ASTER-DL-UNLOCK-V1");
+            println!("  解锁      签名授权：M = ASTER-DL-UNLOCK-V2|EX3，文件 dl-unlock.sig");
+            println!("  公钥指纹  {}", crate::dl::fingerprint());
+            println!("  生成签名  python3 tools/aster-unlock.py unlock（私钥只在开发机上）");
+            println!("  自检      dl selftest（固定签名验一遍，确认验签链路没坏）");
+        }
+        "selftest" => {
+            if crate::dl::selftest() {
+                println!("  验签自检通过：RSA-2048 PKCS#1 v1.5 / SHA-256 链路正常");
+            } else {
+                println!("  验签自检失败：公钥或大整数运算有问题，别信任何解锁结果");
+            }
         }
         "unlock" => {
-            let code = it.next().unwrap_or("").trim();
-            if code.is_empty() {
-                println!("  用法: dl unlock <16 位十六进制码>（用 ASTER 刷机软件生成）");
+            let arg = it.next().unwrap_or("").trim();
+            let mut sig = [0u8; crate::dl::SIG_LEN];
+            if arg.is_empty() {
+                match load_sig("dl-unlock.sig") {
+                    Ok(s) => sig = s,
+                    Err(e) => {
+                        println!("  解锁失败：{}", e);
+                        return;
+                    }
+                }
+            } else if !crate::dl::sig_bytes(arg.as_bytes(), &mut sig) {
+                println!("  V1 派生码已废除（SEC-001）：EX3 是公开值，16 位码谁都能算出来。");
+                println!("  现在要签名：python3 tools/aster-unlock.py unlock → dl unlock <512 hex>，或把 dl-unlock.sig 放根目录后 dl unlock");
                 return;
             }
-            if crate::dl::check_unlock(code) {
+            if crate::dl::check_unlock_sig(&sig) {
                 crate::dl::set_locked(false);
-                println!("  DL 锁已解开：码与本机 EX3 派生值一致");
+                println!("  DL 锁已解开：签名对本机 EX3 校验通过（公钥指纹 {}）", crate::dl::fingerprint());
             } else {
-                println!("  解锁失败：这串码不是本机的（刷机软件要读本机 EX3 才算得出）");
+                println!("  解锁失败：签名无效，或者不是给这台机器签的（EX3 不符）");
             }
         }
         "lock" => {
@@ -422,22 +452,46 @@ fn cmd_dl(a: &str) {
             unsafe { EXTREME = false };
             println!("  DL 锁已重新上锁（Extreme 一并关闭）");
         }
-        _ => println!("  用法: dl | dl info | dl unlock <码> | dl lock"),
+        _ => println!("  用法: dl | dl info | dl selftest | dl unlock | dl lock"),
     }
 }
 
 fn cmd_dev(a: &str) {
+    if let Some(rest) = a.trim().strip_prefix("activate") {
+        let mut sig = [0u8; crate::dl::SIG_LEN];
+        if !rest.trim().is_empty() && !crate::dl::sig_bytes(rest.trim().as_bytes(), &mut sig) {
+            println!("  签名格式不对：要 512 个 hex，或者别带参数（读根目录 dl-test.sig）");
+            return;
+        }
+        if rest.trim().is_empty() {
+            match load_sig("dl-test.sig") {
+                Ok(s) => sig = s,
+                Err(e) => {
+                    println!("  激活失败：{}", e);
+                    return;
+                }
+            }
+        }
+        let id = crate::dl::dev_id();
+        if crate::dl::check_test_sig(id, &sig) {
+            crate::dl::set_test(true);
+            println!("  测试模式已激活：编号 {} 的签名校验通过", crate::dl::id_str());
+        } else {
+            println!("  激活失败：签名无效，或者签的不是编号 {}", crate::dl::id_str());
+        }
+        return;
+    }
     match a.trim() {
         "" => {
             println!("  测试模式  {}", if crate::dl::test_mode() { "已激活" } else { "未激活" });
-            println!("  本机编号  {}（随机生成，交给开发者换激活码）", crate::dl::id_str());
-            println!("  激活      dev <16 位激活码>（三层派生值，不是编号本身）");
-            println!("  其它      dev new 换编号 / dev off 退出测试模式");
+            println!("  本机编号  {}（随机生成，交给开发者签名）", crate::dl::id_str());
+            println!("  激活      dev activate（读根目录 dl-test.sig，RSA 验签）");
+            println!("  其它      dev new 换编号 / dev off 退出测试模式 / dev state 看状态");
         }
         "new" => {
             let id = crate::dl::new_dev_id();
             println!("  新编号    {}", id);
-            println!("  按它算码  python3 tools/aster-dev.py devcode --id {}", id);
+            println!("  签这个号  python3 tools/aster-unlock.py test --id {}", id);
         }
         "off" => {
             crate::dl::set_test(false);
@@ -450,12 +504,8 @@ fn cmd_dev(a: &str) {
             println!("  Extreme   {}", if unsafe { EXTREME } { "开" } else { "关" });
         }
         _ => {
-            if crate::dl::check_dev(a.trim()) {
-                crate::dl::set_test(true);
-                println!("  测试模式已激活：编号 {} 三层校验通过", crate::dl::id_str());
-            } else {
-                println!("  激活失败：这串不是编号 {} 的激活码（三层里有一层对不上）", crate::dl::id_str());
-            }
+            println!("  V1 三层派生码已废除（SEC-002）：密钥全由公开标签+EX3+可见编号派生，不产生秘密。");
+            println!("  现在要签名：python3 tools/aster-unlock.py test --id {} → 把 dl-test.sig 放磁盘根目录，再执行 dev activate", crate::dl::dev_id());
         }
     }
 }
@@ -1152,7 +1202,7 @@ fn psci_reboot() -> ! {
 pub fn run() -> ! {
     println!();
     println!("Aster 内核已接管。输入 help 查看命令。");
-    let mut buf = [0u8; 128];
+    let mut buf = [0u8; 640]; // 够放下 512 hex 的 RSA 签名，可直接粘贴授权
     loop {
         if unsafe { EXTREME } {
             print!("# ");
@@ -1184,7 +1234,7 @@ pub fn run() -> ! {
 
         if line == "ex" || line == "ex on" {
             if crate::dl::locked() {
-                println!("[EX] 拒绝：DL 锁还锁着。Extreme 等同安卓 root，先用刷机软件解锁：dl unlock <16 位码>");
+                println!("[EX] 拒绝：DL 锁还锁着。Extreme 等同安卓 root，先用签名解锁：dl unlock（读根目录 dl-unlock.sig）");
                 continue;
             }
             unsafe { EXTREME = true };

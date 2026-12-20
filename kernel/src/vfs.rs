@@ -28,6 +28,9 @@ pub const ENAMETOOLONG: i64 = -36;
 #[derive(Clone, Copy)]
 struct Fd {
     used: bool,
+    /// 句柄归属任务号（SEC-005）：0 = 内核共享句柄，其余只给开它的任务用。
+    /// 没有这一位时 16 个槽是全局共享的，A 任务能 close/read 掉 B 任务的文件句柄。
+    owner: u32,
     /// 目录句柄：readdir 用，dpos 是游标
     dir: bool,
     dino: u32,
@@ -43,6 +46,7 @@ struct Fd {
 
 const EMPTY: Fd = Fd {
     used: false,
+    owner: 0,
     dir: false,
     dino: 0,
     dpos: 0,
@@ -56,6 +60,18 @@ const EMPTY: Fd = Fd {
 };
 
 static mut FDS: [Fd; MAX_FD] = [EMPTY; MAX_FD];
+/// 当前发起系统调用的任务号；SVC 入口每人调一次，内核内部路径保持 0
+static mut CALLER: u32 = 0;
+
+/// SVC 入口调用：把"谁是调用者"打到 VFS 上，后续 fd 操作按它判归属
+pub fn set_caller(tid: u32) {
+    unsafe { CALLER = tid }
+}
+
+/// fd 能不能给当前调用者用：内核句柄（0）谁都能用，任务句柄只认原主
+fn allowed(f: &Fd) -> bool {
+    f.owner == 0 || f.owner == unsafe { CALLER }
+}
 static mut OPENS: u32 = 0;
 static mut READS: u32 = 0;
 static mut WRITES: u32 = 0;
@@ -99,6 +115,17 @@ fn resolve(name: &str) -> Option<afs::Inode> {
 }
 
 fn slot_for(name: &str, ino: u32, len: u32, wr: bool, buf: Option<&[u8; VFS_CAP]>) -> Result<i32, i64> {
+    slot_for_owner(name, ino, len, wr, buf, unsafe { CALLER })
+}
+
+fn slot_for_owner(
+    name: &str,
+    ino: u32,
+    len: u32,
+    wr: bool,
+    buf: Option<&[u8; VFS_CAP]>,
+    owner: u32,
+) -> Result<i32, i64> {
     let bytes = name.as_bytes();
     if bytes.len() > 24 {
         return Err(ENAMETOOLONG);
@@ -110,6 +137,7 @@ fn slot_for(name: &str, ino: u32, len: u32, wr: bool, buf: Option<&[u8; VFS_CAP]
     }?;
     let f = unsafe { &mut FDS[idx as usize] };
     f.used = true;
+    f.owner = owner;
     f.dir = false;
     f.dino = 0;
     f.dpos = 0;
@@ -179,7 +207,7 @@ pub fn read(fd: i32, out: &mut [u8]) -> i64 {
         return EBADF;
     }
     let f = unsafe { &mut FDS[fd as usize] };
-    if !f.used {
+    if !f.used || !allowed(f) {
         return EBADF;
     }
     if f.dir {
@@ -208,7 +236,7 @@ pub fn write(fd: i32, data: &[u8]) -> i64 {
         return EBADF;
     }
     let f = unsafe { &mut FDS[fd as usize] };
-    if !f.used {
+    if !f.used || !allowed(f) {
         return EBADF;
     }
     if f.dir {
@@ -239,7 +267,7 @@ pub fn close(fd: i32) -> i64 {
         return EBADF;
     }
     let f = unsafe { &mut FDS[fd as usize] };
-    if !f.used {
+    if !f.used || !allowed(f) {
         return EBADF;
     }
     let n = f.nlen as usize;
@@ -305,7 +333,7 @@ pub fn readdir(fd: i32, out: &mut [u8]) -> i64 {
         return EBADF;
     }
     let f = unsafe { &mut FDS[fd as usize] };
-    if !f.used || !f.dir {
+    if !f.used || !f.dir || !allowed(f) {
         return EBADF;
     }
     let total = afs::dir_count(f.dino);
@@ -329,7 +357,7 @@ pub fn lseek(fd: i32, off: i64, whence: u32) -> i64 {
         return EBADF;
     }
     let f = unsafe { &mut FDS[fd as usize] };
-    if !f.used {
+    if !f.used || !allowed(f) {
         return EBADF;
     }
     let base = match whence {

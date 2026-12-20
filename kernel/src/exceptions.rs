@@ -457,6 +457,8 @@ pub extern "C" fn svc_handler(esr: u64, frame: *mut u64) -> u64 {
         let a2 = f[2];
         let a3 = f[3];
 
+        // SEC-005：fd 表按任务归属校验，先把调用者身份交给 VFS
+        crate::vfs::set_caller(crate::sched::current_id());
         let ret: i64 = match nr {
             // fork：深拷贝地址空间，父返回子 pid，子返回 0
             220 => match crate::sched::fork_current(frame) {

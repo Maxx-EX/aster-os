@@ -2,7 +2,7 @@
 
 从零写起的 ARM64 系统：**原创引导器 + 原创内核 + 原创三级镜像校验**，不基于任何现有内核（没有 Linux、没有 Zircon、没有 *BSD 的任何代码）。
 
-当前源码版本常量为 **v1.0.10**（唯一来源是仓库根的 `VERSION` 文件，内核与打包脚本都从这里读）。`v1.0.10` 拆的是底层几个写死的硬限制：ELF 装载器不再只吃 2 个 `PT_LOAD`（怎么切就按几段装，最多 8 段，同页多段复用物理页）；`load` / `elf` 的 4 KiB / 16 KiB 静态读缓冲换成页帧池借还（40 KiB）；引导器内核分段上限从 32 段放到 128 段，内核长大不会再被截断成"分段缺失"。新增 `user/seg3.S` 三段 29 KiB ELF 做反证。`v1.0.9` 让包索引第一次有**真包**：新增 `apps` 分类，`echo / cat / ls / libcdemo / elfdemo` 五个包体就是真 ELF，`pkg run <名>` 剥掉 96 字节头交给装载器跑起来；其余 310 个如实叫“索引占位包”，`pkg run` 直接拒绝。`v1.0.8` 把内置浏览器的表格补齐：`<table>/<tr>/<th>/<td>` 先攒行、再按内容算列宽、最后一次性排成行（表头行压细线），宽表自动削最宽的列、窄内容补空格对齐，`web` 命令报告“几张表 / 几行 / 最多几列”，新增 `web text` 把解析结果按行打到串口，无屏也能核对排版。v1.0.7 是一次全线更新与优化：内核启用跨模块 LTO、版本号集中到单点，发行包改为可复现打包（排序、去时间戳、uid/gid 归零）并用 `gzip -9n` / `zip -9 -X` 压低体积，Termux 安装器新增 `--check` 只读体检与失败清单。系统能力延续 `v1.0.6`：星语词法目录、跨平台解释器、图形编写器和多平台发行包（766 个星语/XUI 词法符号、`xing run/check/compile/edit` 统一入口、Windows/Linux/macOS/Termux 启动器、扩展 XUI 布局控件与 Markdown 词法文档）。系统侧延续用户态调度、图形桌面、网络、AsterFS、包管理、多语言 SDK、树莓派双分区镜像、开发者模式和桌面任务管理器；`make test` 现为 54 项回归全绿（`make test-elf` 另有 8 项 ELF 装载断言），`python3 tools/test-xing.py` 覆盖星语解释器、编译器检查与 XUI 生成。
+当前源码版本常量为 **v1.0.11**（唯一来源是仓库根的 `VERSION` 文件，内核与打包脚本都从这里读）。`v1.0.11` 是**安全修复版**：GPT 审计报告里 SEC-001（解锁码可由公开 EX3 复现）与 SEC-002（激活码三层 HMAC 无真正秘密）都实测成立，这版把两者一起换成 **RSA-2048 签名授权**——内核只嵌公钥（`kernel/src/dlkey.rs`，指纹 `3E44BBB81D0F0593`），私钥留在开发机；解锁要 `dl-unlock.sig`（消息绑本机 EX3），测试激活要 `dl-test.sig`（消息绑 6 位编号，换号即失效）。旧的 16 位派生码与三层 HMAC 链已整体删除，`dl` / `dl info` 不再打印任何能算出授权的东西。同时修 SEC-005：`kernel/src/vfs.rs` 的 16 个 fd 槽加上任务归属，SVC 入口把 `sched::current_id()` 交给 VFS，一个任务再也不能 `read/close` 别的任务的文件句柄。新增 `dl selftest`（编译期固定签名自检）、`tools/aster-unlock.py`（keygen/pubkey/unlock/test/verify），审计结论见 [docs/security-audit-v1.0.11.md](docs/security-audit-v1.0.11.md)。`make test` 现为 57 项回归全绿。`v1.0.10` 拆底层写死限制（ELF 最多 8 段、动态读缓冲走页帧池 40 KiB、引导器内核分段上限 128 段，新增 `user/seg3.S` 三段 ELF 反证）。`v1.0.9` 让包索引出现真包（`apps` 类 5 个真 ELF，`pkg run` 直接跑，其余 310 个如实标“索引占位”）。更早：v1.0.8 补浏览器表格排版，v1.0.7 做 LTO / 版本单点 / 可复现打包，v1.0.6 落星语工具链与四平台发行包。系统侧延续用户态调度、图形桌面、网络、AsterFS、包管理、多语言 SDK、树莓派双分区镜像、开发者模式和桌面任务管理器（`make test-elf` 另有 8 项 ELF 断言，`python3 tools/test-xing.py` 覆盖星语解释器与 XUI 生成）。
 
 - 内核把程序装进只属于它的 4 KiB 代码页和栈页，切到 EL0 执行，程序只能通过 `svc` 请求内核做事；每 2 ms 定时器中断打断一次，调度器在任务之间轮转。
 - ramfb/virtio-gpu 图形通路把内存帧缓冲交给 QEMU 的显示器，画的是**桌面**：顶栏、左侧六格图标（终端 / 系统 / 网络 / 浏览 / 星语 / 任务）、带标题栏的窗口、底部 dock 与状态灯。窗口能拖、能收进 dock、能最大化与还原，底是毛玻璃；侧栏「任务」可直接打开任务管理器。
@@ -164,9 +164,9 @@ $ pkg install musl-dev
 
 ![dl](docs/dl-demo.png)
 
-- **DL 锁（Device Lock）**：默认上锁。`peek / poke / fmt / mkfs / 刷写` 全拒，Extreme 也开不了。解锁码必须过刷机软件：`python3 tools/aster-dev.py unlock` 算出 16 位码 → `dl unlock <码>`；重启一律回到锁定。
+- **DL 锁（Device Lock）**：默认上锁。`peek / poke / fmt / mkfs / 刷写` 全拒，Extreme 也开不了。解锁靠签名：`tools/aster-unlock.py unlock` 出 `dl-unlock.sig`（消息绑本机 EX3）→ `dl unlock` 过 RSA-2048 验签；旧的 16 位派生码已删除（SEC-001）。重启一律回到锁定。
 - **Extreme**：等同安卓 root，提示符 `$`→`#`，能读写内核内存、刷固件。DL 解锁后 `ex` 开，`ex off` 或 `dl lock` 收回（`dl lock` 顺手把 Extreme 关掉）。
-- **测试模式**：`dev` 给一个随机 6 位编号（每次换 `dev new`），开发者用 `tools/aster-dev.py devcode --id <编号>` 换 16 位激活码，设备 `dev <码>` 激活。三把钥匙分别由 `ASTER-DL-TEST-K1 / K2 / K3` 派生，第三把还绑编号——输进来的是三层加密值，不是编号本身。
+- **测试模式**：`dev` 给随机 6 位编号（`dev new` 换号），开发者签这个号 `tools/aster-unlock.py test --id <编号>` → `dev activate` 验签激活。签名绑编号，换号即失效；旧的三层 HMAC 链已删除（SEC-002）。
 
 已经验证能跑的部分
 
@@ -200,7 +200,7 @@ AsterLibc 单独成的包：`make dist-libc` → `dist/asterlibc-0.1.0.tar.gz`�
 | **从小窗口点进设置改用户**（`auth::su`） | 通过 | 用户页点 guest 卡，标"当前"随之移动 |
 | **DL 锁**（Device Lock，默认上锁） | 通过 | `dl` 显示锁定；`dl unlock <刷机软件码>` 后 `ex` 才可用；`dl lock` 重新上锁 |
 | **Extreme 等同安卓 root** | 通过 | 锁定态 `ex` 被拒；解锁后 `peek 0x40200000` 读到内核首条指令 `0x9100003f580001c1` |
-| **测试模式三层激活** | 通过 | `dev` 随机编号 → `tools/aster-dev.py devcode` → `dev <码>` 激活；`dev new` 换号后旧码失效 |
+| **测试模式签名激活** | 通过 | `dev` 随机编号 → `tools/aster-unlock.py test --id` → `dev activate`；`dev new` 换号后旧签名失效 |
 | 底层模式 Recovery Shell | 通过 | 3 秒窗口按 `B` 进入 |
 | AFP 串口刷写（长度 + MAC + 数据） | 通过 | 刷写后 `FLASH OK trusted=1`，可从暂存区启动 |
 | 内核接管、banner、命令行 | 通过 | `aster>` 提示符，`help/info/hash/mmu` 可用 |

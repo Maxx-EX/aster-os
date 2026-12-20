@@ -37,6 +37,7 @@ mod zip;
 mod inflate;
 mod dex;
 mod dl;
+mod dlkey;
 mod dynlink;
 mod apkcanvas;
 mod kb;

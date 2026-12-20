@@ -26,3 +26,6 @@ dist/
 # Python 缓存
 __pycache__/
 *.pyc
+
+# DL 解锁签名私钥（SEC-001 修复后离线保管，绝不提交）
+keys/
