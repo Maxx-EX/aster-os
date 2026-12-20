@@ -39,6 +39,7 @@ cp "$B/aster-boot.elf" "$B/aster-boot-virt.elf"
 # 3.5) 引导器单独发行（ISO / 数据盘里都不再包含它）
 mkdir -p "dist/boot-$VER/tools"
 cp "$B/aster-boot-virt.elf" "dist/boot-$VER/aster-boot-virt.elf"
+[ -f "$B/aster-boot-disk.elf" ] && cp "$B/aster-boot-disk.elf" "dist/boot-$VER/aster-boot-virt-disk.elf"
 [ -f "$B/aster-boot-rpi3.bin" ] && cp "$B/aster-boot-rpi3.bin" "dist/boot-$VER/aster-boot-rpi3.bin"
 cp tools/flash_boot.py "dist/boot-$VER/tools/"
 printf '%s\n' "$VER" > "dist/boot-$VER/VERSION"
