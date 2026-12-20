@@ -5,7 +5,7 @@
 
     sector 0          MBR：p1 FAT32 启动区，p2 AsterFS 数据区
     sector 2048       p1 ASTERBOOT（64 MiB，FAT32）
-                      kernel8.img / config.txt / 固件 / 一键刷入工具
+                      aster-boot.bin / config.txt / 固件（引导器是独立文件，可单独更新）
     sector 133120      p2 ASTERFS（剩余空间，type 0x83）
                       从 build/aster.img 的 LBA2 起抽取 AFS 分区载荷
 
@@ -26,7 +26,7 @@ BOOT_SECTORS = BOOT_MB * 1024 * 1024 // SECTOR
 DATA_START = BOOT_START + BOOT_SECTORS
 CONFIG = """# Aster 星芒 —— 树莓派启动参数
 arm_64bit=1
-kernel=kernel8.img
+kernel=aster-boot.bin
 enable_uart=1
 dtoverlay=disable-bt
 disable_overscan=1
@@ -87,7 +87,7 @@ def main() -> int:
     sh("mkfs.vfat", "-F", "32", "-n", "ASTERBOOT", boot_img)
     with open(out + ".cfg", "w") as f:
         f.write(CONFIG)
-    sh("mcopy", "-i", boot_img, kern, "::kernel8.img")
+    sh("mcopy", "-i", boot_img, kern, "::aster-boot.bin")
     sh("mcopy", "-i", boot_img, out + ".cfg", "::config.txt")
 
     extra = 0
@@ -103,7 +103,7 @@ def main() -> int:
     readme = out + ".txt"
     with open(readme, "w") as f:
         f.write("Aster OS Raspberry Pi SD image\n"
-                "p1 ASTERBOOT FAT32: kernel8.img/config.txt/firmware\n"
+                "p1 ASTERBOOT FAT32: aster-boot.bin/config.txt/firmware\n"
                 "p2 AsterFS: user applications and data\n"
                 "Host flashing: python3 flash_pi.py --gui\n")
     sh("mcopy", "-i", boot_img, readme, "::README.TXT")

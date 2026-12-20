@@ -344,3 +344,199 @@ pub fn on_curve(px: &[u8; 32], py: &[u8; 32]) -> bool {
     );
     left == right
 }
+
+// ---------------------------------------------------------------------------
+// ECDSA P-256 验签（TLS 1.2 的 ECDHE_ECDSA 套件与 ECDSA 证书链都要用）
+//
+// 标量运算留在普通域（4×u64），只把点运算交给上面的 Montgomery 域。
+// 曲线阶 n = FFFFFFFF00000000FFFFFFFFFFFFFFFFBCE6FAADA7179E84F3B9CAC2FC632551
+// ---------------------------------------------------------------------------
+
+type S = [u64; 4];
+
+const NC: S = [
+    0xf3b9_cac2_fc63_2551,
+    0xbce6_faad_a717_9e84,
+    0xffff_ffff_ffff_ffff,
+    0xffff_ffff_0000_0000,
+];
+
+fn s_lt(a: &S, b: &S) -> bool {
+    for i in (0..4).rev() {
+        if a[i] != b[i] {
+            return a[i] < b[i];
+        }
+    }
+    false
+}
+
+fn s_sub(a: &S, b: &S) -> S {
+    let mut r = [0u64; 4];
+    let mut borrow = 0u128;
+    for i in 0..4 {
+        let v = (a[i] as u128)
+            .wrapping_sub(b[i] as u128)
+            .wrapping_sub(borrow);
+        r[i] = v as u64;
+        borrow = (v >> 127) & 1;
+    }
+    r
+}
+
+fn s_add(a: &S, b: &S) -> S {
+    let mut r = [0u64; 4];
+    let mut carry = 0u128;
+    for i in 0..4 {
+        let v = a[i] as u128 + b[i] as u128 + carry;
+        r[i] = v as u64;
+        carry = v >> 64;
+    }
+    if carry != 0 || !s_lt(&r, &NC) {
+        r = s_sub(&r, &NC);
+    }
+    r
+}
+
+fn s_mod(a: S) -> S {
+    let mut r = a;
+    while !s_lt(&r, &NC) {
+        r = s_sub(&r, &NC);
+    }
+    r
+}
+
+/// 8 肢大数对 n 取模：从高位往下试减，位移逐次右移
+fn wide_mod(mut w: [u64; 8]) -> S {
+    // 先把高 4 肢逐位搬下来做长除法
+    let mut rem: S = [0u64; 4];
+    for bit in (0..512).rev() {
+        // rem = rem << 1 | bit(w)
+        let mut carry = (w[bit / 64] >> (bit % 64)) & 1;
+        for i in 0..4 {
+            let nc = rem[i] >> 63;
+            rem[i] = (rem[i] << 1) | carry;
+            carry = nc;
+        }
+        // carry 表示 rem 超过 2^256，减一次 N 后还可能 ≥ N
+        while carry != 0 || !s_lt(&rem, &NC) {
+            rem = s_sub(&rem, &NC);
+            carry = 0;
+        }
+    }
+    w = [0; 8];
+    let _ = w;
+    rem
+}
+
+fn s_mul(a: &S, b: &S) -> S {
+    let mut w = [0u64; 8];
+    for i in 0..4 {
+        let mut carry = 0u128;
+        for j in 0..4 {
+            let v = w[i + j] as u128 + (a[i] as u128) * (b[j] as u128) + carry;
+            w[i + j] = v as u64;
+            carry = v >> 64;
+        }
+        w[i + 4] = w[i + 4].wrapping_add(carry as u64);
+    }
+    wide_mod(w)
+}
+
+/// 标量求逆：s^(n-2) mod n
+fn s_inv(a: &S) -> S {
+    let mut e = NC;
+    e[0] -= 2; // n-2，n 的最低位是 1，不会借位
+    let mut r: S = [1, 0, 0, 0];
+    for bit in (0..256).rev() {
+        r = s_mul(&r, &r);
+        if (e[bit / 64] >> (bit % 64)) & 1 == 1 {
+            r = s_mul(&r, a);
+        }
+    }
+    r
+}
+
+fn s_from_be(b: &[u8]) -> S {
+    let mut x = [0u64; 4];
+    for i in 0..4 {
+        let mut w = 0u64;
+        for j in 0..8 {
+            w = (w << 8) | b[i * 8 + j] as u64;
+        }
+        x[3 - i] = w;
+    }
+    x
+}
+
+fn s_to_be(x: &S, out: &mut [u8; 32]) {
+    for i in 0..4 {
+        let w = x[3 - i];
+        for j in 0..8 {
+            out[i * 8 + j] = (w >> (56 - j * 8)) as u8;
+        }
+    }
+}
+
+/// Jacobian 加法（两个都用 z 表示）
+fn add_pt(p: &Pt, q: &Pt) -> Pt {
+    if p.z == ZERO {
+        return *q;
+    }
+    if q.z == ZERO {
+        return *p;
+    }
+    let z1z1 = sq(&p.z);
+    let z2z2 = sq(&q.z);
+    let u1 = mont(&p.x, &z2z2);
+    let u2 = mont(&q.x, &z1z1);
+    let s1 = mont(&p.y, &mont(&q.z, &z2z2));
+    let s2 = mont(&q.y, &mont(&p.z, &z1z1));
+    let h = sub(&u2, &u1);
+    let r = sub(&s2, &s1);
+    if h == ZERO {
+        return if r == ZERO { double(p) } else { INF };
+    }
+    let hh = sq(&h);
+    let hhh = mont(&h, &hh);
+    let v = mont(&u1, &hh);
+    let x3 = sub(&sub(&sq(&r), &hhh), &mont(&TWO, &v));
+    let y3 = sub(&mont(&r, &sub(&v, &x3)), &mont(&s1, &hhh));
+    let z3 = mont(&p.z, &mont(&q.z, &h));
+    Pt { x: x3, y: y3, z: z3 }
+}
+
+/// ECDSA 验签：Q=(qx,qy) 大端明文坐标，hash 为 32 字节摘要，sig 为 r||s（各 32 字节）
+pub fn ecdsa_verify(qx: &[u8; 32], qy: &[u8; 32], hash: &[u8; 32], r: &[u8; 32], s: &[u8; 32]) -> bool {
+    let rr = s_from_be(r);
+    let ss = s_from_be(s);
+    if !s_lt(&rr, &NC) || rr == [0; 4] || !s_lt(&ss, &NC) || ss == [0; 4] {
+        return false;
+    }
+    if !on_curve(qx, qy) {
+        return false;
+    }
+    let z = s_mod(s_from_be(hash));
+    let w = s_inv(&ss);
+    let u1 = s_mul(&z, &w);
+    let u2 = s_mul(&rr, &w);
+
+    let mut a = [0u8; 32];
+    let mut b = [0u8; 32];
+    s_to_be(&u1, &mut a);
+    s_to_be(&u2, &mut b);
+
+    let p1 = mul(&a, &GX, &GY);
+    let qx_f = from_plain(&bytes_to_f(qx));
+    let qy_f = from_plain(&bytes_to_f(qy));
+    let p2 = mul(&b, &qx_f, &qy_f);
+    let sum = add_pt(&p1, &p2);
+    if sum.z == ZERO {
+        return false;
+    }
+    let (ax, _) = to_affine(&sum);
+    let ax = to_plain(&ax);
+    let mut xb = [0u8; 32];
+    f_to_bytes(&ax, &mut xb);
+    let x = s_mod(s_from_be(&xb));
+    x == rr
+}

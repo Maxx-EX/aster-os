@@ -142,7 +142,7 @@ pub fn run_fault() -> Result<u64, &'static str> {
     if sched::spawn(sa).is_none() {
         return Err("任务表已满");
     }
-    crate::println!("[TASK] 装载越权样本，切 EL0 执行 ld 0x40200000");
+    crate::println!("[TASK] 装载越权样本，切 EL0 执行 ld 0x40400000");
     timer::arm();
     mmu::activate(&sa);
     let code = go_user(mmu::user_va::CODE);

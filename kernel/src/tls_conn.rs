@@ -57,8 +57,13 @@ static mut CHAIN: [[u8; 4096]; 4] = [[0; 4096]; 4];
 static mut CHAINLEN: [usize; 4] = [0; 4];
 static mut NCHAIN: usize = 0;
 static mut EMS: bool = false;
+static mut IS_ECDSA: bool = false;
+static mut LEAF_EC: [u8; 64] = [0; 64];
 
-static mut PLAIN: [u8; 12000] = [0; 12000];
+static mut PLAIN: [u8; 65536] = [0; 65536];
+// 单条 TLS 记录明文上限 16 KiB，这里按上限开缓冲（原来只有 1200 B，
+// 大页面每条记录被截断，正文直接烂掉）
+static mut RECOUT: [u8; 16384] = [0; 16384];
 static mut PLAINN: usize = 0;
 
 extern "C" {
@@ -389,7 +394,8 @@ fn client_hello(host: &str) -> usize {
     unsafe { CR.copy_from_slice(&b[n..n + 32]); }
     n += 32;
     b[n] = 0; n += 1;
-    b[n] = 0x00; b[n + 1] = 0x04; n += 2;
+    b[n] = 0x00; b[n + 1] = 0x06; n += 2;
+    b[n] = 0xc0; b[n + 1] = 0x2b; n += 2; // ECDHE_ECDSA_AES128_GCM_SHA256
     b[n] = 0xc0; b[n + 1] = 0x2f; n += 2; // ECDHE_RSA_AES128_GCM_SHA256
     b[n] = 0x00; b[n + 1] = 0xff; n += 2; // secure renegotiation SCSV
     b[n] = 0x01; b[n + 1] = 0x00; n += 2;
@@ -421,11 +427,12 @@ fn client_hello(host: &str) -> usize {
     // encrypt_then_mac (empty)
     b[n] = 0x00; b[n + 1] = 0x16; n += 2;
     b[n] = 0x00; b[n + 1] = 0x00; n += 2;
-    // signature_algorithms: rsa_pkcs1_sha256
+    // signature_algorithms: ecdsa_secp256r1_sha256 + rsa_pkcs1_sha256
     b[n] = 0x00; b[n + 1] = 0x0d; n += 2;
+    b[n] = 0x00; b[n + 1] = 0x06; n += 2;
     b[n] = 0x00; b[n + 1] = 0x04; n += 2;
-    b[n] = 0x00; b[n + 1] = 0x02; n += 2;
-    b[n] = 0x04; b[n + 1] = 0x01; n += 2;
+    b[n] = 0x04; b[n + 1] = 0x03; n += 2; // ecdsa_secp256r1_sha256
+    b[n] = 0x04; b[n + 1] = 0x01; n += 2; // rsa_pkcs1_sha256
 
     let ext = n - ext_at - 2;
     b[ext_at] = (ext >> 8) as u8; b[ext_at + 1] = ext as u8;
@@ -538,7 +545,11 @@ pub fn https_get_mode(ip: [u8; 4], port: u16, host: &str, path: &str, timeout_ms
                                 crate::net::tcp_close();
                                 return -11;
                             }
-                            unsafe { SUITE = cipher; IS_GCM = (cipher & 0xff00) == 0xc000; }
+                            unsafe {
+                                SUITE = cipher;
+                                IS_GCM = (cipher & 0xff00) == 0xc000;
+                                IS_ECDSA = cipher == 0xc02b;
+                            }
                             // 扫 ServerHello 扩展，看有没有 extended_master_secret (0x0017)
                             let mut ep = cpos + 3;
                             if ep + 2 <= body.len() {
@@ -612,7 +623,8 @@ pub fn https_get_mode(ip: [u8; 4], port: u16, host: &str, path: &str, timeout_ms
                             }
                             let alg = u16::from_be_bytes([rest[0], rest[1]]);
                             let sl = u16::from_be_bytes([rest[2], rest[3]]) as usize;
-                            if alg != 0x0401 || 4 + sl > rest.len() || sl > 512 {
+                            let want = if unsafe { IS_ECDSA } { 0x0403u16 } else { 0x0401u16 };
+                            if alg != want || 4 + sl > rest.len() || sl > 512 {
                                 return -11;
                             }
                             unsafe {
@@ -643,18 +655,11 @@ pub fn https_get_mode(ip: [u8; 4], port: u16, host: &str, path: &str, timeout_ms
         return -11;
     }
 
-    // 验链：只认内嵌的 Aster Test Root CA
-    let n_and_e = unsafe {
-        let leaf_der = &LEAF[..LEAFN];
-        let ca_der = tls_chain::CA_DER;
+    // 验链：内置公共根库 + 内嵌测试根，逐级验签（RSA-SHA256 / ECDSA-SHA256）
+    let mut rsa_key: Option<(&[u8], u32)> = None;
+    {
+        let leaf_der = unsafe { &LEAF[..LEAFN] };
         let leaf = match crate::x509::parse(leaf_der) {
-            Some(c) => c,
-            None => {
-                crate::net::tcp_close();
-                return -12;
-            }
-        };
-        let ca = match crate::x509::parse(&ca_der) {
             Some(c) => c,
             None => {
                 crate::net::tcp_close();
@@ -663,46 +668,27 @@ pub fn https_get_mode(ip: [u8; 4], port: u16, host: &str, path: &str, timeout_ms
         };
         cn_len = crate::x509::common_name(leaf.subject, &mut leaf_cn);
         if !insecure {
-        crate::print!("[TLS] 证书链校验（insecure={}）\n", insecure as u8);
-        }
-        if !insecure {
-            // 逐级验：leaf -> 中间证书 -> 内嵌根（按 DER 完全比对钉住）
-            let mut ok = true;
-            for i in 0..unsafe { NCHAIN } {
-                let cur = crt(i);
-                let next = if i + 1 < unsafe { NCHAIN } { Some(crt(i + 1)) } else { None };
-                match next {
-                    Some(nx) => {
-                    }
-                    None => {
-                        if cur != crate::tls_chain::GLOBALSIGN_R3 { ok = false; }
-                    }
-                }
+            let mut chain_buf: [&[u8]; 8] = [&[]; 8];
+            let n = unsafe { NCHAIN }.min(8);
+            for i in 0..n {
+                chain_buf[i] = crt(i);
             }
-            if !ok {
-                // 不是这条公网链就退回测试根的直接校验
-                if !crate::x509::verify_by(&leaf, &ca) {
-                    crate::net::tcp_close();
-                    return -12;
-                }
+            // 链：服务端给的证书 + 构建机系统信任库（kernel/src/roots.bin）
+            let code = tls_chain::verify_system(&chain_buf[..n], host);
+            if code != 0 {
+                crate::print!("[TLS] 证书链校验失败 code={}\n", code);
+                crate::net::tcp_close();
+                return -12;
+            }
+            crate::print!("[TLS] 证书链校验通过（{} 张证书）\n", n);
+        }
+        if let Some(p) = crate::x509::ec_pub(leaf.spki) {
+            unsafe {
+                LEAF_EC[..32].copy_from_slice(&p.0);
+                LEAF_EC[32..].copy_from_slice(&p.1);
             }
         }
-        if !insecure && !crate::x509::san_matches(&leaf, host) {
-            crate::net::tcp_close();
-            return -12;
-        }
-        crate::x509::rsa_pub(leaf.spki)
-    };
-    let (n_der, e) = match n_and_e {
-        Some(v) => v,
-        None => {
-            crate::net::tcp_close();
-            return -12;
-        }
-    };
-    if e != 65537 {
-        crate::net::tcp_close();
-        return -12;
+        rsa_key = crate::x509::rsa_pub(leaf.spki);
     }
 
     // 预主密钥：GCM 走 ECDHE，否则沿用 RSA 加密的 48 字节
@@ -723,7 +709,26 @@ pub fn https_get_mode(ip: [u8; 4], port: u16, host: &str, path: &str, timeout_ms
             sb[64..64 + SKE_PARAMSN].copy_from_slice(&SKE_PARAMS[..SKE_PARAMSN]);
         }
         let h = crate::dl::sha256(&sb[..64 + unsafe { SKE_PARAMSN }]);
-        if !crate::tls::rsa_verify(n_der, unsafe { &SKE_SIG[..SKE_SIGN] }, &h) {
+        let sig_ok = if unsafe { IS_ECDSA } {
+            match crate::x509::ecdsa_sig_parts(unsafe { &SKE_SIG[..SKE_SIGN] }) {
+                Some((r, s2)) => {
+                    let mut qx = [0u8; 32];
+                    let mut qy = [0u8; 32];
+                    unsafe {
+                        qx.copy_from_slice(&LEAF_EC[..32]);
+                        qy.copy_from_slice(&LEAF_EC[32..]);
+                    }
+                    crate::p256::ecdsa_verify(&qx, &qy, &h, &r, &s2)
+                }
+                None => false,
+            }
+        } else {
+            match rsa_key {
+                Some((n_der, _)) => crate::tls::rsa_verify(n_der, unsafe { &SKE_SIG[..SKE_SIGN] }, &h),
+                None => false,
+            }
+        };
+        if !sig_ok {
             crate::print!("[TLS] ServerKeyExchange 签名不对\n");
             crate::net::tcp_close();
             return -13;
@@ -763,6 +768,13 @@ pub fn https_get_mode(ip: [u8; 4], port: u16, host: &str, path: &str, timeout_ms
             crate::print!("\n");
         }
     }
+    let n_der = match rsa_key {
+        Some((n, _)) => n,
+        None => {
+            crate::net::tcp_close();
+            return -12;
+        }
+    };
     let mut enc = [0u8; bigint::BYTES];
     if !rsa_encrypt_pms(n_der, &pms, &mut enc) {
         crate::net::tcp_close();
@@ -965,8 +977,8 @@ pub fn https_get_mode(ip: [u8; 4], port: u16, host: &str, path: &str, timeout_ms
         let payload = take(len);
         match ty {
             23 => {
-                let mut out = [0u8; 1200];
-                let r = record_decrypt(23, &unsafe { SKEY }, &unsafe { SMAC }, unsafe { SSEQ }, payload, &mut out);
+                let out = unsafe { &mut *core::ptr::addr_of_mut!(RECOUT) };
+                let r = record_decrypt(23, &unsafe { SKEY }, &unsafe { SMAC }, unsafe { SSEQ }, payload, out);
                 unsafe { SSEQ += 1; }
                 if r < 0 {
                     break;

@@ -687,19 +687,41 @@ pub fn open_addr_ex(addr: &str, push: bool) -> bool {
         host = &a[..p];
         path = &a[p..];
     }
+    // host@ip[:port]：DNS 不可用时直接指定地址，证书仍按 host 校验
+    let mut hostfix: Option<&str> = None;
+    if let Some(p) = host.find('@') {
+        hostfix = Some(&host[p + 1..]);
+        host = &host[..p];
+    }
     if let Some(p) = host.find(':') {
         port = host[p + 1..].parse().unwrap_or(if https { 443 } else { 80 });
         host = &host[..p];
     }
     // 点分 IP 直接用；带字母的走 DNS（NET-4）
-    let ip = match crate::net::parse_ip(host) {
-        Some(x) => x,
-        None => match crate::net::resolve(host, 900) {
-            Some(x) => x,
-            None => {
-                err_page("DNS 没解析出来。检查 -netdev user 是否挂了，或者先用 IP:port 的写法。");
-                return false;
+    let ip = match hostfix {
+        Some(f) => {
+            let (fh, fp) = match f.find(':') {
+                Some(p) => (&f[..p], f[p + 1..].parse::<u16>().ok()),
+                None => (f, None),
+            };
+            if let Some(x) = fp { port = x; }
+            match crate::net::parse_ip(fh) {
+                Some(x) => x,
+                None => {
+                    err_page("“@”后面要跟点分 IP，例如 https://xmwx.pages.dev@104.21.32.1/");
+                    return false;
+                }
             }
+        }
+        None => match crate::net::parse_ip(host) {
+            Some(x) => x,
+            None => match crate::net::resolve(host, 900) {
+                Some(x) => x,
+                None => {
+                    err_page("DNS 没解析出来。可以写 https://域名@IP/ 直接指定服务器地址，证书仍按域名校验。");
+                    return false;
+                }
+            },
         },
     };
 
@@ -722,8 +744,8 @@ pub fn open_addr_ex(addr: &str, push: bool) -> bool {
             -3 => "连不上或没收到数据（端口、路径对得上吗）",
             -4 => "响应超过 16 KiB 缓冲",
             -10 => "TLS：连不上或握手半途断了（端口 443？服务端开了吗）",
-            -11 => "TLS：服务端选的密码套件不是 RSA + AES-128-CBC-SHA256，这一版只认这一种",
-            -12 => "TLS：证书链不在信任根里（只认 Aster Test Root CA），不假装安全",
+            -11 => "TLS：服务端没有可用的 ECDHE 套件（只支持 ECDHE-ECDSA/RSA + AES-128-GCM）",
+            -12 => "TLS：证书链验不过（不在内置公共根里、域名不匹配或签名不对），不假装安全",
             -13 => "TLS：Finished 校验不过（密钥推导或抄本哈希对不上）",
             _ => "网络没就绪",
         });

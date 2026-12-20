@@ -2,8 +2,8 @@ ENTRY(_start)
 
 SECTIONS
 {
-    /* 内核基址：QEMU virt 为 0x40200000；树莓派构建时由 Makefile 替换成 0x200000 */
-    . = 0x40200000;
+    /* 内核基址：QEMU virt 为 0x40400000（给引导器内嵌内核留出 3.5 MiB 余量）；树莓派构建时由 Makefile 替换成 0x200000 */
+    . = 0x40400000;
 
     .text : {
         KEEP(*(.text.boot))

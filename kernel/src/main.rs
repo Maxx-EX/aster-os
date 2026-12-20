@@ -6,6 +6,7 @@
 #![allow(static_mut_refs)]
 
 mod version;
+mod roots;
 mod cursor;
 mod exceptions;
 mod ex3;

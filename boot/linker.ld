@@ -48,7 +48,9 @@ SECTIONS
 
     . = ALIGN(4096);
     __stack_bottom = .;
-    . = . + 0x10000;          /* 64 KiB 引导栈 */
+    /* 32 KiB 引导栈：栈顶必须留在 ASTER_KERNEL_ADDR(0x40400000) 以下，
+       否则内核从盘上载入时会覆盖栈帧（曾导致栈上的 inode 变成内核指令字）。 */
+    . = . + 0x8000;
     __stack_top = .;
 
     /DISCARD/ : {

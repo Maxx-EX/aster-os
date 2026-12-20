@@ -180,3 +180,40 @@ $ tls get https://www.baidu.com/
   TLS 握手 + GET 完成  2379 B  201 ms
   首段: HTTP/1.0 200 OK
 ```
+
+## ECDSA 与公共根库（1.0.14）
+
+公网主流站点（Cloudflare、GitHub Pages 等）现在默认给 ECDSA 叶证书，只支持 RSA 的客户端会直接被 `alert 40` 拒绝。这一版补齐了 P-256 的整条验证路径。
+
+- **P-256 ECDSA 验签**：`p256::ecdsa_verify`，Jacobian 双点加 + 标量模 n 求逆（Fermat，n-2 幂）。标量运算走普通 4×u64，只有点运算留在 Montgomery 域，避免把阶 n 的运算塞进模 P 的约简里。
+- **证书链**：`x509::verify_by` 同时认 `sha256WithRSAEncryption` 与 `ecdsa-with-SHA256`；`x509::ec_pub` 从 SPKI 取 `04||X||Y` 并做曲线点校验。
+- **逐级验链**：`tls_chain::verify_chain(chain, roots, host)`，先找服务端链里的签发者，再找内置根；根要自签再验一次，中间证书必须是 CA，叶证书 SAN 必须匹配主机名。
+- **信任根包（1.0.14 起跟构建机走）**：`tools/genroots.py` 读构建机的 `/etc/ssl/certs/ca-certificates.crt`，转成 `kernel/src/roots.bin` + `kernel/src/roots.rs`（DER 顺序拼接 + 偏移表），编译期 `include_bytes!` 进内核。干净机器上就是 Mozilla 全量公共根（本沙箱 115 张、121 KiB），企业代理环境会自动带上代理自己的根。换根不用改代码，`make image` 会按证书库的 mtime 自动重生成。
+- **验链入口**：`tls_chain::verify_system(chain, host)` 只用系统根包；`verify_chain(chain, roots, host)` 保留给自检（显式传根）。
+- **套件**：新增 `ECDHE_ECDSA_WITH_AES_128_GCM_SHA256 (0xc02b)`，与原有 `0xc02f` 并列；`signature_algorithms` 同时声明 `ecdsa_secp256r1_sha256 (0x0403)` 与 `rsa_pkcs1_sha256 (0x0401)`，ServerKeyExchange 按套件选验签方式。
+- **DNS 坏了的兜底**：`https://域名@IP[:端口]/路径` —— 连接打到指定 IP，SNI 与证书校验仍按域名走。浏览器地址栏与 `tls get` 都支持。
+
+实测（QEMU + 本地 openssl s_server，P-256 叶 + P-256 中间 + RSA 根，只开 `ECDHE-ECDSA-AES128-GCM-SHA256`）：
+
+```
+$ tls get https://xmwx.pages.dev@10.0.2.2:8443/
+  [TLS] 证书链校验通过（2 张证书）
+  TLS 握手 + GET 完成  1200 B  189 ms
+  首段: HTTP/1.0 200 ok
+```
+
+浏览器同一条路径：`web https://xmwx.pages.dev@10.0.2.2:8443/` 直接渲染线上页面，不再依赖内核里的静态快照（快照仍留作 `aster://home` 离线兜底）。
+
+回归：`make test` 增加 `tls ecdsa`，断言"链验通过 / 主机名不匹配拒 / 篡改签名拒 / 叶证书是 P-256"四项。
+
+## 引导栈与内核载入地址撞车（1.0.14 修复）
+
+`boot/linker.ld` 原来给 64 KiB 引导栈，栈顶正好落在 `ASTER_KERNEL_ADDR = 0x40200000` 之上 4 KiB。内核从盘上按 `kernel.0..n` 载入时把这段栈覆盖掉，`afsro_read_file` 栈上的 inode 变成内核指令字（表现为 `块号越界 b0xd503201f`，然后 `[BLK] 设备返回错误`），引导器静默退回内嵌 payload。
+
+改成 32 KiB 栈，并给 `read_block` 加了块号越界检查。修复后串口明确打出 `[BOOT] 从磁盘镜像启动`，不再回退内嵌镜像。
+
+### 根证书包把内核顶出了原来的载入窗口
+
+根包 121 KiB 塞进 `.rodata` 后，内嵌 payload 从 `0x40085000` 一路长到 `0x4020 5xxx`，**越过了内核原来的载入地址 `0x40200000`**：引导器把内核拷到 `0x40200000` 时自己脚下的 payload 被覆盖，内核读到的 `bootinfo.magic` 变成两条 AArch64 指令字（`0x5280040f52800410`），屏幕停在 "Guest has not initialized the display (yet)"。
+
+修法是把内核载入地址整体上移 2 MiB 到 `0x40400000`（`Makefile KERN_BASE`、`kernel/src/linker.ld`、`boot/board.h`、`user/fault.S` 同步改；`sed` 模板的占位串也跟着换成 `0x40400000`）。现在引导器本体（含 1.6 MB payload）落在 `0x40080000..0x4022A000`，与内核 `0x40400000` 之间留 2 MiB 空隙，再把内核撑到 3.5 MiB 也不会撞。

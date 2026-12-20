@@ -63,6 +63,13 @@ static uint32_t crc32(const uint8_t *data, uint32_t n)
 
 static int read_block(uint32_t b, uint8_t *out)
 {
+    if (g_blocks && b >= g_blocks) {
+        uart_puts("[AFS] 块号越界");
+        uart_print_hex(" b", b);
+        uart_print_hex(" 上限", g_blocks);
+        uart_puts("\n");
+        return 0;
+    }
     return blk_read(g_part_lba + (uint64_t)b * SPB, out, BS);
 }
 

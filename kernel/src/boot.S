@@ -1,4 +1,4 @@
-/* Aster Kernel — AArch64 入口（引导器把镜像载入 0x40200000 后跳到这里）
+/* Aster Kernel — AArch64 入口（引导器把镜像载入 0x40400000 后跳到这里）
  * x0 = struct aster_bootinfo 指针
  */
     .section .text.boot, "ax"

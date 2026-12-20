@@ -12,7 +12,7 @@
 //   L1[2], L1[3] [2, 4 GiB)    Normal        AP=EL1RW  UXN=1
 //
 // 关键点：内核自己的页 AP=0b00（只有 EL1 能访问），所以 EL0 的代码
-// 就算拿着 0x4020_0000 这种地址也读不到内核 —— 这是硬件强制的隔离，
+// 就算拿着 0x4040_0000 这种地址也读不到内核 —— 这是硬件强制的隔离，
 // 不是靠软件检查。
 #![allow(dead_code)]
 
@@ -382,7 +382,7 @@ pub fn new_space() -> Option<Space> {
     let data = crate::frame::alloc()?;
     let stack = crate::frame::alloc()?;
 
-    // 内核页表的镜像：内核代码在 0x4020_0000 必须在新页表里也可见，
+    // 内核页表的镜像：内核代码在 0x4040_0000 必须在新页表里也可见，
     // 否则切完 TTBR0 执行的下一行指令就取不到了。
     let kl1 = unsafe { &L1_TABLE.0 };
     let kl2 = unsafe { &L2_RAM.0 };

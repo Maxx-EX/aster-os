@@ -25,6 +25,8 @@ make img
 # 2) 树莓派 3B 双分区 SD 镜像：MBR + FAT32 boot + AsterFS p2
 make sdcard
 cp "$B/kernel8.img" "$B/kernel8-rpi3.img"
+# 树莓派的引导器二进制单独留一份（下面恢复 virt 构建前必须拷走）
+cp "$B/aster-boot.bin" "$B/aster-boot-rpi3.bin" 2>/dev/null || true
 
 # 3) 恢复 virt 版 ELF，供 QEMU -kernel 与 ISO 使用
 make image
@@ -33,6 +35,15 @@ grep -q 'EX3-5994491FACE50680-CF53DC009337BDCD' kernel/src/ex3.rs || {
   exit 1
 }
 cp "$B/aster-boot.elf" "$B/aster-boot-virt.elf"
+
+# 3.5) 引导器单独发行（ISO / 数据盘里都不再包含它）
+mkdir -p "dist/boot-$VER/tools"
+cp "$B/aster-boot-virt.elf" "dist/boot-$VER/aster-boot-virt.elf"
+[ -f "$B/aster-boot-rpi3.bin" ] && cp "$B/aster-boot-rpi3.bin" "dist/boot-$VER/aster-boot-rpi3.bin"
+cp tools/flash_boot.py "dist/boot-$VER/tools/"
+printf '%s\n' "$VER" > "dist/boot-$VER/VERSION"
+( cd "dist/boot-$VER" && sha256sum VERSION *.elf *.bin > SHA256SUMS )
+tar -czf "dist/aster-boot-$VER-arm64.tar.gz" -C "dist/boot-$VER" .
 
 # 4) 发行 ISO
 mkdir -p dist

@@ -11,6 +11,10 @@ use crate::der::{self, Tlv};
 const OID_SHA256_RSA: [u8; 9] = [0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x0b];
 /// 1.2.840.113549.1.1.1 = rsaEncryption
 const OID_RSA: [u8; 9] = [0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x01];
+/// 1.2.840.10045.4.3.2 = ecdsa-with-SHA256
+const OID_ECDSA_SHA256: [u8; 8] = [0x2a, 0x86, 0x48, 0xce, 0x3d, 0x04, 0x03, 0x02];
+/// 1.2.840.10045.2.1 = id-ecPublicKey
+const OID_EC_PUBKEY: [u8; 7] = [0x2a, 0x86, 0x48, 0xce, 0x3d, 0x02, 0x01];
 /// 2.5.29.17 = subjectAltName
 const OID_SAN: [u8; 3] = [0x55, 0x1d, 0x11];
 /// 2.5.29.19 = basicConstraints
@@ -145,8 +149,59 @@ pub fn rsa_pub<'a>(spki: &'a [u8]) -> Option<(&'a [u8], u32)> {
     Some((n, e))
 }
 
-/// 用签发者的公钥验这张证书的自签名
+/// EC 公钥（P-256）：从 SPKI 的 BIT STRING 里取 04||X||Y
+pub fn ec_pub(spki: &[u8]) -> Option<([u8; 32], [u8; 32])> {
+    if spki.len() != 65 || spki[0] != 0x04 {
+        return None;
+    }
+    let mut x = [0u8; 32];
+    let mut y = [0u8; 32];
+    x.copy_from_slice(&spki[1..33]);
+    y.copy_from_slice(&spki[33..65]);
+    if !crate::p256::on_curve(&x, &y) {
+        return None;
+    }
+    Some((x, y))
+}
+
+/// 这张证书的公钥是不是 P-256 EC（决定 TLS 套件与 SKE 验签方式）
+pub fn is_ec(c: &Cert<'_>) -> bool {
+    ec_pub(c.spki).is_some()
+}
+
+/// DER 签名 SEQUENCE { r INTEGER, s INTEGER }
+pub fn ecdsa_sig_parts(sig: &[u8]) -> Option<([u8; 32], [u8; 32])> {
+    let (seq, _) = der::one(sig)?;
+    if seq.tag != der::TAG_SEQUENCE {
+        return None;
+    }
+    let mut it = der::children(&seq);
+    let r = der::int_bytes(&it.next()?)?;
+    let s = der::int_bytes(&it.next()?)?;
+    if r.len() > 32 || s.len() > 32 {
+        return None;
+    }
+    let mut rb = [0u8; 32];
+    let mut sb = [0u8; 32];
+    rb[32 - r.len()..].copy_from_slice(r);
+    sb[32 - s.len()..].copy_from_slice(s);
+    Some((rb, sb))
+}
+
+/// 用签发者的公钥验这张证书的签名（RSA-SHA256 或 ECDSA-SHA256）
 pub fn verify_by(leaf: &Cert<'_>, issuer: &Cert<'_>) -> bool {
+    if der::oid_is(&leaf.sig_alg, &OID_ECDSA_SHA256) {
+        let (qx, qy) = match ec_pub(issuer.spki) {
+            Some(v) => v,
+            None => return false,
+        };
+        let (r, s) = match ecdsa_sig_parts(leaf.sig) {
+            Some(v) => v,
+            None => return false,
+        };
+        let hash = crate::dl::sha256(leaf.tbs);
+        return crate::p256::ecdsa_verify(&qx, &qy, &hash, &r, &s);
+    }
     if !der::oid_is(&leaf.sig_alg, &OID_SHA256_RSA) {
         return false;
     }

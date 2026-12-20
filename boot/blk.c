@@ -234,7 +234,10 @@ int blk_read(uint64_t lba, void *buf, uint32_t bytes)
 
     g_reqs++;
     if (g_status != 0) {
-        uart_puts("[BLK] 设备返回错误\n");
+        uart_puts("[BLK] 设备返回错误");
+        uart_print_hex(" lba", lba);
+        uart_print_hex(" st", g_status);
+        uart_puts("\n");
         return 0;
     }
 

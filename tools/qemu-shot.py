@@ -9,7 +9,7 @@ except FileNotFoundError: pass
 qemu = ['qemu-system-aarch64', '-M', 'virt', '-cpu', 'cortex-a72', '-m', '512M',
  '-global', 'virtio-mmio.force-legacy=false',
  '-device', 'virtio-net-device,netdev=n0', '-netdev', 'user,id=n0',
- '-device', 'ramfb', '-device', 'virtio-keyboard-device', '-device', 'virtio-tablet-device',
+ '-device', 'virtio-gpu-device', '-device', 'virtio-keyboard-device', '-device', 'virtio-tablet-device',
  '-device', 'virtio-blk-device,drive=d0',
  '-drive', 'if=none,file=build/aster.img,format=raw,id=d0,file.locking=off,cache=writethrough',
  '-display', 'none', '-serial', 'tcp:127.0.0.1:4477,server,nowait',

@@ -524,7 +524,7 @@ fn cmd_peek(a: &str) {
             println!("  [EX] {:#012x} = {:#018x}", addr, v);
         }
         Some(_) => println!("  [EX] 拒绝：地址不在 0x4000_0000-0x5000_0000"),
-        None => println!("  用法: peek 0x40200000"),
+        None => println!("  用法: peek 0x40400000"),
     }
 }
 
@@ -1147,7 +1147,7 @@ fn cmd_aup(a: &str) {
 
 fn cmd_mem() {
     println!("  0x0000_0000 - 0x3FFF_FFFF  Device / 外设");
-    println!("  0x4000_0000 - 0x5FFF_FFFF  RAM（内核在 0x4020_0000）");
+    println!("  0x4000_0000 - 0x5FFF_FFFF  RAM（内核在 0x4040_0000）");
     println!("  0x4410_0000 - ...          AFP 刷写暂存区");
     let (used, total, bytes) = crate::frame::stats();
     println!(
@@ -1922,18 +1922,40 @@ pub fn run() -> ! {
                         Some(p) => (&a[..p], &a[p..]),
                         None => (a, "/"),
                     };
-                    let (h, po) = match hp.find(':') {
-                        Some(p) => (&hp[..p], hp[p + 1..].parse::<u16>().unwrap_or(443)),
-                        None => (hp, 443),
+                    // 支持 https://host@ip[:port]/path：DNS 坏的时候直接指定地址，
+                    // 证书仍然按 host 校验（SNI 也用 host）
+                    let (hp2, ipfix) = match hp.find('@') {
+                        Some(p) => (&hp[..p], Some(&hp[p + 1..])),
+                        None => (hp, None),
                     };
-                    let ip = match crate::net::parse_ip(h) {
-                        Some(x) => x,
-                        None => match crate::net::resolve(h, 900) {
-                            Some(x) => x,
-                            None => {
-                                println!("  解析不了 {}", h);
-                                continue;
+                    let (h, mut po) = match hp2.find(':') {
+                        Some(p) => (&hp2[..p], hp2[p + 1..].parse::<u16>().unwrap_or(443)),
+                        None => (hp2, 443),
+                    };
+                    let ip = match ipfix {
+                        Some(f) => {
+                            let (fh, fp) = match f.find(':') {
+                                Some(p) => (&f[..p], f[p + 1..].parse::<u16>().ok()),
+                                None => (f, None),
+                            };
+                            if let Some(x) = fp { po = x; }
+                            match crate::net::parse_ip(fh) {
+                                Some(x) => x,
+                                None => {
+                                    println!("  -- 后面的地址不是点分 IP：{}", fh);
+                                    continue;
+                                }
                             }
+                        }
+                        None => match crate::net::parse_ip(h) {
+                            Some(x) => x,
+                            None => match crate::net::resolve(h, 900) {
+                                Some(x) => x,
+                                None => {
+                                    println!("  解析不了 {}（可以写 https://{}@1.2.3.4/ 指定地址）", h, h);
+                                    continue;
+                                }
+                            },
                         },
                     };
                     let t0 = crate::timer::now_ms();
@@ -1949,6 +1971,23 @@ pub fn run() -> ! {
                     } else {
                         println!("  失败 {}", r);
                     }
+                    continue;
+                }
+                if l.trim() == "tls ecdsa" {
+                    let chain = [crate::tls_chain::TC_LEAF, crate::tls_chain::TC_CA];
+                    let roots = [crate::tls_chain::TC_ROOT];
+                    let r = crate::tls_chain::verify_chain(&chain, &roots, "xmwx.pages.dev");
+                    println!("  ECDSA 证书链验签      {}（返回 {}，期望 0）", if r == 0 { "通过" } else { "失败" }, r);
+                    let bad = crate::tls_chain::verify_chain(&chain, &roots, "evil.example");
+                    println!("  主机名不匹配应拒绝    {}（返回 {}，期望 2）", if bad == 2 { "通过" } else { "失败" }, bad);
+                    let mut leaf = [0u8; 512];
+                    let n = crate::tls_chain::TC_LEAF.len();
+                    leaf[..n].copy_from_slice(crate::tls_chain::TC_LEAF);
+                    leaf[n - 5] ^= 0x01;
+                    let tam = crate::tls_chain::verify_chain(&[&leaf[..n], crate::tls_chain::TC_CA], &roots, "xmwx.pages.dev");
+                    println!("  篡改签名应拒绝        {}（返回 {}，期望 4）", if tam == 4 { "通过" } else { "失败" }, tam);
+                    let noRsa = crate::x509::parse(crate::tls_chain::TC_LEAF).map(|c| crate::x509::is_ec(&c)).unwrap_or(false);
+                    println!("  叶证书是 P-256        {}", if noRsa { "通过" } else { "失败" });
                     continue;
                 }
                 if l.trim() == "tls cert" {

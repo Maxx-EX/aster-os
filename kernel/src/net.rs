@@ -1198,6 +1198,43 @@ static mut DNS_ID: u16 = 0;
 static mut DNS_MSG: [u8; 700] = [0; 700];
 static mut DNS_LEN: usize = 0;
 
+
+
+/// 从 DNS 应答里取第一个 A 记录：正确跳过 question 段与各种 RR，
+/// CNAME 只当"名字占位"继续往后找，不再把 RDATA 当 A 硬读。
+fn dns_pick_a(b: &[u8]) -> Option<[u8; 4]> {
+    if b.len() < 12 {
+        return None;
+    }
+    let qd = u16::from_be_bytes([b[4], b[5]]) as usize;
+    let an = u16::from_be_bytes([b[6], b[7]]) as usize;
+    let mut i = 12usize;
+    for _ in 0..qd.min(8) {
+        i = skip_name(b, i);
+        i = i.checked_add(4)?;
+        if i > b.len() {
+            return None;
+        }
+    }
+    for _ in 0..an.min(32) {
+        i = skip_name(b, i);
+        if i + 10 > b.len() {
+            return None;
+        }
+        let typ = u16::from_be_bytes([b[i], b[i + 1]]);
+        let rdlen = u16::from_be_bytes([b[i + 8], b[i + 9]]) as usize;
+        let rd = i + 10;
+        if rd + rdlen > b.len() {
+            return None;
+        }
+        if typ == 1 && rdlen == 4 {
+            return Some([b[rd], b[rd + 1], b[rd + 2], b[rd + 3]]);
+        }
+        i = rd + rdlen;
+    }
+    None
+}
+
 fn dns_on_reply(b: &[u8], _src: [u8; 4]) {
     if b.len() < 12 {
         return;
@@ -1311,28 +1348,7 @@ pub fn resolve(name: &str, timeout_ms: u64) -> Option<[u8; 4]> {
                 DNS_LEN = 0;
                 let b = &DNS_MSG[..l];
                 if u16::from_be_bytes([b[0], b[1]]) == DNS_ID {
-                    let an = u16::from_be_bytes([b[6], b[7]]) as usize;
-                    let qd = u16::from_be_bytes([b[4], b[5]]) as usize;
-                    let mut i = 12usize;
-                    for _ in 0..qd {
-                        i = skip_name(b, i) + 4;
-                    }
-                    let mut found = None;
-                    for _ in 0..an.min(8) {
-                        i = skip_name(b, i);
-                        if i + 10 > b.len() {
-                            break;
-                        }
-                        let typ = u16::from_be_bytes([b[i], b[i + 1]]);
-                        let rdlen = u16::from_be_bytes([b[i + 8], b[i + 9]]) as usize;
-                        let rd = i + 10;
-                        if typ == 1 && rdlen == 4 && rd + 4 <= b.len() {
-                            found = Some([b[rd], b[rd + 1], b[rd + 2], b[rd + 3]]);
-                            break;
-                        }
-                        i = rd + rdlen;
-                    }
-                    found
+                    dns_pick_a(b)
                 } else {
                     None
                 }

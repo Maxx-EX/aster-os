@@ -3,7 +3,7 @@
  *   上电
  *    └─ 初始化串口 / 计时器
  *       └─ AVP 三级校验内嵌内核镜像
- *          ├─ 通过 → 3 秒内无人按 B → 载入 0x40200000 → 跳 EL1 进内核
+ *          ├─ 通过 → 3 秒内无人按 B → 载入 0x40400000 → 跳 EL1 进内核
  *          │        按了 B  → 底层模式（Recovery Shell）
  *          └─ 失败 → 强制进入底层模式，绝不放行
  */
@@ -141,7 +141,7 @@ void boot_main(uint64_t dtb)
 
     uart_puts("\n");
     uart_puts("==================================================\n");
-    uart_puts("   ASTER BOOT  v0.1  /  ARM64 原创引导器\n");
+    uart_puts("   ASTER BOOT  v0.2  /  ARM64 原创引导器（独立于镜像发布）\n");
     uart_puts("   Board: "); uart_puts(ASTER_BOARD_NAME); uart_putc('\n');
     uart_puts("==================================================\n");
 

@@ -131,3 +131,111 @@ pub const PRF_EXPECT: [u8; 48] = [
 
 /// GlobalSign Root CA - R3（公网链的钉住根，DER 与证书逐字节比对）
 pub const GLOBALSIGN_R3: &[u8] = include_bytes!("globalsign_r3.der");
+
+// ---------------------------------------------------------------------------
+// 信任根库：内置几家主流公共 CA（DER），用于真实公网 HTTPS。
+// ---------------------------------------------------------------------------
+pub const ISRG_X1: &[u8] = include_bytes!("roots/ISRG_Root_X1.der");
+pub const ISRG_X2: &[u8] = include_bytes!("roots/ISRG_Root_X2.der");
+pub const DIGICERT_G2: &[u8] = include_bytes!("roots/DigiCert_Global_Root_G2.der");
+pub const GTS_R1: &[u8] = include_bytes!("roots/GTS_Root_R1.der");
+pub const SECTIGO_R46: &[u8] = include_bytes!("roots/Sectigo_Public_Server_Authentication_Root_R46.der");
+pub const SECTIGO_E46: &[u8] = include_bytes!("roots/Sectigo_Public_Server_Authentication_Root_E46.der");
+
+/// 系统信任的内置根（还会额外信任 CA_DER 这一张测试根）
+/// 兼容旧调用：除系统根包外的自检根（真实校验走 roots::roots()）
+pub const ROOTS: &[&[u8]] = &[TC_ROOT];
+
+/// 逐级验链：chain[0] 是叶证书，chain[1..] 是服务端给的中间证书，
+/// roots 是信任根。返回 0 = 通过，其余为失败原因码：
+/// 1 解析失败 / 2 主机名不匹配 / 3 找不到签发者 / 4 签名不对 / 5 链太长 / 6 中间证书不是 CA
+pub fn verify_chain(chain: &[&[u8]], roots: &[&[u8]], host: &str) -> u8 {
+    verify_chain_ex(chain, roots, host, true)
+}
+
+fn verify_chain_ex(chain: &[&[u8]], roots: &[&[u8]], host: &str, use_system: bool) -> u8 {
+    if chain.is_empty() {
+        return 1;
+    }
+    let leaf = match crate::x509::parse(chain[0]) {
+        Some(c) => c,
+        None => return 1,
+    };
+    if !crate::x509::san_matches(&leaf, host) {
+        return 2;
+    }
+    let mut cur_der = chain[0];
+    let mut cur = leaf;
+    for _ in 0..6 {
+        // 先找服务端链里的下一级，再找内置根
+        let mut found: Option<(&[u8], bool)> = None;
+        for c in chain.iter().skip(1) {
+            if *c == cur_der {
+                continue;
+            }
+            if let Some(cc) = crate::x509::parse(c) {
+                if cc.subject == cur.issuer {
+                    found = Some((*c, false));
+                    break;
+                }
+            }
+        }
+        if found.is_none() {
+            // 1) 系统信任库（构建时从 ca-certificates 生成）2) 显式传入的根
+            if use_system {
+                for r in crate::roots::roots() {
+                    if let Some(rc) = crate::x509::parse(r) {
+                        if rc.subject == cur.issuer {
+                            found = Some((r, true));
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+        if found.is_none() {
+            for r in roots {
+                if let Some(rc) = crate::x509::parse(r) {
+                    if rc.subject == cur.issuer {
+                        found = Some((*r, true));
+                        break;
+                    }
+                }
+            }
+        }
+        let (iss_der, is_root) = match found {
+            Some(v) => v,
+            None => return 3,
+        };
+        let iss = match crate::x509::parse(iss_der) {
+            Some(c) => c,
+            None => return 1,
+        };
+        if crate::x509::verify_by(&cur, &iss) == false {
+            return 4;
+        }
+        if is_root {
+            // 根还要自签验一次，防止内置根被换
+            if crate::x509::verify_by(&iss, &iss) == false {
+                return 4;
+            }
+            return 0;
+        }
+        if !iss.is_ca {
+            return 6;
+        }
+        cur_der = iss_der;
+        cur = iss;
+    }
+    5
+}
+
+/// 只用系统根包验链（浏览器走这条）
+pub fn verify_system(chain: &[&[u8]], host: &str) -> u8 {
+    verify_chain_ex(chain, &[], host, true)
+}
+
+// 自检用的三级链：RSA-2048 根 → P-256 中间 CA → P-256 叶（SAN=xmwx.pages.dev）
+pub const TC_ROOT: &[u8] = include_bytes!("testcerts/root.der");
+pub const TC_CA: &[u8] = include_bytes!("testcerts/ca.der");
+pub const TC_LEAF: &[u8] = include_bytes!("testcerts/leaf.der");

@@ -32,7 +32,7 @@ else ifeq ($(BOARD),rpi4)
 else
   BDEF      :=
   LOAD_BASE := 0x40080000
-  KERN_BASE := 0x40200000
+  KERN_BASE := 0x40400000
   CARGO_FEAT :=
 endif
 
@@ -542,11 +542,16 @@ $(BOARD_STAMP): FORCE
 # 内核源码也算依赖，否则改了 .rs 而 make 认为 .ast 还新，会跑旧内核
 KSRC := $(shell find kernel/src kernel/C -type f 2>/dev/null) kernel/Cargo.toml kernel/build.rs
 
-$(KBIN): $(KSRC) $(BOARD_STAMP) $(XCE_BIN) $(B)/tools/libast.so $(B)/tools/dlmain.elf $(USER_BIN) $(FAULT_BIN) $(BUSY_BIN) $(ISO_BIN) $(FP_BIN) $(WX_BIN) $(YL_BIN) $(FSS_BIN) $(SLP_BIN) $(FORK_BIN) $(COW_BIN) $(EXECD_BIN) $(WAITZ_BIN) $(THRD_BIN) $(LIBCDEMO_ELF) $(TOOL_ELFS) $(LIBDEMO_SO) $(SOTEST_ELF) $(LDASTER_SO) $(LDSO_ELF) $(LIBM_SO) $(SOTEST2_ELF) $(SOTEST3_ELF) $(SOTEST4_ELF) $(LT_ELF) $(KLT_ELF) $(ASH_ELF) $(AEDIT_ELF) $(ATERM_ELF) $(HELLOAPP_ELF) $(APPDEMO_ELF) $(AFILES_ELF) $(AEDIT_ASP) $(ATERM_ASP) $(HELLOAPP_ASP) $(APPDEMO_ASP) $(AFILES_ASP) $(MPK_ASP)
+# 根证书包：信任根跟随构建机的系统证书库（干净机器上就是 Mozilla 公共根）
+SYS_CA := /etc/ssl/certs/ca-certificates.crt
+kernel/src/roots.rs: tools/genroots.py $(SYS_CA)
+	@python3 tools/genroots.py $(if $(wildcard $(SYS_CA)),$(SYS_CA),)
+
+$(KBIN): $(KSRC) kernel/src/roots.rs $(BOARD_STAMP) $(XCE_BIN) $(B)/tools/libast.so $(B)/tools/dlmain.elf $(USER_BIN) $(FAULT_BIN) $(BUSY_BIN) $(ISO_BIN) $(FP_BIN) $(WX_BIN) $(YL_BIN) $(FSS_BIN) $(SLP_BIN) $(FORK_BIN) $(COW_BIN) $(EXECD_BIN) $(WAITZ_BIN) $(THRD_BIN) $(LIBCDEMO_ELF) $(TOOL_ELFS) $(LIBDEMO_SO) $(SOTEST_ELF) $(LDASTER_SO) $(LDSO_ELF) $(LIBM_SO) $(SOTEST2_ELF) $(SOTEST3_ELF) $(SOTEST4_ELF) $(LT_ELF) $(KLT_ELF) $(ASH_ELF) $(AEDIT_ELF) $(ATERM_ELF) $(HELLOAPP_ELF) $(APPDEMO_ELF) $(AFILES_ELF) $(AEDIT_ASP) $(ATERM_ASP) $(HELLOAPP_ASP) $(APPDEMO_ASP) $(AFILES_ASP) $(MPK_ASP)
 	@mkdir -p $(B)
 	@test -f boot/keys/boot.key || python3 tools/aster-sign.py keygen
 	@python3 tools/aster-sign.py --build-id "aster-$(BOARD)" gen-ex3
-	@sed 's/0x40200000/$(KERN_BASE)/' kernel/src/linker.ld > $(B)/kernel.ld
+	@sed 's/0x40400000/$(KERN_BASE)/' kernel/src/linker.ld > $(B)/kernel.ld
 	cd kernel && RUSTFLAGS="-C link-arg=-T$(CURDIR)/$(B)/kernel.ld -C relocation-model=static" \
 	    ASTER_USER_BIN="$(CURDIR)/$(USER_BIN)" \
 	    ASTER_USER_FAULT_BIN="$(CURDIR)/$(FAULT_BIN)" \
@@ -634,7 +639,7 @@ img: sign $(SEG3_ELF) $(XIDE_ELF) $(XIDE_ASP) $(XHELLO_ASP) $(LIBCDEMO_ELF) $(LI
 	    p1.aup=assets/patch/p1.aup demo.mpk=examples/mpk/demo.mpk
 
 # 引导器不再内嵌内核：自己由 QEMU 的 loader 装到 0x40180000（让开 0x40000000
-# 起 1 MiB 的 DTB），内核则从盘上 kernel.0..n 读进 0x40200000。 
+# 起 1 MiB 的 DTB），内核则从盘上 kernel.0..n 读进 0x40400000。 
 boot-disk: $(BOOT_OBJ) $(BOOT_LD_DISK)
 	@$(CROSS)-ld -T $(BOOT_LD_DISK) -o $(BOOT_ELF_DISK) $(BOOT_OBJ)
 	@echo "[BUILD] boot(disk-only) elf: $$(stat -c%s $(BOOT_ELF_DISK)) bytes"
@@ -784,7 +789,7 @@ run-sock: image
 
 # 非交互冒烟测试：跳过 3 秒菜单，进内核跑命令，逐项断言
 test: image img
-	@printf '\nhelp\nex3\ndl\nex\ndl info\ndl selftest\ndl unlock\ndl unlock 0123456789ABCDEF\ndev\nrun\nslp\nfork\ncow\nexecd\nwaitz\nthrd\nlibc\nrunp\nrunf\nsched\nhash\niso\napk2 dex\ndex hello\ndex run\ndex big\ndex str\ndex poly\nxce\nxce run\nupdate check\npkg list\npkg info git\npkg info ls\npkg run libcdemo\npkg run python3\ntz\nwifi\nwifi scan\nweb\nweb text\nweb scroll down\ndhcp\ndns example.com\nwhoami\nusers\npasswd\nsu root\napp start\napp step\napp step\napp stop\nhalt\n' | timeout 60 \
+	@printf '\nhelp\nex3\ndl\nex\ndl info\ndl selftest\ndl unlock\ndl unlock 0123456789ABCDEF\ndev\nrun\nslp\nfork\ncow\nexecd\nwaitz\nthrd\nlibc\nrunp\nrunf\nsched\nhash\niso\napk2 dex\ndex hello\ndex run\ndex big\ndex str\ndex poly\nxce\nxce run\nupdate check\npkg list\npkg info git\npkg info ls\npkg run libcdemo\npkg run python3\ntz\nwifi\nwifi scan\nweb\nweb text\nweb scroll down\ndhcp\ndns example.com\ntls ecdsa\nwhoami\nusers\npasswd\nsu root\napp start\napp step\napp step\napp stop\nhalt\n' | timeout 60 \
 	    $(QEMU) -M virt -cpu cortex-a72 -m 512M -nographic -kernel $(BOOT_ELF) \
 	    | tee $(B)/test.log
 	@grep -q "Aster 内核已接管" $(B)/test.log && echo "[TEST] PASS 内核接管" || (echo "[TEST] FAIL 内核未接管" && exit 1)
@@ -807,6 +812,7 @@ test: image img
 	@grep -q "帧 2 完成，画布命令 3 条" $(B)/test.log && echo "[TEST] PASS APK 驻留：Main.frame()V 帧回调 + 静态字段初值" || (echo "[TEST] FAIL app frame" && exit 1)
 	@grep -q "deflate 解压正确" $(B)/test.log && echo "[TEST] PASS inflate（deflate 条目还原）" || (echo "[TEST] FAIL deflate" && exit 1)
 	@grep -q "XCE ok: native program, EL0, Aster" $(B)/test.log && echo "[TEST] PASS XCE：原生程序装载 + EL0 执行 + SVC exit" || (echo "[TEST] FAIL XCE" && exit 1)
+	@grep -q "ECDSA 证书链验签      通过" $(B)/test.log && grep -q "篡改签名应拒绝        通过" $(B)/test.log && echo "[TEST] PASS TLS：P-256 证书链逐级验签 + 篡改必拒" || (echo "[TEST] FAIL TLS ECDSA" && exit 1)
 	@grep -q "Device Lock 锁定" $(B)/test.log && echo "[TEST] PASS Device Lock 默认锁定" || (echo "[TEST] FAIL DL" && exit 1)
 	@grep -q "Extreme 等同安卓 root" $(B)/test.log && echo "[TEST] PASS DL 锁定挡 Extreme" || (echo "[TEST] FAIL EX 门禁" && exit 1)
 	@grep -q "验签自检通过" $(B)/test.log && echo "[TEST] PASS DL 验签自检（RSA-2048 PKCS#1 v1.5）" || (echo "[TEST] FAIL 验签自检" && exit 1)
@@ -917,6 +923,17 @@ sdcard:
 	$(MAKE) BOARD=rpi3 boot
 	cp build/aster-boot.bin build/kernel8.img
 	python3 tools/mksdcard.py build/kernel8.img $(SCARD) 1024 build/fw build/aster.img
+
+# 引导器单独发行：不进 ISO、不进数据盘，只发这个包
+boot-dist: image
+	@mkdir -p dist/boot-$(VER)/tools
+	@cp build/aster-boot-virt.elf dist/boot-$(VER)/aster-boot-virt.elf 2>/dev/null || cp build/aster-boot.elf dist/boot-$(VER)/aster-boot-virt.elf
+	@cp build/aster-boot-rpi3.bin dist/boot-$(VER)/aster-boot-rpi3.bin 2>/dev/null || true
+	@cp tools/flash_boot.py dist/boot-$(VER)/tools/
+	@printf '%s\n' "$(VER)" > dist/boot-$(VER)/VERSION
+	@( cd dist/boot-$(VER) && sha256sum VERSION *.elf *.bin > SHA256SUMS 2>/dev/null || sha256sum VERSION *.elf > SHA256SUMS )
+	@tar -czf dist/aster-boot-$(VER)-arm64.tar.gz -C dist/boot-$(VER) .
+	@echo "[BOOT] dist/aster-boot-$(VER)-arm64.tar.gz"
 
 # 一键刷入：图形界面 / 命令行列盘
 flash-gui:
