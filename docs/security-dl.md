@@ -46,7 +46,7 @@ python3 tools/aster-unlock.py unlock          # → dl-unlock.sig（EX3 读 buil
 落到 `/dl-unlock.sig`），然后：
 
 ```
-dl info               # 看本机 EX3、公钥指纹 3E44BBB81D0F0593
+dl info               # 看本机 EX3、公钥指纹 EB935C2DC9CE889E
 dl selftest           # 验签链路自检（固定签名，不需要私钥）
 dl unlock             # 读根目录 dl-unlock.sig 验签
 dl unlock <512 hex>   # 也可以直接粘签名（命令行缓冲已放到 640 字节）

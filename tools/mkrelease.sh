@@ -79,6 +79,7 @@ pack_zip "$DIST_DIR/aster-$VER-termux.zip" /tmp/aster-release-tm aster-elf
 cd ..
 sh tools/get-src.sh "$VER" 2>/dev/null || tar --sort=name --mtime='UTC 2020-01-01' --owner=0 --group=0 --numeric-owner \
       --exclude=build --exclude=dist --exclude=.git --exclude=kernel/target \
+      --exclude=keys --exclude='*.pem' --exclude='*.key' --exclude='boot/keys' \
       -cf - . | gzip -9n -c > "dist/aster-os-$VER-src.tar.gz"
 cd dist
 sha256sum "aster-$VER-elf.tar.gz" "aster-$VER-linux.tar.gz" "aster-$VER-termux.zip" "aster-os-$VER-src.tar.gz" > "aster-$VER-packages.sha256"
