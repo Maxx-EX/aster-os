@@ -398,10 +398,281 @@ pub fn back() -> bool {
 
 /// 打开地址：`10.0.2.2:8088/`、`http://…`，也认 `aster://home`
 pub fn open_addr(addr: &str) -> bool {
+    let a = addr.trim();
+    // 地址栏里既不是 URL 也不是 IP 的，当站内搜索。
+    if !a.is_empty()
+        && !a.contains("://")
+        && !a.contains('.')
+        && !a.contains(':')
+        && !a.starts_with('/')
+    {
+        let mut b = [0u8; 160];
+        let mut k = 0usize;
+        for c in "aster://search?q=".bytes() {
+            b[k] = c;
+            k += 1;
+        }
+        for c in a.as_bytes() {
+            if k + 1 >= b.len() {
+                break;
+            }
+            b[k] = *c;
+            k += 1;
+        }
+        let u = core::str::from_utf8(&b[..k]).unwrap_or("aster://home");
+        return open_addr_ex(u, true);
+    }
     open_addr_ex(addr, true)
 }
 
+
+// ───────────────────── 本地站点（aster://） ─────────────────────
+//
+// 线上官网走 Cloudflare：ECDHE + AES-GCM + 真实 CA。内置 TLS 只认
+// RSA 密钥交换 + AES-128-CBC + 自带测试根，握手必然被拒。所以官网在这里
+// 用编译进内核的快照打开，另配一个站内搜索，不依赖网络。
+
+static SITE: &[u8] = include_bytes!("site.html");
+const SBUF_CAP: usize = 7168;
+static mut SBUF: [u8; SBUF_CAP] = [0; SBUF_CAP];
+
+fn sb_push(out: &mut [u8], k: &mut usize, s: &str) {
+    for b in s.as_bytes() {
+        if *k + 1 >= out.len() {
+            return;
+        }
+        out[*k] = *b;
+        *k += 1;
+    }
+}
+
+fn sb_ch(out: &mut [u8], k: &mut usize, c: u8) {
+    if *k + 1 < out.len() {
+        out[*k] = c;
+        *k += 1;
+    }
+}
+
+/// 站点快照的可见文字（去标签、压空白），只做一次，存静态区
+const PLAIN_CAP: usize = 6144;
+static mut PLAIN: [u8; PLAIN_CAP] = [0; PLAIN_CAP];
+static mut PLAIN_N: usize = 0;
+
+fn site_plain() {
+    let out = unsafe { &mut *core::ptr::addr_of_mut!(PLAIN) };
+    let mut k = 0usize;
+    let mut i = 0usize;
+    let mut last_space = true;
+    while i < SITE.len() && k + 2 < out.len() {
+        let b = SITE[i];
+        if b == b'<' {
+            while i < SITE.len() && SITE[i] != b'>' {
+                i += 1;
+            }
+            i += 1;
+            // 块级标签当空格，避免两段粘在一起
+            if !last_space {
+                out[k] = b' ';
+                k += 1;
+                last_space = true;
+            }
+            continue;
+        }
+        if b == b'\n' || b == b'\r' || b == b'\t' || b == b' ' {
+            if !last_space {
+                out[k] = b' ';
+                k += 1;
+                last_space = true;
+            }
+            i += 1;
+            continue;
+        }
+        out[k] = b;
+        k += 1;
+        last_space = false;
+        i += 1;
+    }
+    unsafe {
+        PLAIN_N = k;
+    }
+}
+
+fn lower(b: u8) -> u8 {
+    if b.is_ascii_uppercase() { b + 32 } else { b }
+}
+
+fn find_at(hay: &[u8], from: usize, needle: &[u8]) -> Option<usize> {
+    if needle.is_empty() || hay.len() < needle.len() {
+        return None;
+    }
+    let mut i = from;
+    while i + needle.len() <= hay.len() {
+        let mut ok = true;
+        let mut j = 0usize;
+        while j < needle.len() {
+            if lower(hay[i + j]) != lower(needle[j]) {
+                ok = false;
+                break;
+            }
+            j += 1;
+        }
+        if ok {
+            return Some(i);
+        }
+        i += 1;
+    }
+    None
+}
+
+fn ctx_bound_left(p: &[u8], mut i: usize) -> usize {
+    while i > 0 && (p[i] & 0xC0) == 0x80 {
+        i -= 1;
+    }
+    i
+}
+
+fn ctx_bound_right(p: &[u8], mut i: usize) -> usize {
+    while i < p.len() && (p[i] & 0xC0) == 0x80 {
+        i += 1;
+    }
+    i
+}
+
+/// 站内搜索：结果写进 SBUF，返回长度
+fn build_search(kw: &str) -> usize {
+    site_plain();
+    let plain = unsafe { &*core::ptr::addr_of!(PLAIN) };
+    let pn = unsafe { PLAIN_N };
+    let p = &plain[..pn];
+    let out = unsafe { &mut *core::ptr::addr_of_mut!(SBUF) };
+    let mut k = 0usize;
+    sb_push(out, &mut k, "<h2>站内搜索：");
+    // 关键词原样回显（转义掉尖括号）
+    for b in kw.as_bytes() {
+        match *b {
+            b'<' | b'>' | b'&' => sb_ch(out, &mut k, b' '),
+            _ => sb_ch(out, &mut k, *b),
+        }
+    }
+    sb_push(out, &mut k, "</h2>");
+
+    let needle = kw.as_bytes();
+    let mut hits = 0usize;
+    let mut from = 0usize;
+    let mut first = true;
+    while hits < 24 {
+        let at = match find_at(p, from, needle) {
+            Some(x) => x,
+            None => break,
+        };
+        hits += 1;
+        if first {
+            sb_push(out, &mut k, "<p>站点快照 v1.0.12 · 命中如下</p><ul>");
+            first = false;
+        }
+        let l = ctx_bound_left(p, at.saturating_sub(46));
+        let r = ctx_bound_right(p, (at + needle.len() + 54).min(p.len()));
+        sb_push(out, &mut k, "<li>");
+        for b in &p[l..r] {
+            match *b {
+                b'<' | b'>' => sb_ch(out, &mut k, b' '),
+                b'&' => sb_push(out, &mut k, "and"),
+                _ => sb_ch(out, &mut k, *b),
+            }
+        }
+        sb_push(out, &mut k, "</li>");
+        from = at + needle.len();
+    }
+    if hits == 0 {
+        sb_push(out, &mut k, "<p>没有命中。试试：浅色、AsterFS、RSA、树莓派、星语、开机、下载。</p>");
+    } else {
+        sb_push(out, &mut k, "</ul>");
+    }
+    sb_push(out, &mut k, "<p>aster://home 回首页；地址栏直接输词也是搜索。</p>");
+    k
+}
+
+/// 渲染一段本地 HTML
+fn render_local(body: &[u8], url: &str) -> bool {
+    html::parse(body, "aster://");
+    relayout();
+    set_url(url);
+    set_title_from_doc();
+    unsafe {
+        STATUS = 0;
+        ERRMSG = 0;
+        SCROLL = 0;
+    }
+    fb::win_touch(3);
+    true
+}
+
+fn open_local(addr: &str) -> bool {
+    let rest = &addr[8..]; // 去掉 aster://
+    let mut host = rest;
+    let mut query = "";
+    if let Some(p) = rest.find('?') {
+        host = &rest[..p];
+        query = &rest[p + 1..];
+    }
+    let host = host.trim_end_matches('/');
+    match host {
+        "" | "home" | "site" | "start" => render_local(SITE, "aster://home"),
+        "search" | "s" => {
+            let mut kw = query;
+            if let Some(p) = kw.find("q=") {
+                kw = &kw[p + 2..];
+            }
+            let mut kb = [0u8; 120];
+            let mut kn = 0usize;
+            for b in kw.as_bytes() {
+                let c = if *b == b'+' { b' ' } else { *b };
+                if kn + 1 >= kb.len() {
+                    break;
+                }
+                kb[kn] = c;
+                kn += 1;
+            }
+            let kw = core::str::from_utf8(&kb[..kn]).unwrap_or("");
+            if kw.trim().is_empty() {
+                err_page("站内搜索用法：aster://search?q=浅色");
+                return false;
+            }
+            let n = build_search(kw.trim());
+            let buf = unsafe { &*core::ptr::addr_of!(SBUF) };
+            let mut u = [0u8; 96];
+            let mut uk = 0usize;
+            for b in b"aster://search?q=" {
+                u[uk] = *b;
+                uk += 1;
+            }
+            for b in kw.trim().as_bytes() {
+                if uk + 1 >= u.len() {
+                    break;
+                }
+                u[uk] = *b;
+                uk += 1;
+            }
+            let us = core::str::from_utf8(&u[..uk]).unwrap_or("aster://search");
+            render_local(&buf[..n], us)
+        }
+        _ => {
+            err_page("未知本地页面。可用：aster://home、aster://search?q=关键词");
+            false
+        }
+    }
+}
+
+
+
 pub fn open_addr_ex(addr: &str, push: bool) -> bool {
+    if addr.starts_with("aster://") {
+        let ok = open_local(addr);
+        if ok && push {
+            hist_push(addr);
+        }
+        return ok;
+    }
     let https = addr.starts_with("https://");
     let a = if let Some(p) = addr.find("://") {
         &addr[p + 3..]

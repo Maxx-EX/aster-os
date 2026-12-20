@@ -5,11 +5,8 @@
  */
 #include <stdint.h>
 #include <stddef.h>
+#include "sha256.h"
 
-void sha256_init(void *ctx);
-void sha256_update(void *ctx, const void *data, size_t len);
-void sha256_final(void *ctx, uint8_t out[32]);
-void sha256(const void *data, size_t len, uint8_t out[32]);
 int  aster_memeq_ct(const uint8_t *a, const uint8_t *b, size_t n);
 void hmac_sha256(const uint8_t *key, size_t key_len,
                  const void *data, size_t len, uint8_t out[32]);
@@ -25,6 +22,12 @@ void aster_c_sha256(const void *data, uint64_t len, uint8_t out[32])
 {
     sha256(data, (size_t)len, out);
 }
+
+/* 流式 SHA-256：shell 的 csum 逐块喂数据，不需要把整份文件读进内存 */
+static sha256_ctx g_csum;
+void aster_c_sha_begin(void) { sha256_init(&g_csum); }
+void aster_c_sha_feed(const void *d, uint64_t n) { sha256_update(&g_csum, d, (size_t)n); }
+void aster_c_sha_end(uint8_t out[32]) { sha256_final(&g_csum, out); }
 
 void aster_c_hmac(const uint8_t *key, uint64_t key_len,
                   const void *data, uint64_t len, uint8_t out[32])

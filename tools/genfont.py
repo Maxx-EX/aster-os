@@ -42,7 +42,9 @@ ROOT = Path(__file__).resolve().parent.parent
 
 def source_cjk():
     chars = set()
-    for pat in ("kernel/src/*.rs", "kernel/src/**/*.rs"):
+    # .html 也一起收：站内快照（kernel/src/site.html）里的字必须有字模，
+    # 否则页面能开、字是空的。
+    for pat in ("kernel/src/*.rs", "kernel/src/**/*.rs", "kernel/src/*.html"):
         for f in ROOT.glob(pat):
             if f.name in ("font.rs", "font_ui.rs", "icons.rs"):
                 continue

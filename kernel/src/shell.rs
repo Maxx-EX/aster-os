@@ -1190,6 +1190,46 @@ fn cmd_hash() {
     println!();
 }
 
+/// csum <文件>：流式 SHA-256，按块读，多大文件都不进内存。
+fn cmd_csum(arg: &str) {
+    let name = arg.trim();
+    if name.is_empty() {
+        println!("用法: csum <文件>");
+        return;
+    }
+    let f = match crate::afs::raw_inode(name) {
+        Some(f) => f,
+        None => {
+            println!("没有这个文件: {}", name);
+            return;
+        }
+    };
+    extern "C" {
+        fn aster_c_sha_begin();
+        fn aster_c_sha_feed(d: *const u8, n: u64);
+        fn aster_c_sha_end(out: *mut u8);
+    }
+    let mut x = [0u8; 4096];
+    let mut off = 0u32;
+    let size = f.size;
+    unsafe { aster_c_sha_begin() };
+    while off < size {
+        let n = crate::afs::read_at(f.ino, off, &mut x);
+        if n == 0 {
+            break;
+        }
+        unsafe { aster_c_sha_feed(x.as_ptr(), n as u64) };
+        off += n as u32;
+    }
+    let mut h = [0u8; 32];
+    unsafe { aster_c_sha_end(h.as_mut_ptr()) };
+    print!("  {}  {} B  SHA-256 = ", name, size);
+    for b in h.iter() {
+        print!("{:02x}", b);
+    }
+    println!();
+}
+
 fn psci_reboot() -> ! {
     unsafe {
         asm!("mov x0, #0x84000000", "add x0, x0, #9", "hvc #0", out("x0") _);
@@ -1805,6 +1845,7 @@ pub fn run() -> ! {
             "info" => cmd_info(),
             "ex3" => cmd_ex3(),
             "hash" => cmd_hash(),
+            l if l.starts_with("csum ") => cmd_csum(&l[5..]),
             "mmu" => {
                 println!("  MMU: {}", if crate::mmu::enabled() { "已开启" } else { "关闭" });
                 crate::mmu::dump();

@@ -14,9 +14,9 @@ use core::sync::atomic::{AtomicBool, Ordering};
 /// 盘不在/文件没了才退回内核里那份内嵌副本 —— 这样 QEMU 不带盘也照样能跑测试。
 static FROM_DISK: AtomicBool = AtomicBool::new(false);
 
-struct PBuf(core::cell::UnsafeCell<[u8; 32768]>);
+struct PBuf(core::cell::UnsafeCell<[u8; 262144]>);
 unsafe impl Sync for PBuf {}
-static PBUF: PBuf = PBuf(core::cell::UnsafeCell::new([0u8; 32768]));
+static PBUF: PBuf = PBuf(core::cell::UnsafeCell::new([0u8; 262144]));
 
 /// 已装载共享库的原始字节（dlsym 要按 .dynsym 查符号，不能只留页）
 /// 两个槽 = 同一任务可以同时驻留两个 .so（槽 0 库区 0x4442_5000、槽 1 0x4443_0000）
@@ -416,6 +416,12 @@ fn asp_slice(buf: &[u8]) -> Result<&[u8], &'static str> {
 
 pub fn run_named(name: &str, args: &str) -> Result<u64, &'static str> {
     let buf = unsafe { &mut *PBUF.0.get() };
+    // 装载缓冲 256 KiB：比它大的包直接说清楚，别静默截断成"头越界"
+    if let Some(f) = crate::afs::raw_inode(name) {
+        if f.size as usize > buf.len() {
+            return Err("应用包超过 256 KiB 装载上限");
+        }
+    }
     let n = match crate::afs::read_file(name, buf) {
         Ok(n) if n > 0 && n <= buf.len() => n,
         _ => {

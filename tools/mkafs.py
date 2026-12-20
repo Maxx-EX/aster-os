@@ -28,6 +28,7 @@ SPB = 8              # 每块 8 个扇区 = 4 KiB
 BS = 4096
 PART_LBA = 2
 NDIRECT = 10
+IND_N = 1024
 INODE_SIZE = 64
 ENT = 32
 NAME_MAX = 24
@@ -138,7 +139,7 @@ def build(path, size_mb, files):
     # inode 表：4 块，根目录在 0 号
     itab = bytearray(BS * INODE_TABLE_BLOCKS)
 
-    def inode(ino, typ, mode, size, blocks_list, parent=0):
+    def inode(ino, typ, mode, size, blocks_list, parent=0, indirect=0):
         o = ino * INODE_SIZE
         u16(itab, o + 0, typ)
         u16(itab, o + 2, mode)
@@ -149,6 +150,7 @@ def build(path, size_mb, files):
             u32(itab, o + 16 + i * 4, b)
         u16(itab, o + 56, 1000)
         u16(itab, o + 58, 1000)
+        u32(itab, o + 60, indirect)
 
     inode(0, T_DIR, 0o755, ENT * (2 + len(files)), [DATA_START])
 
@@ -167,8 +169,8 @@ def build(path, size_mb, files):
     for ino, (name, payload) in enumerate(files, start=1):
         if len(name.encode()) > NAME_MAX:
             sys.exit("名字太长：%s" % name)
-        if len(payload) > BS * NDIRECT:
-            sys.exit("%s 超过 %d 块上限（用 split: 前缀切成多段）" % (name, NDIRECT))
+        if len(payload) > BS * (NDIRECT + IND_N):
+            sys.exit("%s 超过单文件上限（10 直接块 + 1024 间接块）" % name)
         nblk = max(1, (len(payload) + BS - 1) // BS)
         blks = []
         for _ in range(nblk):
@@ -179,13 +181,25 @@ def build(path, size_mb, files):
             d.write_block(next_blk, bytes(pad))
             bbm[next_blk // 8] |= 1 << (next_blk % 8)
             next_blk += 1
-        inode(ino, T_FILE, 0o644, len(payload), blks)
+        # 第 11 块起进单级间接块
+        ind = 0
+        if nblk > NDIRECT:
+            ind = next_blk
+            next_blk += 1
+            ib = bytearray(BS)
+            for k, b in enumerate(blks[NDIRECT:]):
+                u32(ib, k * 4, b)
+            d.write_block(ind, bytes(ib))
+            bbm[ind // 8] |= 1 << (ind % 8)
+        inode(ino, T_FILE, 0o644, len(payload), blks, indirect=ind)
         o = ent * ENT
         root[o:o + len(name)] = name.encode()
         u32(root, o + 24, ino)
         u16(root, o + 28, T_FILE)
         ent += 1
-        layout.append("%-10s ino=%-3d %5d B  blk=%s" % (name, ino, len(payload), blks))
+        layout.append("%-10s ino=%-3d %8d B  blk=%s%s"
+                      % (name, ino, len(payload), blks,
+                         ("  ind=%d" % ind) if ind else ""))
 
     u32(sb, 48, data_blocks - 1 - (next_blk - DATA_START - 1))
     u32(sb, 56, crc32(bytes(sb[0:56])))

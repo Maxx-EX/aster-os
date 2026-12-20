@@ -1,0 +1,47 @@
+<!doctype html>
+<html><head><title>Aster 星芒 · 站内首页</title></head>
+<body>
+<h1>Aster 星芒 v1.0.12</h1>
+<p>Aster OS 是原创的 ARM64 操作系统：从引导器、内核、图形桌面到用户态程序全部自己写，不基于任何现有内核。</p>
+
+<h2>这一版：统一浅色</h2>
+<ul>
+<li>桌面、窗口、终端、顶栏、dock、设置、网络、浏览器、星语窗口、触屏键盘、开机动画、关机屏、崩溃屏统一成一套浅色。</li>
+<li>纸白底 0xF4F8FE 到 0xDDE8F6，墨色字 0x1B2432，单一蓝强调 0x2F6BED。</li>
+<li>5 套浅色壁纸：纸、薰衣草、薄荷、灰、沙。</li>
+<li>调色板只在 kernel/src/fb.rs 与 kernel/src/theme.rs，取值与迁移理由见 docs/ui-light.md。</li>
+</ul>
+
+<h2>系统里有什么</h2>
+<table>
+<tr><th>部分</th><th>内容</th></tr>
+<tr><td>内核</td><td>Rust 与 C 混编，EL0 用户态、抢占调度、按需补页、每任务页表</td></tr>
+<tr><td>图形</td><td>1024x768 桌面、窗口、dock、侧栏、终端、浏览器、设置</td></tr>
+<tr><td>网络</td><td>virtio-net、DHCP、DNS、HTTP 客户端、TLS 1.2（受限）</td></tr>
+<tr><td>文件</td><td>AsterFS v0、包管理 pkg、应用包 .asp</td></tr>
+<tr><td>语言</td><td>星语 Xing：.xn 源码、xingc 编译 AArch64 原生、XUI 布局</td></tr>
+<tr><td>硬件</td><td>QEMU virt、树莓派 3B/4B 双分区 SD 镜像</td></tr>
+</table>
+
+<h2>下载</h2>
+<ul>
+<li>电脑与云主机：aster-1.0.12-elf.tar.gz、aster-os-1.0.12.iso</li>
+<li>虚拟机：aster-os-1.0.12-virt.img</li>
+<li>树莓派：aster-os-1.0.12-sdcard.img.xz</li>
+<li>手机 Termux：aster-1.0.12-termux.zip、aster-os-termux_1.0.12_aarch64.deb</li>
+<li>星语全平台：aster-xing-1.0.12-all-platforms.zip</li>
+<li>SDK：aster-sdk-1.0.12-toolchains.tar.gz</li>
+</ul>
+<p>发行页：github.com/Maxx-EX/aster-os/releases/tag/v1.0.12</p>
+
+<h2>安全</h2>
+<p>v1.0.11 起解锁与测试激活改用 RSA-2048 签名：内核只嵌公钥，指纹 EB935C2DC9CE889E；私钥留在开发机。审计报告四条高危逐条登记，未修的如实写着没修。</p>
+
+<h2>浏览器说明</h2>
+<p>本机浏览器是文字排版引擎：认标题、段落、列表、表格、链接与代码，不做 CSS 与脚本。</p>
+<p>线上站点走 HTTPS 时，内置 TLS 只支持 RSA 密钥交换加 AES-128-CBC 与自带测试根证书，Cloudflare 那类 ECDHE 站点会握手失败，所以官网在这里用本地快照打开。</p>
+<p>本地页面：aster://home 首页、aster://search?q=关键词 站内搜索。地址栏直接输入词也能搜。</p>
+
+<h2>站内搜索能搜什么</h2>
+<p>搜版本号、功能名、文件名、安全条目、下载资产都行，例如 浅色、AsterFS、RSA、树莓派、星语、开机。</p>
+</body></html>

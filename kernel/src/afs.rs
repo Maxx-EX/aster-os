@@ -14,6 +14,10 @@ use crate::disk;
 
 pub const BS: usize = 4096;
 pub const NDIRECT: usize = 10;
+/// 单级间接块能接的块数（4 KiB / 4 B）
+pub const IND_N: usize = 1024;
+/// 单文件上限：(10 + 1024) × 4 KiB
+pub const FILE_MAX: usize = (NDIRECT + IND_N) * 4096;
 pub const T_FILE: u16 = 1;
 pub const T_DIR: u16 = 2;
 
@@ -63,6 +67,8 @@ pub struct Inode {
     pub parent: u32,
     pub mtime: u32,
     pub blocks: [u32; NDIRECT],
+    /// 单级间接块号（0 = 没有）：块内是 IND_N 个小端 u32 块号
+    pub indirect: u32,
 }
 
 pub struct Super {
@@ -212,6 +218,7 @@ pub fn inode_read(ino: u32) -> Option<Inode> {
         parent: get_u32(x, off + 8),
         mtime: get_u32(x, off + 12),
         blocks,
+        indirect: get_u32(x, off + 60),
     })
 }
 
@@ -234,9 +241,7 @@ fn inode_write(f: &Inode) -> bool {
     for i in 0..NDIRECT {
         put_u32(x, off + 16 + i * 4, f.blocks[i]);
     }
-    for i in (off + 60)..(off + 64) {
-        x[i] = 0;
-    }
+    put_u32(x, off + 60, f.indirect);
     wr(blk_no, &*x)
 }
 
@@ -511,11 +516,16 @@ pub fn read_file(name: &str, out: &mut [u8]) -> Result<usize, &'static str> {
     }
     let mut got = 0usize;
     let x = buf();
-    for bi in 0..NDIRECT {
-        if got >= out.len() || f.blocks[bi] == 0 {
+    let nblk = (f.size as usize).div_ceil(BS);
+    for bi in 0..nblk {
+        if got >= out.len() {
             break;
         }
-        if !rd(f.blocks[bi], x) {
+        let b = file_block(&f, bi);
+        if b == 0 {
+            break;
+        }
+        if !rd(b, x) {
             return Err("读数据块失败");
         }
         let n = (out.len() - got).min(BS);
@@ -528,9 +538,9 @@ pub fn read_file(name: &str, out: &mut [u8]) -> Result<usize, &'static str> {
 pub fn write_file(name: &str, data: &[u8]) -> Result<usize, &'static str> {
     let sup = super_block().ok_or("磁盘未格式化（先 mkfs）")?;
     let root = inode_read(sup.root).ok_or("根目录 inode 损坏")?;
-    // v0 的 inode 有 10 个直接块号，所以单文件上限 10 × 4 KiB
-    if data.len() > BS * NDIRECT {
-        return Err("v0 单文件上限 40960 字节（10 个直接块）");
+    // v1：10 个直接块 + 1 个单级间接块（1024 项），单文件上限约 4.1 MiB
+    if data.len() > FILE_MAX {
+        return Err("单文件上限 4.1 MiB（10 直接块 + 1024 间接块）");
     }
     let mut f = match dir_find(&root, name) {
         Some(ino) => {
@@ -547,6 +557,19 @@ pub fn write_file(name: &str, data: &[u8]) -> Result<usize, &'static str> {
                     block_free(old.blocks[i]);
                 }
             }
+            // 旧文件的间接块：先把它指向的数据块放掉，再放间接块本身
+            if old.indirect != 0 {
+                if let Some(d) = crate::cache::get(old.indirect) {
+                    for k in 0..IND_N {
+                        let o = k * 4;
+                        let b = u32::from_le_bytes([d[o], d[o + 1], d[o + 2], d[o + 3]]);
+                        if b != 0 {
+                            block_free(b);
+                        }
+                    }
+                }
+                block_free(old.indirect);
+            }
             Inode {
                 ino,
                 typ: T_FILE,
@@ -557,6 +580,7 @@ pub fn write_file(name: &str, data: &[u8]) -> Result<usize, &'static str> {
                 parent: sup.root,
                 mtime: 0,
                 blocks: [0; NDIRECT],
+                indirect: 0,
             }
         }
         None => Inode {
@@ -569,10 +593,14 @@ pub fn write_file(name: &str, data: &[u8]) -> Result<usize, &'static str> {
             parent: sup.root,
             mtime: 0,
             blocks: [0; NDIRECT],
+            indirect: 0,
         },
     };
     if !data.is_empty() {
         let nblk = data.len().div_ceil(BS);
+        // 超过 10 块的先拿一个间接块，再往里记账
+        let mut ind = [0u8; BS];
+        let mut need_ind = false;
         for bi in 0..nblk {
             let b = block_alloc().ok_or("没有空闲块")?;
             let x = buf();
@@ -583,7 +611,23 @@ pub fn write_file(name: &str, data: &[u8]) -> Result<usize, &'static str> {
             if !wr(b, &*x) {
                 return Err("写数据块失败");
             }
-            f.blocks[bi] = b;
+            if bi < NDIRECT {
+                f.blocks[bi] = b;
+            } else {
+                let k = bi - NDIRECT;
+                if k >= IND_N {
+                    return Err("间接块用尽");
+                }
+                ind[k * 4..k * 4 + 4].copy_from_slice(&b.to_le_bytes());
+                need_ind = true;
+            }
+        }
+        if need_ind {
+            let ib = block_alloc().ok_or("没有空闲块（间接块）")?;
+            if !wr(ib, &ind) {
+                return Err("写间接块失败");
+            }
+            f.indirect = ib;
         }
     }
     f.size = data.len() as u32;
@@ -731,6 +775,24 @@ pub fn format(name: &str) -> bool {
     true
 }
 
+/// 逻辑块 bi 对应的物理块号：前 NDIRECT 个在 inode 里，之后走间接块。
+/// 间接块本身也过块缓存，所以反复读同一段不会每次都打盘。
+fn file_block(f: &Inode, bi: usize) -> u32 {
+    if bi < NDIRECT {
+        return f.blocks[bi];
+    }
+    let k = bi - NDIRECT;
+    if f.indirect == 0 || k >= IND_N {
+        return 0;
+    }
+    let data = match crate::cache::get(f.indirect) {
+        Some(d) => d,
+        None => return 0,
+    };
+    let o = k * 4;
+    u32::from_le_bytes([data[o], data[o + 1], data[o + 2], data[o + 3]])
+}
+
 /// 按字节偏移读一段：不整文件复制，逐块从块缓存取，所以文件多大都不吃内存。
 /// 返回实际读到的字节数（越过文件尾就截断）。
 pub fn read_at(ino: u32, off: u32, out: &mut [u8]) -> usize {
@@ -749,10 +811,7 @@ pub fn read_at(ino: u32, off: u32, out: &mut [u8]) -> usize {
     let mut n = 0usize;
     while n < out.len() && pos < size {
         let bi = pos / BS;
-        if bi >= NDIRECT {
-            break;
-        }
-        let b = f.blocks[bi];
+        let b = file_block(&f, bi);
         if b == 0 {
             break;
         }
