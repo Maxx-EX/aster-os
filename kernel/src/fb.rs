@@ -581,7 +581,7 @@ pub fn init() -> bool {
             GPU_MODE = true;
             FB = Some(Fb { w: FB_W, h: FB_H, stride: FB_W * 4, base: draw_base });
         }
-        clear(0x0B1119);
+        clear(0xf2f6fc);
         crate::println!(
             "[FB] virtio-gpu 2D 已接管：{}x{}  双缓冲 @{:#x}（画满一帧才 flush）",
             FB_W, FB_H, draw_base
@@ -623,7 +623,7 @@ pub fn init() -> bool {
     unsafe {
         FB = Some(Fb { w: FB_W, h: FB_H, stride, base: draw_base });
     }
-    clear(0x0B1119);
+    clear(0xf2f6fc);
     crate::println!("[FB] ramfb 模式：绘制在 {:#x}，每帧 memcpy 到 {:#x} 再让 QEMU 采", draw_base, FB_PHYS);
     true
 }
@@ -963,7 +963,7 @@ pub fn drop_shadow(x: i32, y: i32, w: u32, h: u32, r: u32) {
     // 只画窗口外的一圈（环带），窗口本体一会儿会被盖住。
     // 原来两层把 800x600 整块扫一遍：478k 像素 × 每像素读+混合+写，
     // 一帧就吃掉三十多毫秒。改成四条边带之后同一条阴影只扫约 40k 像素。
-    const SPEC: [(u32, u32, u32); 3] = [(14, 36, 6), (9, 26, 9), (4, 18, 14)];
+    const SPEC: [(u32, u32, u32); 3] = [(14, 22, 6), (9, 15, 9), (4, 9, 14)];
     for (d, cr, a) in SPEC {
         let ox = x - d as i32;
         let oy = y - (d / 2) as i32 + 2;
@@ -1131,14 +1131,14 @@ pub fn text_len(text: &str, scale: u32) -> u32 {
 
 // ---------------- 界面 ----------------
 
-const C_BG: u32 = 0x0B1119;
-const C_PANEL: u32 = 0x152130;
-const C_PANEL2: u32 = 0x1B2A3C;
+const C_BG: u32 = 0xf2f6fc;
+const C_PANEL: u32 = 0xffffff;
+const C_PANEL2: u32 = 0xf1f5fb;
 const C_LINE: u32 = 0x2E4053;
-const C_TITLE: u32 = 0xEAF2F8;
-const C_TEXT: u32 = 0xAEB6BF;
-const C_DIM: u32 = 0x6C7A89;
-const C_ACCENT: u32 = 0x5DADE2;
+const C_TITLE: u32 = 0x1b2432;
+const C_TEXT: u32 = 0x4f5d73;
+const C_DIM: u32 = 0x7a8698;
+const C_ACCENT: u32 = 0x2f6bed;
 const C_OK: u32 = 0x58D68D;
 const C_WARN: u32 = 0xF5B041;
 
@@ -1304,22 +1304,25 @@ const W: u32 = 1024;
 const H: u32 = 768;
 
 // ---------------- 主题 ----------------
-// 中性深灰背景 + 一个蓝色强调色。以前是整片海洋蓝，饱和度过高，看着像屏保。
-pub const TEXT: u32 = 0xdadde2;
-pub const TEXT2: u32 = 0x9aa1a9;
-pub const DIM: u32 = 0x6a7179;
-pub const ACCENT: u32 = 0x5b99ff;
-pub const OK: u32 = 0x46c46a;
-pub const WARN: u32 = 0xd9a441;
-pub const ERR: u32 = 0xf2686a;
+// 统一浅色（Aster Light）：纸白底 + 墨色字 + 一个蓝色强调色，全局只此一套。
+// 底色 0xF7F9FD → 0xE7EEF8，窗口纯白，标题栏淡灰，终端也是浅色底。
+pub const TEXT: u32 = 0x1b2432;
+pub const TEXT2: u32 = 0x4f5d73;
+pub const DIM: u32 = 0x7a8698;
+pub const ACCENT: u32 = 0x2f6bed;
+pub const OK: u32 = 0x12915a;
+pub const WARN: u32 = 0xb3770f;
+pub const ERR: u32 = 0xd0342f;
 
-const BG_TOP: u32 = 0x1d1f24;
-const BG_BOT: u32 = 0x121316;
-const TOPBAR: u32 = 0x181a1e;
-const WIN_BG: u32 = 0x212328;
-const WIN_BAR: u32 = 0x2f343c;
-const WIN_LINE: u32 = 0x3a3f47;
-pub const TERM_BG: u32 = 0x141619;
+const BG_TOP: u32 = 0xf4f8fe;
+const BG_BOT: u32 = 0xdde8f6;
+const TOPBAR: u32 = 0xffffff;
+const WIN_BG: u32 = 0xffffff;
+const WIN_BAR: u32 = 0xf1f5fb;
+const WIN_LINE: u32 = 0xd8e1ee;
+pub const TERM_BG: u32 = 0xfcfdff;
+/// 浅色主题下压在壁纸上的分隔线 / 悬停底色
+pub const HAIRLINE: u32 = 0xdbe3ef;
 
 const WIN_W: u32 = 748;
 const WIN_H: u32 = 546;
@@ -1483,7 +1486,7 @@ pub fn draw_sidebar() {
             rounded_rect_alpha(SIDE_X as i32, y as i32, TILE, TILE, 12, ACCENT, 48);
             rounded_rect(SIDE_X as i32 - 7, (y + 13) as i32, 3, 20, 2, ACCENT);
         } else if hover {
-            rounded_rect_alpha(SIDE_X as i32, y as i32, TILE, TILE, 12, 0xffffff, 26);
+            rounded_rect_alpha(SIDE_X as i32, y as i32, TILE, TILE, 12, ACCENT, 26);
         }
         let fg = if active {
             TEXT
@@ -1493,7 +1496,7 @@ pub fn draw_sidebar() {
             TEXT2
         };
         if i == 4 {
-            draw_text_ui(SIDE_X + 8, y + 12, "Xn", if active { 0x9ecbff } else { fg });
+            draw_text_ui(SIDE_X + 8, y + 12, "Xn", if active { ACCENT } else { fg });
         } else if i == 5 {
             draw_icon(
                 SIDE_X + (TILE - 28) / 2,
@@ -1605,43 +1608,28 @@ pub fn cache_wall(ex3_short: &str) {
         let c = lerp(bg_top, bg_bot, i * i, span);
         fill_rect(0, i * band_h, W, band_h, c);
     }
-    glow_rect(620, 30, 420, 300, glow1, 14);
-    glow_rect(60, 430, 380, 280, glow2, 12);
+    glow_rect(620, 30, 420, 300, glow1, 26);
+    glow_rect(60, 430, 380, 280, glow2, 20);
 
-    // 星野：一颗种子一路 LCG，每次开机同一片星空（不闪、不占运行开销）
-    let mut seed: u32 = 0x2f6b_1a7d;
-    let mut i = 0u32;
-    while i < 260 {
-        seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
-        let sx = (seed >> 8) % W;
-        seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
-        let sy = 38 + (seed >> 8) % (H - 100);
-        let bright = ((seed >> 20) & 0x3f) as u32 + 40;
-        // 亮度越低越偏冷蓝，亮星偏白
-        let c = if bright > 80 {
-            0xdfe9ff
-        } else if bright > 60 {
-            0x9fb4d8
-        } else {
-            0x5d6c88
-        };
-        fill_rect(sx, sy, 1, 1, c);
-        // 少量亮星给个十字星芒，别整片都是点
-        if bright > 86 {
-            fill_rect(sx.saturating_sub(2), sy, 5, 1, 0x8296bb);
-            fill_rect(sx, sy.saturating_sub(2), 1, 5, 0x8296bb);
+    // 浅色壁纸不铺星野：改成极淡的点阵，给纯色底一点纸面纹理
+    let mut gy = 44u32;
+    while gy < H - 60 {
+        let mut gx = 8u32;
+        while gx < W {
+            fill_rect(gx, gy, 1, 1, 0xd7e2f1);
+            gx += 24;
         }
-        i += 1;
+        gy += 24;
     }
     // 三团大光晕，玻璃叠上去才有"雾里透光"
-    glow_rect(760, 120, 300, 260, 0x6fa8ff, 10);
-    glow_rect(180, 90, 260, 220, 0x3f6fd0, 9);
+    glow_rect(760, 120, 300, 260, 0xc9dcff, 16);
+    glow_rect(180, 90, 260, 220, 0xdfe9fb, 14);
 
     build_blur();
 
     // 顶栏
     fill_rect(0, 0, W, 36, TOPBAR);
-    fill_rect(0, 36, W, 1, 0x26292f);
+    fill_rect(0, 36, W, 1, HAIRLINE);
     let mut hx = draw_text_ui(16, 10, "Aster", TEXT) + 10;
     hx = draw_text_ui(hx, 10, "星芒", TEXT2) + 14;
     draw_text_ui(hx, 11, crate::version::TAG_ARCH, DIM);
@@ -1650,15 +1638,15 @@ pub fn cache_wall(ex3_short: &str) {
     draw_text_ui(W - text_len_ui(ex3_short) - 16, 11, ex3_short, OK);
 
     // 底栏 dock：半透明圆角条，只画底板，内容留给动态层
-    rounded_rect_alpha(16, DOCK_Y as i32, 476, DOCK_H, 14, 0x0c0e12, 238);
-    rounded_rect_alpha(16, DOCK_Y as i32, 476, DOCK_H, 14, 0xffffff, 16);
-    fill_rect(26, DOCK_Y + 1, 456, 1, 0x3d424a);
+    rounded_rect_alpha(16, DOCK_Y as i32, 476, DOCK_H, 14, 0x1b2432, 20);
+    rounded_rect_alpha(17, (DOCK_Y + 1) as i32, 474, DOCK_H - 1, 13, 0xffffff, 236);
+    fill_rect(26, DOCK_Y + 1, 456, 1, 0xffffff);
 
     // 开始按钮
-    circle(40, (DOCK_Y + 23) as i32, 11, ACCENT, 58);
-    draw_text_ui(36, DOCK_Y + 11, "A", TEXT);
-    draw_text_ui(60, DOCK_Y + 15, "开始", TEXT2);
-    fill_rect(104, DOCK_Y + 12, 1, 22, 0x2a2e35);
+    circle(40, (DOCK_Y + 23) as i32, 11, ACCENT, 255);
+    draw_text_ui(36, DOCK_Y + 11, "A", 0xffffff);
+    draw_text_ui(60, DOCK_Y + 15, "开始", TEXT);
+    fill_rect(104, DOCK_Y + 12, 1, 22, HAIRLINE);
 
     // 窗口格子由 draw_dock_items() 每帧画（打开/最小化状态会变）
 
@@ -2000,17 +1988,17 @@ fn draw_dock_items() {
         let h = DOCK_H - 16;
         let focused = unsafe { FOCUS } == i && st == 1;
         if st == 2 {
-            rounded_rect(x0 as i32, y0 as i32, DOCK_CHIP_W, h, 8, 0x191c21);
-            frame_rect(x0, y0, DOCK_CHIP_W, h, 0x2b3038);
+            rounded_rect(x0 as i32, y0 as i32, DOCK_CHIP_W, h, 8, 0xe2eaf6);
+            frame_rect(x0, y0, DOCK_CHIP_W, h, 0xd3dded);
         } else if focused {
-            rounded_rect(x0 as i32, y0 as i32, DOCK_CHIP_W, h, 8, 0x22304a);
+            rounded_rect(x0 as i32, y0 as i32, DOCK_CHIP_W, h, 8, 0xd9e6fc);
             frame_rect(x0, y0, DOCK_CHIP_W, h, ACCENT);
         } else {
-            rounded_rect(x0 as i32, y0 as i32, DOCK_CHIP_W, h, 8, 0x2a2f37);
-            frame_rect(x0, y0, DOCK_CHIP_W, h, 0x3a3f47);
+            rounded_rect(x0 as i32, y0 as i32, DOCK_CHIP_W, h, 8, 0xe8eef6);
+            frame_rect(x0, y0, DOCK_CHIP_W, h, 0xd8e1ee);
         }
         let t = ["终端", "设置", "网络", "网页"][i];
-        let fg = if st == 2 { DIM } else if focused { TEXT } else { TEXT2 };
+        let fg = if st == 2 { TEXT2 } else if focused { TEXT } else { TEXT2 };
         let wi = [
             crate::icons::IC_TERMINAL,
             crate::icons::IC_GEAR,
@@ -2030,14 +2018,14 @@ fn draw_dock_items() {
     let h = DOCK_H - 16;
     let on = crate::appwin::is_open();
     if on {
-        rounded_rect(x0 as i32, y0 as i32, DOCK_CHIP_W, h, 8, 0x22304a);
+        rounded_rect(x0 as i32, y0 as i32, DOCK_CHIP_W, h, 8, 0xd9e6fc);
         frame_rect(x0, y0, DOCK_CHIP_W, h, ACCENT);
     } else {
-        rounded_rect(x0 as i32, y0 as i32, DOCK_CHIP_W, h, 8, 0x2a2f37);
-        frame_rect(x0, y0, DOCK_CHIP_W, h, 0x3a3f47);
+        rounded_rect(x0 as i32, y0 as i32, DOCK_CHIP_W, h, 8, 0xe8eef6);
+        frame_rect(x0, y0, DOCK_CHIP_W, h, 0xd8e1ee);
     }
     let fg2 = if on { TEXT } else { TEXT2 };
-    draw_text_ui(x0 + 10, y0 + (h - 16) / 2, "Xn", if on { 0x9ecbff } else { fg2 });
+    draw_text_ui(x0 + 10, y0 + (h - 16) / 2, "Xn", if on { 0x2f6bed } else { fg2 });
     draw_text_ui(x0 + 34, y0 + (h - 16) / 2, "星语", fg2);
 }
 
@@ -2435,7 +2423,7 @@ fn draw_title(i: usize, w: Win, active: bool, title: &str) {
     } else {
         title
     };
-    let bar = if active { WIN_BAR } else { 0x262a31 };
+    let bar = if active { WIN_BAR } else { 0xeff3f9 };
     rounded_rect(w.x + 1, w.y + 1, w.w - 2, TITLE_H as u32, 13, bar);
     fill_rect((w.x + 3) as u32, (w.y + 24) as u32, w.w - 6, 20, bar);
     // 窗口上沿一道极淡高光：玻璃感来自这道边缘，不靠渐变堆出来。
@@ -2447,7 +2435,7 @@ fn draw_title(i: usize, w: Win, active: bool, title: &str) {
         (w.y + TITLE_H as i32 - 1) as u32,
         w.w - 2,
         1,
-        if active { 0x4a72b0 } else { WIN_LINE },
+        if active { 0x9dc0ff } else { WIN_LINE },
     );
     if active {
         fill_rect(
@@ -2471,7 +2459,7 @@ fn draw_title(i: usize, w: Win, active: bool, title: &str) {
         (w.y + 11) as u32,
         wi,
         20,
-        if active { 0xdfe4ea } else { 0x7d848d },
+        if active { 0x1b2432 } else { 0x7a8698 },
         255,
     );
 
@@ -2516,6 +2504,8 @@ fn draw_body(i: usize, w: Win) {
 
 fn draw_term_status(w: Win) {
     let sy = (w.y + w.h as i32 - 25) as u32;
+    // 状态行每帧都在变，先铺一块底再写字，否则浅底上会叠出重影
+    fill_rect((w.x + 8) as u32, sy - 3, w.w - 16, 16, WIN_BG);
     let (tasks, kernel_kb) = unsafe { (LAST_TASKS, LAST_KB) };
     let lx = (w.x + 18) as u32;
     draw_text_ui(lx, sy, "任务 ", DIM);
@@ -2565,7 +2555,7 @@ fn draw_sys_body_old(w: Win) {
     y += 24;
     kv(x, y, "信任", "EX3 已校验", OK);
     let by = (w.y + w.h as i32 - 34) as u32;
-    fill_rect(x, by - 12, w.w - 36, 1, 0x33373e);
+    fill_rect(x, by - 12, w.w - 36, 1, 0xe6ecf4);
     draw_text_ui(x, by, "AsterFS · virtio-blk", DIM);
 }
 
@@ -2705,9 +2695,9 @@ fn term_patch() {
 
 fn term_guard(x: u32, y: u32, w: u32) {
     let ph = crate::term::ROWS as u32 * crate::term::LH + 16;
-    rounded_rect(x as i32 - 6, y as i32 - 6, w + 8, ph + 8, 12, 0x191b1f);
+    rounded_rect(x as i32 - 6, y as i32 - 6, w + 8, ph + 8, 12, 0xe6edf6);
     rounded_rect(x as i32 - 4, y as i32 - 4, w, ph, 10, TERM_BG);
-    fill_rect(x - 2, y - 4, w - 6, 1, 0x24272c);
+    fill_rect(x - 2, y - 4, w - 6, 1, 0xffffff);
     crate::term::render(x, y);
 }
 
@@ -2825,11 +2815,11 @@ pub fn draw_desktop(
 
     let lamp_y = (DOCK_Y + 23) as i32;
     let disk = crate::blk::available() && crate::afs::super_block().is_some();
-    circle((W - 312) as i32, lamp_y, 4, if disk { OK } else { 0x454b52 }, 255);
+    circle((W - 312) as i32, lamp_y, 4, if disk { OK } else { 0xcbd5e3 }, 255);
     draw_text_ui(W - 300, DOCK_Y + 15, "磁盘", if disk { TEXT2 } else { DIM });
-    circle((W - 232) as i32, lamp_y, 4, if kb { OK } else { 0x454b52 }, 255);
+    circle((W - 232) as i32, lamp_y, 4, if kb { OK } else { 0xcbd5e3 }, 255);
     draw_text_ui(W - 220, DOCK_Y + 15, "键盘", if kb { TEXT2 } else { DIM });
-    circle((W - 152) as i32, lamp_y, 4, if net { OK } else { 0x454b52 }, 255);
+    circle((W - 152) as i32, lamp_y, 4, if net { OK } else { 0xcbd5e3 }, 255);
     draw_text_ui(W - 140, DOCK_Y + 15, "网络", if net { TEXT2 } else { DIM });
 
     let (cbuf, clen) = match crate::rtc::hm() {

@@ -1531,7 +1531,7 @@ pub fn run() -> ! {
                     crate::fb::fill_rect(
                         (crate::fb::width() / 2 - 328) as u32,
                         (crate::fb::height() / 2 - 208) as u32,
-                        656, 416, 0x1d1f24,
+                        656, 416, 0xf7f9fd,
                     );
                     println!("  [CV] 隐藏（{} 条命令，丢弃 {}）", nc, dropped);
                 }

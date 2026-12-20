@@ -41,29 +41,29 @@ fn farewell(msg: &str, accent: u32) {
     // 三段压暗，让屏幕有个"呼吸"的收尾，而不是瞬间黑掉
     for step in 0..3 {
         let a = 60 + step * 60;
-        crate::fb::blend_rect(0, 0, w, h, 0x000000, a.min(200));
+        crate::fb::blend_rect(0, 0, w, h, 0x1b2432, a.min(90));
         crate::fb::present();
         spin_ms(90);
     }
-    crate::fb::fill_rect(0, 0, w, h, 0x0a0c10);
+    crate::fb::fill_rect(0, 0, w, h, 0xf7f9fd);
     // 一圈细环 + 中间的字，颜色沿用系统强调色
     let cx = w as i32 / 2;
     let cy = h as i32 / 2 - 40;
     crate::fb::circle(cx, cy, 30, accent, 26);
     crate::fb::circle(cx, cy, 28, accent, 60);
-    crate::fb::circle(cx, cy, 4, 0xffffff, 200);
+    crate::fb::circle(cx, cy, 4, 0x2f6bed, 255);
     let tw = crate::fb::text_len_ui(msg);
-    crate::fb::draw_text_ui((w - tw) / 2, (cy + 60) as u32, msg, 0xd8dce3);
+    crate::fb::draw_text_ui((w - tw) / 2, (cy + 60) as u32, msg, 0x1b2432);
     let sub = "ASTER · 无定工作室";
     let sw = crate::fb::text_len_ui(sub);
-    crate::fb::draw_text_ui((w - sw) / 2, (cy + 84) as u32, sub, 0x5a6270);
+    crate::fb::draw_text_ui((w - sw) / 2, (cy + 84) as u32, sub, 0x7a8698);
     crate::fb::present();
     spin_ms(600);
 }
 
 pub fn poweroff() -> ! {
     crate::println!("[POWER] 关机（PSCI SYSTEM_OFF）");
-    farewell("正在关机", 0x6aa0ff);
+    farewell("正在关机", 0x2f6bed);
     let _ = psci(SYS_OFF);
     crate::println!("[POWER] 固件没接受 SYSTEM_OFF，停在原地");
     loop {
@@ -73,7 +73,7 @@ pub fn poweroff() -> ! {
 
 pub fn reboot() -> ! {
     crate::println!("[POWER] 重启（PSCI SYSTEM_RESET）");
-    farewell("正在重启", 0xffc14d);
+    farewell("正在重启", 0xb3770f);
     let _ = psci(SYS_RESET);
     crate::println!("[POWER] 固件没接受 SYSTEM_RESET，停在原地");
     loop {

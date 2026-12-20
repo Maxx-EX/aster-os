@@ -170,30 +170,30 @@ pub fn draw_if_open() {
     }
     let (px, py) = panel_pos();
     // 面板背景 + 细边：和窗口同一套色板
-    fb::rounded_rect_alpha(px as i32 - 6, py as i32 - 6, PANEL_W + 12, PANEL_H + 12, 12, 0x1a1d22, 232);
-    fb::rounded_rect(px as i32, py as i32, PANEL_W, PANEL_H, 10, 0x232830);
-    fb::frame_rect(px, py, PANEL_W, PANEL_H, 0x3a3f47);
+    fb::rounded_rect_alpha(px as i32 - 6, py as i32 - 6, PANEL_W + 12, PANEL_H + 12, 12, 0x1b2432, 18);
+    fb::rounded_rect(px as i32, py as i32, PANEL_W, PANEL_H, 10, 0xf7fafd);
+    fb::frame_rect(px, py, PANEL_W, PANEL_H, 0xd8e1ee);
     for i in 0..CHIPS.len() {
         let (x, y, w) = chip_rect(i);
-        fb::rounded_rect(x as i32, y as i32, w, CHIP_H, 5, 0x2b3542);
-        fb::frame_rect(x, y, w, CHIP_H, 0x3d4a5c);
+        fb::rounded_rect(x as i32, y as i32, w, CHIP_H, 5, 0xe4ebf5);
+        fb::frame_rect(x, y, w, CHIP_H, 0xd3dded);
         let tw = fb::text_len_ui(CHIPS[i]);
-        fb::draw_text_ui(x + (w - tw) / 2, y + 4, CHIPS[i], 0x8fb6f0);
+        fb::draw_text_ui(x + (w - tw) / 2, y + 4, CHIPS[i], 0x2f6bed);
     }
-    fb::draw_text_ui(px + 12, py + 9, "TOUCH KEYBOARD", 0x9aa1a9);
-    fb::draw_text_ui(px + PANEL_W - 58, py + 9, "ASCII", 0x6a7179);
+    fb::draw_text_ui(px + 12, py + 9, "TOUCH KEYBOARD", 0x4f5d73);
+    fb::draw_text_ui(px + PANEL_W - 58, py + 9, "ASCII", 0x7a8698);
 
     let r = rows();
     for (i, row) in r.iter().enumerate() {
         for (j, (code, label)) in row.iter().enumerate() {
             let (x, y, w) = key_rect(i, j, row);
             let special = *code >= 0xF4;
-            fb::rounded_rect(x as i32, y as i32, w, KEY_H, 6, if special { 0x333a45 } else { 0x2b3038 });
-            fb::frame_rect(x, y, w, KEY_H, 0x3a3f47);
+            fb::rounded_rect(x as i32, y as i32, w, KEY_H, 6, if special { 0xe2eaf6 } else { 0xffffff });
+            fb::frame_rect(x, y, w, KEY_H, 0xd8e1ee);
             let tw = fb::text_len_ui(label);
             let tx = x + (w.saturating_sub(tw)) / 2;
             let ty = y + 9;
-            fb::draw_text_ui(tx, ty, label, if special { 0xd9a441 } else { 0xdadde2 });
+            fb::draw_text_ui(tx, ty, label, if special { 0xb3770f } else { 0x1b2432 });
         }
     }
 }

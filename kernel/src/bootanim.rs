@@ -139,8 +139,8 @@ fn grad(top: u32, bot: u32, y: i32, y0: i32, h: i32) -> u32 {
 }
 
 fn base_layer(w: u32, h: u32) {
-    fb::fill_rect(0, 0, w, h, 0x000000);
-    fb::vgrad(0, 0, w, h, 0x080b10, 0x121419);
+    fb::fill_rect(0, 0, w, h, 0xf7f9fd);
+    fb::vgrad(0, 0, w, h, 0xfbfdff, 0xe9f0fa);
 }
 
 /// 画某一时刻的画面（el 毫秒）。play 和 bootframe 共用这一份，保证两者一致
@@ -153,14 +153,14 @@ fn frame(el: i32, w: u32, h: u32, cx: i32, cy: i32, bs: i32) {
         by as u32,
         bs as u32,
         bs as u32,
-        grad(0x080b10, 0x121419, by, by, bs),
-        grad(0x080b10, 0x121419, by + bs, by, bs),
+        grad(0xfbfdff, 0xe9f0fa, by, 0, h as i32),
+        grad(0xfbfdff, 0xe9f0fa, by + bs, 0, h as i32),
     );
     // 贴身一小团光雾，随动画轻微呼吸
     let pulse = sin_deg(el * 180 / 2400) + 1000;
     let pa = (6 + pulse * 5 / 2000) as u32;
-    fb::circle(cx, cy, 64, 0x456fb0, pa);
-    fb::circle(cx, cy, 40, 0x5a86c8, pa + 6);
+    fb::circle(cx, cy, 64, 0x2f6bed, pa);
+    fb::circle(cx, cy, 40, 0x5b8cf5, pa + 6);
 
     // 六个尖依次生长；生长中尖端带一个光点当"笔尖"，长完后光点收掉
     let mut k = 0;
@@ -174,8 +174,8 @@ fn frame(el: i32, w: u32, h: u32, cx: i32, cy: i32, bs: i32) {
             if t_k < 950 && rk > 10 {
                 let tipx = cx + rk * cos_deg(ang) / 1000;
                 let tipy = cy + rk * sin_deg(ang) / 1000;
-                fb::circle(tipx, tipy, 5, 0x9dc0ff, 46);
-                fb::circle(tipx, tipy, 2, 0xffffff, 215);
+                fb::circle(tipx, tipy, 5, 0x2f6bed, 46);
+                fb::circle(tipx, tipy, 2, 0xffffff, 235);
             }
         }
         k += 1;
@@ -183,14 +183,14 @@ fn frame(el: i32, w: u32, h: u32, cx: i32, cy: i32, bs: i32) {
 
     // 中心光核
     let core = if el < 200 { (el * 5 / 200).max(1) } else { 5 };
-    fb::circle(cx, cy, (core + 26) as u32, 0x9dc0ff, 22);
-    fb::circle(cx, cy, (core + 10) as u32, 0xcfdfff, 105);
-    fb::circle(cx, cy, core as u32, 0xffffff, 245);
+    fb::circle(cx, cy, (core + 26) as u32, 0x2f6bed, 22);
+    fb::circle(cx, cy, (core + 10) as u32, 0x9dc0ff, 150);
+    fb::circle(cx, cy, core as u32, 0x2f6bed, 255);
 
     // 最后 200ms 让背景逐渐融到桌面色，切换时不硬跳
     if el > 2200 {
         let fa = ((el - 2200).clamp(0, 200) * 200 / 200) as u32;
-        fb::blend_rect(0, 0, w, h, 0x1a1d22, fa);
+        fb::blend_rect(0, 0, w, h, 0xf7f9fd, fa);
     }
 
     // 收尾：六瓣各自沿自己的方向抽出去，同时缩短、淡出 —— 比整体放大更像"散开"
@@ -215,22 +215,22 @@ fn frame(el: i32, w: u32, h: u32, cx: i32, cy: i32, bs: i32) {
     if t_a1 > 3 {
         let up = (8 * (255 - t_a1) / 255) as i32;
         let ty = (h as i32 - 150 + up) as u32;
-        let bg1 = grad(0x080b10, 0x121419, ty as i32, 0, h as i32);
+        let bg1 = grad(0xfbfdff, 0xe9f0fa, ty as i32, 0, h as i32);
         let name = "Aster";
         let tw = fb::text_len(name, 2);
         let tx = (w - tw) / 2;
-        fb::draw_text(tx, ty, name, mix(bg1, 0xf4f7ff, t_a1), 2);
+        fb::draw_text(tx, ty, name, mix(bg1, 0x1b2432, t_a1), 2);
 
         let sub = "星 芒 · 原 创 内 核 · A R M 6 4";
         let sw = fb::text_len_ui(sub);
         let sx = (w - sw) / 2;
-        let bg2 = grad(0x080b10, 0x121419, (ty + 44) as i32, 0, h as i32);
-        fb::draw_text_ui(sx, ty + 44, sub, mix(bg2, 0xaab6c8, t_a2 * 7 / 10));
+        let bg2 = grad(0xfbfdff, 0xe9f0fa, (ty + 44) as i32, 0, h as i32);
+        fb::draw_text_ui(sx, ty + 44, sub, mix(bg2, 0x6b7789, t_a2 * 7 / 10));
     }
 
     if el > 2280 {
         let k = ((el - 2280) * 255 / 120).min(255) as u32;
-        fb::blend_rect(0, 0, w, h, 0x1a1d22, k);
+        fb::blend_rect(0, 0, w, h, 0xf7f9fd, k);
     }
 }
 
@@ -287,6 +287,6 @@ pub fn play() {
         fb::present();
         next_frame = timer::now_ms().saturating_add(16);
     }
-    fb::fill_rect(0, 0, w, h, 0x1a1d22);
+    fb::fill_rect(0, 0, w, h, 0xf7f9fd);
     fb::present();
 }

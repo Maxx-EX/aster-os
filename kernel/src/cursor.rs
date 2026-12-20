@@ -98,16 +98,16 @@ fn glow() {
                     let d2 = (dx * dx + dy * dy) as f32;
                     if d2 < r2max {
                         let t = 1.0 - d2 / r2max;
-                        let a = (t * t * 0.85 * 255.0) as u32;
+                        let a = (t * t * 0.55 * 255.0) as u32;
                         if a > 2 {
                             let base = fb::read_px(x as u32, y as u32);
                             let br = (base >> 16) & 0xff;
                             let bg = (base >> 8) & 0xff;
                             let bb = base & 0xff;
-                            // 冷色光：偏青蓝（78,150,220），叠在背景上做加色混合
-                            let nr = (br + ((78u32 * a) / 255)).min(255);
-                            let ng = (bg + ((150u32 * a) / 255)).min(255);
-                            let nb = (bb + ((220u32 * a) / 255)).min(255);
+                            // 浅色主题：光晕改成冷色淡影（减色），加色白圈在白底上会糊成一团
+                            let nr = br.saturating_sub((70u32 * a) / 255);
+                            let ng = bg.saturating_sub((46u32 * a) / 255);
+                            let nb = bb.saturating_sub((14u32 * a) / 255);
                             fb::write_px(x as u32, y as u32, (nr << 16) | (ng << 8) | nb);
                         }
                     }
@@ -136,9 +136,9 @@ fn paint() {
                     continue;
                 }
                 if er & bit != 0 {
-                    fb::write_px(x as u32, y as u32, 0x0a0e14);
+                    fb::write_px(x as u32, y as u32, 0x2a3444);
                 } else if fr & bit != 0 {
-                    fb::write_px(x as u32, y as u32, 0xf2f6ff);
+                    fb::write_px(x as u32, y as u32, 0xffffff);
                 }
             }
         }
@@ -156,7 +156,7 @@ fn paint() {
                 let x = X + dx;
                 let y = Y + dy;
                 if inside(x, y) {
-                    let c = if d2 <= 1 { 0xffffff } else { 0x0b1220 };
+                    let c = if d2 <= 1 { 0x2f6bed } else { 0xffffff };
                     fb::write_px(x as u32, y as u32, c);
                 }
             }

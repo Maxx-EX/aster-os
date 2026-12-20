@@ -10,13 +10,13 @@
 // 里的用户态故障分支），一张全屏红字反而会挡住还活着的窗口。
 use crate::fb;
 
-const C_BG: u32 = 0x120609;
-const C_BG2: u32 = 0x2A0D10;
-const C_BAND: u32 = 0xD93A3F;
-const C_TXT: u32 = 0xF4EAE6;
-const C_DIM: u32 = 0x9A8683;
-const C_ACC: u32 = 0xFF7A7A;
-const C_LINE: u32 = 0x3E2224;
+const C_BG: u32 = 0xfff6f5;
+const C_BG2: u32 = 0xffe9e6;
+const C_BAND: u32 = 0xD0342F;
+const C_TXT: u32 = 0x2b1a1a;
+const C_DIM: u32 = 0x7b6a68;
+const C_ACC: u32 = 0xC02a26;
+const C_LINE: u32 = 0xeccfcc;
 
 /// 64 位值写成 `0x0000_0000_0000_0000` 的定宽形式（ASCII，定长 18）
 fn hex64(v: u64, buf: &mut [u8; 18]) {

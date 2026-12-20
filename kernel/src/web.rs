@@ -519,23 +519,23 @@ pub fn draw(x: u32, y: u32, w: u32, h: u32) {
     }
 
     // 地址栏：[首页] 地址 网址 …… 标题 ●就绪
-    fb::fill_rect(x + 8, y + 3, w - 16, 1, 0x2a2f37);
+    fb::fill_rect(x + 8, y + 3, w - 16, 1, 0xe8eef6);
     let back_x = x + 10;
     let back_on = can_back();
     fb::draw_text_ui(back_x, y + 9, "< 后退", if back_on { fb::ACCENT } else { fb::DIM });
     let home_x = x + 58;
     fb::draw_text_ui(home_x, y + 9, "首页", fb::ACCENT);
-    fb::fill_rect(home_x + 40, y + 7, 1, 16, 0x2a2f37);
+    fb::fill_rect(home_x + 40, y + 7, 1, 16, 0xe8eef6);
     let u = url_str();
     fb::draw_text_ui(home_x + 48, y + 9, "地址 ", fb::DIM);
     let ulen = home_x + 48 + fb::text_len_ui("地址 ");
     unsafe {
         if EDITING {
             let b = core::str::from_utf8(&BUF[..BLEN]).unwrap_or("");
-            fb::fill_rect(ulen - 2, y + 5, (w - (ulen - x) - 90).min(600), 22, 0x1b2430);
+            fb::fill_rect(ulen - 2, y + 5, (w - (ulen - x) - 90).min(600), 22, 0xeef3fa);
             if SEL && BLEN > 0 {
                 // 全选态：整条地址铺一层选中色，和 PC 浏览器点地址栏一致
-                fb::fill_rect(ulen, y + 7, fb::text_len_ui(b) + 2, 18, 0x2f5d86);
+                fb::fill_rect(ulen, y + 7, fb::text_len_ui(b) + 2, 18, 0xcfe0ff);
             }
             fb::draw_text_ui(ulen + 2, y + 9, b, fb::TEXT);
             let cx = ulen + 2 + fb::text_len_ui(b);
@@ -565,7 +565,7 @@ pub fn draw(x: u32, y: u32, w: u32, h: u32) {
             fb::draw_text_ui(tx, y + 9, t, fb::ACCENT);
         }
     }
-    fb::fill_rect(x + 8, y + bar_h - 4, w - 16, 1, 0x24272c);
+    fb::fill_rect(x + 8, y + bar_h - 4, w - 16, 1, 0xe5ebf3);
 
     // 内容
     let cy = y + bar_h;
@@ -612,7 +612,7 @@ pub fn draw(x: u32, y: u32, w: u32, h: u32) {
                 fb::draw_text(lx, yy as u32 + 2, s, fb::TEXT, 1);
             }
             7 => {
-                fb::fill_rect(x + 16, yy as u32 + 6, w - 40, 1, 0x333941);
+                fb::fill_rect(x + 16, yy as u32 + 6, w - 40, 1, 0xdde5f0);
             }
             9 => {
                 let name = line_href(&l);
@@ -640,7 +640,7 @@ pub fn draw(x: u32, y: u32, w: u32, h: u32) {
                 fb::draw_text(lx, yy as u32 + 2, s, color, 1);
                 // 表头行压一条细线，正文行只靠对齐说话
                 if l.kind == 11 {
-                    fb::fill_rect(x + 16, yy as u32 + 21, w - 40, 1, 0x333941);
+                    fb::fill_rect(x + 16, yy as u32 + 21, w - 40, 1, 0xdde5f0);
                 }
                 if l.kind == 4 {
                     // 链接下划线
@@ -658,7 +658,7 @@ pub fn draw(x: u32, y: u32, w: u32, h: u32) {
     if unsafe { TOTAL } > ch {
         let track_w = 4u32;
         let track_x = x + w - track_w - 4;
-        fb::rounded_rect(track_x as i32, (cy + 4) as i32, track_w, ch - 8, 2, 0x1c2026);
+        fb::rounded_rect(track_x as i32, (cy + 4) as i32, track_w, ch - 8, 2, 0xccd8e6);
         let maxv = max_scroll().max(1) as u32;
         let total = unsafe { TOTAL };
         let th = ((ch as u64 * ch as u64 / total.max(1) as u64) as u32 + 18)

@@ -190,7 +190,7 @@ fn draw_text_layer() {
                 continue;
             }
             let s = core::str::from_utf8(&buf[..n]).unwrap_or("");
-            let color = if c == 0 { 0xdadde2 } else { c };
+            let color = if c == 0 { 0x1b2432 } else { c };
             crate::fb::draw_text_ui((bx + tx) as u32, (by + ty) as u32, s, color);
         }
     }
@@ -421,15 +421,15 @@ pub fn compose() {
     let ww = cw + BORDER * 2;
     let hh = ch + TITLE_H + BORDER;
     crate::fb::drop_shadow(wx() - 6, wy() - 6, (ww + 12) as u32, (hh + 12) as u32, 12);
-    crate::fb::rounded_rect(wx(), wy(), ww as u32, hh as u32, 12, 0x191c22);
+    crate::fb::rounded_rect(wx(), wy(), ww as u32, hh as u32, 12, 0xffffff);
     // 标题栏
-    crate::fb::rounded_rect(wx(), wy(), ww as u32, TITLE_H as u32, 10, 0x20242c);
+    crate::fb::rounded_rect(wx(), wy(), ww as u32, TITLE_H as u32, 10, 0xf1f5fb);
     let t = unsafe { core::str::from_utf8(&TITLE[..TLEN]).unwrap_or("app") };
-    crate::fb::draw_text_ui((wx() + 12) as u32, (wy() + 6) as u32, t, 0xdadde2);
+    crate::fb::draw_text_ui((wx() + 12) as u32, (wy() + 6) as u32, t, 0x1b2432);
     // 关闭圆点
-    crate::fb::circle(wx() + ww - 20, wy() + TITLE_H / 2, 6, 0xe2705f, 255);
+    crate::fb::circle(wx() + ww - 20, wy() + TITLE_H / 2, 6, 0xd0342f, 255);
     // 外框（把用户帧的边压住，避免溢出）
-    crate::fb::frame_rect((wx() + BORDER - 1) as u32, (wy() + TITLE_H + BORDER - 1) as u32, (cw + 2) as u32, (ch + 2) as u32, 0x2e333a);
+    crate::fb::frame_rect((wx() + BORDER - 1) as u32, (wy() + TITLE_H + BORDER - 1) as u32, (cw + 2) as u32, (ch + 2) as u32, 0xe5ebf4);
     blit(); // 外层 ui::redraw 随后会统一 fb::present()
     draw_text_layer();
 }
