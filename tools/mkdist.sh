@@ -26,7 +26,9 @@ make img
 make sdcard
 cp "$B/kernel8.img" "$B/kernel8-rpi3.img"
 # 树莓派的纯引导器（无内嵌内核）单独留一份：boot 分区只放它，内核在 AsterFS 分区
-[ -f "$B/aster-boot-disk.elf" ] && "$CROSS-objcopy" -O binary "$B/aster-boot-disk.elf" "$B/aster-boot-rpi3.bin" 2>/dev/null || true
+make BOARD=rpi3 rpi3-boot-disk
+"$CROSS-objcopy" -O binary "$B/aster-boot-rpi3-disk.elf" "$B/aster-boot-rpi3.bin"
+"$CROSS-objcopy" -O binary "$B/aster-boot-rpi3-disk.elf" "$B/aster-boot-rpi3-disk.bin"
 
 # 3) 恢复 virt 版 ELF，供 QEMU -kernel 与 ISO 使用
 make image

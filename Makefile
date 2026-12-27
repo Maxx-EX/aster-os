@@ -953,11 +953,6 @@ rpi3: img
 	@$(CROSS)-objcopy -O binary $(B)/aster-boot-rpi3-disk.elf $(B)/kernel8.img
 	@echo "生成 $(B)/kernel8.img（Raspberry Pi 3B）"
 
-# 树莓派的"纯引导"变体：不内嵌内核，内核从 SD 的 AsterFS 分区读
-rpi3-boot-disk: $(BOOT_OBJ) $(B)/boot.ld
-	$(CROSS)-ld -T $(B)/boot.ld -o $(B)/aster-boot-rpi3-disk.elf $(BOOT_OBJ)
-	@echo "[BUILD] boot(rpi3, disk-only) elf: $$(stat -c%s $(B)/aster-boot-rpi3-disk.elf) bytes"
-
 # 在没有树莓派 4 机型的环境里，用 QEMU 的 raspi3b 跑同一套驱动。
 # 会先构建 1GiB MBR+FAT32+AsterFS SD 镜像，再用串口启动。
 run-rpi3: img sdcard
