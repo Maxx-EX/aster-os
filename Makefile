@@ -42,10 +42,10 @@ CFLAGS := -O2 -ffreestanding -fno-builtin -fno-stack-protector -nostdlib \
 
 BOOT_C   := boot/main.c boot/uart.c boot/sha256.c boot/verify.c boot/timer.c \
             boot/image.c boot/flash.c boot/shell.c boot/mem.c \
-            boot/blk.c boot/afsro.c
+            boot/blk.c boot/sd.c boot/afsro.c
 BOOT_OBJ := $(patsubst boot/%.c,$(B)/obj/%.o,$(BOOT_C)) $(B)/obj/start.o
 
-.PHONY: all image kernel sign boot boot-disk run run-sock run-disk img test test-xing test-diskboot test-elf test-fault clean rpi4 rpi3 sdcard flash-gui flash-list dist info user
+.PHONY: all image kernel sign boot boot-disk run run-sock run-disk img test test-xing test-diskboot test-elf test-fault clean rpi4 rpi3 rpi3-boot-disk sdcard flash-gui flash-list dist info user
 
 all: image
 
@@ -689,7 +689,7 @@ test-diskboot: image img boot-disk
 	    -device loader,file=$(BOOT_ELF_DISK),cpu-num=0 > $(B)/test-diskboot.log 2>&1 || true
 	@printf '\n[diskboot] '
 	@grep -qF "本引导器不内嵌内核" $(B)/test-diskboot.log && echo "ok  引导器不内嵌内核" || (echo "FAIL 引导器还内嵌着内核"; exit 1)
-	@grep -qE "从磁盘读内核（分段拼接）  [0-9]+ bytes" $(B)/test-diskboot.log && echo "ok  分段读出 622432 字节" || (echo "FAIL 分段拼接长度不对"; exit 1)
+	@grep -qE "从磁盘读内核（分段拼接）  [0-9]+ bytes" $(B)/test-diskboot.log && echo "ok  分段读出全部 kernel.* 字节" || (echo "FAIL 分段拼接长度不对"; exit 1)
 	@grep -qF "信任根：磁盘 manifest.txt" $(B)/test-diskboot.log && echo "ok  信任根来自磁盘清单" || (echo "FAIL 没用磁盘清单"; exit 1)
 	@grep -qF "从磁盘镜像启动" $(B)/test-diskboot.log && echo "ok  从盘上镜像启动" || (echo "FAIL 没走盘上镜像"; exit 1)
 	@grep -qF "EX3-5994491FACE50680-CF53DC009337BDCD : PASS" $(B)/test-diskboot.log && echo "ok  内核侧 EX3 复算通过" || (echo "FAIL 内核侧 EX3 不符"; exit 1)
@@ -920,8 +920,9 @@ sdcard:
 	python3 tools/aster-sign.py --build-id aster-rpi3 gen-ex3
 	$(MAKE) BOARD=rpi3 kernel
 	python3 tools/aster-sign.py --build-id aster-rpi3 sign build/aster-kernel.ast
-	$(MAKE) BOARD=rpi3 boot
-	cp build/aster-boot.bin build/kernel8.img
+	$(MAKE) BOARD=rpi3 img
+	$(MAKE) BOARD=rpi3 boot-disk
+	$(CROSS)-objcopy -O binary $(BOOT_ELF_DISK) $(B)/kernel8.img
 	python3 tools/mksdcard.py build/kernel8.img $(SCARD) 1024 build/fw build/aster.img
 
 # 引导器单独发行：不进 ISO、不进数据盘，只发这个包
@@ -942,10 +943,20 @@ flash-gui:
 flash-list:
 	python3 tools/flash_pi.py --list
 
+# 树莓派的"纯引导"变体：不内嵌内核，内核从 SD 的 AsterFS 分区读
+rpi3-boot-disk: $(BOOT_OBJ) $(B)/boot.ld
+	$(CROSS)-ld -T $(B)/boot.ld -o $(B)/aster-boot-rpi3-disk.elf $(BOOT_OBJ)
+	@echo "[BUILD] boot(rpi3, disk-only) elf: $$(stat -c%s $(B)/aster-boot-rpi3-disk.elf) bytes"
+
 rpi3: img
-	$(MAKE) BOARD=rpi3 image
-	@cp $(B)/aster-boot.bin $(B)/kernel8.img
+	$(MAKE) BOARD=rpi3 image rpi3-boot-disk
+	@$(CROSS)-objcopy -O binary $(B)/aster-boot-rpi3-disk.elf $(B)/kernel8.img
 	@echo "生成 $(B)/kernel8.img（Raspberry Pi 3B）"
+
+# 树莓派的"纯引导"变体：不内嵌内核，内核从 SD 的 AsterFS 分区读
+rpi3-boot-disk: $(BOOT_OBJ) $(B)/boot.ld
+	$(CROSS)-ld -T $(B)/boot.ld -o $(B)/aster-boot-rpi3-disk.elf $(BOOT_OBJ)
+	@echo "[BUILD] boot(rpi3, disk-only) elf: $$(stat -c%s $(B)/aster-boot-rpi3-disk.elf) bytes"
 
 # 在没有树莓派 4 机型的环境里，用 QEMU 的 raspi3b 跑同一套驱动。
 # 会先构建 1GiB MBR+FAT32+AsterFS SD 镜像，再用串口启动。

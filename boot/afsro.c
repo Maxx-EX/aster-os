@@ -33,6 +33,10 @@ static uint32_t g_root_ino;
 static uint32_t g_blocks;
 static int g_ready;
 
+static int try_adsk(void);
+static int try_mbr(void);
+static int mount_at(uint64_t lba);
+
 static uint32_t get32(const uint8_t *b, uint32_t o)
 {
     return (uint32_t)b[o] | ((uint32_t)b[o + 1] << 8) |
@@ -82,6 +86,15 @@ int afsro_init(void)
 
     if (!blk_ok()) return 0;
 
+    /* 先看 AsterDisk 头（数据盘 / 镜像），没有再退回 MBR 分区表（SD 卡）。 */
+    if (try_adsk()) return mount_at(g_part_lba);
+    if (!try_mbr()) return 0;
+    return mount_at(g_part_lba);
+}
+
+/* 扇区 0 是 ADSK 磁盘头时，分区表在扇区 1（每项 64 B，start @ +16） */
+static int try_adsk(void)
+{
     /* 扇区 0：磁盘头 */
     if (!blk_read(0, g_blk2, SEC)) return 0;
     if (g_blk2[0] != 'A' || g_blk2[1] != 'D' || g_blk2[2] != 'S' || g_blk2[3] != 'K') {
@@ -105,7 +118,33 @@ int afsro_init(void)
         g_part_lba = get64(p, 16);
         break;
     }
-    if (g_part_lba == 0) return 0;
+    return g_part_lba != 0;
+}
+
+/* 扇区 0 是 MBR 时：p2（type 0x83）就是 AsterFS，p2 的 LBA0 直接是 AFS 超级块 */
+static int try_mbr(void)
+{
+    if (!blk_read(0, g_blk2, SEC)) return 0;
+    if (g_blk2[510] != 0x55 || g_blk2[511] != 0xAA) return 0;
+
+    uint64_t chosen = 0;
+    for (uint32_t i = 0; i < 4; i++) {
+        const uint8_t *p = g_blk2 + 446 + i * 16;
+        uint8_t type = p[4];
+        uint64_t lba = (uint64_t)get32(p, 8);
+        if (lba == 0) continue;
+        if (type == 0x83) { chosen = lba; break; }
+        if (type == 0xAF || type == 0x7F) { chosen = lba; }
+    }
+    if (chosen == 0) return 0;
+    g_part_lba = chosen;
+    return 1;
+}
+
+static int mount_at(uint64_t lba)
+{
+    g_part_lba = lba;
+    g_ready = 0;
 
     /* 块 0：超级块 */
     if (!read_block(0, g_blk)) return 0;

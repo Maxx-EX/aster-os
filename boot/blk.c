@@ -12,6 +12,7 @@
  * 只要 10 个请求。
  */
 #include "blk.h"
+#include "sd.h"
 #include "uart.h"
 
 #define VIRTIO_BASE   0x0a000000UL
@@ -82,6 +83,7 @@ static uint8_t  g_status     __attribute__((aligned(16)));
 static uint64_t g_base;
 static uint64_t g_sectors;
 static int      g_ready;
+static int      g_sd;   /* 1 = 走 SDHCI（树莓派），0 = 走 virtio-blk */
 static uint32_t g_reqs;
 static uint16_t g_last_used;
 
@@ -119,11 +121,23 @@ int blk_init(void)
     g_reqs = 0;
     g_last_used = 0;
 
+    g_sd = 0;
     int found = 0;
     for (uint64_t i = 0; i < VIRTIO_SLOTS; i++) {
         if (probe_slot(i)) { found = 1; break; }
     }
-    if (!found) return 0;
+    if (!found) {
+        /* 没有 virtio-blk：树莓派这条线改走 SDHCI，内核就能留在卡上 */
+        if (sd_init()) {
+            g_sd = 1;
+            g_ready = 1;
+            g_sectors = sd_sectors();
+            uart_print_hex("[BLK] SD 卡扇区数", (uint32_t)g_sectors);
+            uart_puts("\n");
+            return 1;
+        }
+        return 0;
+    }
 
     /* 复位 → ACK → DRIVER → 协商特性（一个可选特性都不要）→ FEATURES_OK */
     wr32(g_base, R_STATUS, 0);
@@ -186,6 +200,24 @@ uint32_t blk_requests(void) { return g_reqs; }
 int blk_read(uint64_t lba, void *buf, uint32_t bytes)
 {
     if (!g_ready || bytes == 0 || bytes > 4096) return 0;
+
+    if (g_sd) {
+        uint8_t *d = (uint8_t *)buf;
+        uint32_t left = bytes;
+        uint64_t lba_now = lba;
+        while (left) {
+            if (!sd_read(lba_now, d)) {
+                uart_print_hex("[BLK] SD 读失败 lba", lba_now);
+                uart_puts("\n");
+                return 0;
+            }
+            uint32_t take = left > 512 ? 512 : left;
+            d += take;
+            left -= take;
+            lba_now++;
+        }
+        return 1;
+    }
 
     desc_t  *desc  = (desc_t *)(void *)g_ring;
     avail_t *avail = (avail_t *)(void *)(g_ring + QSIZE * sizeof(desc_t));
